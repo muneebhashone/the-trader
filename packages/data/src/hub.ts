@@ -73,7 +73,7 @@ export class MarketHub {
     const stock: MarketDataProvider[] = [];
     if (opts.alpacaKey && opts.alpacaSecret) stock.push(new AlpacaProvider(opts.alpacaKey, opts.alpacaSecret));
     stock.push(yahoo);
-    this.providers = { crypto: [this.binance, new BybitProvider(), new OkxProvider()], forex, stock };
+    this.providers = { crypto: [this.binance, new BybitProvider(), new OkxProvider()], forex, stock, commodity: [yahoo] };
     for (const list of Object.values(this.providers)) for (const p of list) this.health.set(p.id, { ok: true });
   }
 

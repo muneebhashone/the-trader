@@ -38,7 +38,7 @@ export const EXIT_REASON: Record<string, string> = {
 /** Size in the market's natural unit: lots (forex), shares (stock), coin units (crypto). */
 export function fmtSize(symbol: string, units: number): string {
   const inst = resolveInstrument(symbol);
-  if (inst.market === 'forex') {
+  if (inst.market === 'forex' || inst.market === 'commodity') {
     const lots = units / inst.lotSize;
     return `${+lots.toFixed(2)} lot${lots === 1 ? '' : 's'}`;
   }

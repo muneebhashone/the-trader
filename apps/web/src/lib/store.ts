@@ -94,6 +94,9 @@ interface State extends UiPrefs {
   scenarios: Scenario[];
   tradesVersion: number;
   undo: { type: 'add' | 'delete' | 'update'; drawing: Drawing; prev?: Drawing }[];
+  /** chart-only mode: hides side and bottom panels */
+  focus: boolean;
+  palette: boolean;
   set: (p: Partial<State>) => void;
 }
 
@@ -130,6 +133,8 @@ export const useStore = create<State>((set) => ({
   scenarios: [],
   tradesVersion: 0,
   undo: [],
+  focus: false,
+  palette: false,
   charts: defaultCharts(),
   layout: 1,
   activeChart: 0,

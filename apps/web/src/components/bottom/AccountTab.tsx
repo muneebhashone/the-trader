@@ -7,8 +7,8 @@ import type { AccountView } from '../../lib/types';
 import { errMsg, pnlClass, useAsync, usd } from './util';
 
 /** Real-broker leverage caps (SPEC §3.5). */
-const LEV_CAP: Record<Market, number> = { crypto: 125, forex: 2000, stock: 4 };
-const MARKETS: Market[] = ['crypto', 'forex', 'stock'];
+const LEV_CAP: Record<Market, number> = { crypto: 125, forex: 2000, stock: 4, commodity: 100 };
+const MARKETS: Market[] = ['crypto', 'forex', 'commodity', 'stock'];
 
 interface ResetRow {
   id: number;
@@ -403,7 +403,7 @@ function SettingsForm({ a }: { a: AccountView }) {
                 />
               </td>
               <td className="num muted" style={{ textAlign: 'right' }}>
-                {m === 'forex' ? `1:${LEV_CAP[m]}` : `${LEV_CAP[m]}×`}
+                {m === 'forex' || m === 'commodity' ? `1:${LEV_CAP[m]}` : `${LEV_CAP[m]}×`}
               </td>
             </tr>
           ))}

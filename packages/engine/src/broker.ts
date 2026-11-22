@@ -19,6 +19,8 @@ import {
   nextFunding,
   nextStockRollover,
   rolloverDays,
+  commodityRolloverDays,
+  fixedQuoteUsd,
   uid,
 } from '@trader/shared';
 
@@ -104,6 +106,8 @@ export class Broker {
 
   private ccyToUsd(ccy: string, self?: Instrument): number {
     if (USD_LIKE.has(ccy)) return 1;
+    const fixed = fixedQuoteUsd(ccy);
+    if (fixed !== undefined) return fixed;
     const direct = this.quotes.get(`${ccy}USD`) ?? this.quotes.get(`${ccy}USDT`);
     if (direct) return mid(direct);
     const inverse = this.quotes.get(`USD${ccy}`);
@@ -717,7 +721,7 @@ export class Broker {
   // ---------------------------------------------------------------- financing
 
   private scheduleRollover(inst: Instrument, pos: Position, t: number) {
-    if (inst.market === 'forex') this.nextRollover[pos.symbol] = nextForexRollover(t);
+    if (inst.market === 'forex' || inst.market === 'commodity') this.nextRollover[pos.symbol] = nextForexRollover(t);
     else if (inst.market === 'crypto') {
       if (pos.leverage > 1) this.nextRollover[pos.symbol] = nextFunding(t);
     } else this.nextRollover[pos.symbol] = nextStockRollover(t);
@@ -736,6 +740,11 @@ export class Broker {
         let label = '';
         if (inst.market === 'forex') {
           const days = rolloverDays(next);
+          amount = notional * ((pos.qty > 0 ? inst.swapLong : inst.swapShort) / 365) * days;
+          label = 'swap';
+          next = nextForexRollover(next);
+        } else if (inst.market === 'commodity') {
+          const days = commodityRolloverDays(next);
           amount = notional * ((pos.qty > 0 ? inst.swapLong : inst.swapShort) / 365) * days;
           label = 'swap';
           next = nextForexRollover(next);

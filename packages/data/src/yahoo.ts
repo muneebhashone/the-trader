@@ -1,4 +1,4 @@
-import type { Candle, Instrument, Quote } from '@trader/shared';
+import { CATALOG, type Candle, type Instrument, type Quote } from '@trader/shared';
 import { getJson, num } from './http.ts';
 import { type CandleRange, type MarketDataProvider, type SearchResult, ProviderError } from './provider.ts';
 
@@ -13,12 +13,12 @@ const MAX_SPAN: Record<number, number> = { 60: 7 * DAY };
  */
 export class YahooProvider implements MarketDataProvider {
   readonly id = 'yahoo';
-  readonly markets = ['forex' as const, 'stock' as const];
+  readonly markets = ['forex' as const, 'stock' as const, 'commodity' as const];
   readonly nativeTfs = Object.keys(INTERVAL).map(Number);
   private base = 'https://query1.finance.yahoo.com';
 
   canServe(inst: Instrument) {
-    return (inst.market === 'forex' || inst.market === 'stock') && !!inst.sources.yahoo;
+    return (inst.market === 'forex' || inst.market === 'stock' || inst.market === 'commodity') && !!inst.sources.yahoo;
   }
 
   maxLookback(tfSec: number) {
@@ -102,7 +102,10 @@ export class YahooProvider implements MarketDataProvider {
     const out: SearchResult[] = [];
     for (const q of j.quotes ?? []) {
       if (q.quoteType === 'EQUITY' || q.quoteType === 'ETF') out.push({ symbol: q.symbol, name: q.shortname ?? q.longname ?? q.symbol, market: 'stock', exchange: q.exchDisp });
-      else if (q.quoteType === 'CURRENCY' && /^[A-Z]{6}=X$/.test(q.symbol)) out.push({ symbol: q.symbol.slice(0, 6), name: q.shortname ?? q.symbol, market: 'forex', exchange: 'FX' });
+      else if (q.quoteType === 'FUTURE') {
+        const hit = CATALOG.find((i) => i.sources.yahoo === q.symbol);
+        if (hit) out.push({ symbol: hit.symbol, name: hit.name, market: hit.market, exchange: q.exchDisp });
+      } else if (q.quoteType === 'CURRENCY' && /^[A-Z]{6}=X$/.test(q.symbol)) out.push({ symbol: q.symbol.slice(0, 6), name: q.shortname ?? q.symbol, market: 'forex', exchange: 'FX' });
     }
     return out;
   }

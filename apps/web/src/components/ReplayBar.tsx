@@ -12,13 +12,13 @@ export function ReplayBar() {
   if (!r) return null;
   const pct = r.total ? ((r.index + 1) / r.total) * 100 : 0;
   return (
-    <div className="panel bd flex h-9 shrink-0 items-center gap-2 border-t px-3 text-[12px]" style={{ boxShadow: 'inset 0 2px 0 var(--warn)' }}>
+    <div className="surface mt-1.5 flex h-10 shrink-0 items-center gap-2 px-3 text-[12px]" style={{ boxShadow: 'var(--shadow), inset 0 0 0 1px var(--warn-soft)' }}>
       <span className="chip chip-warn">REPLAY</span>
       <span className="font-semibold">
         {r.symbol} · {r.tf}
       </span>
-      <span className="num muted">{formatTime(r.cursorTime, tz)} PKT</span>
-      <div className="h-1.5 w-32 overflow-hidden rounded" style={{ background: 'var(--panel2)' }} title={`${r.index + 1} / ${r.total} bars loaded`}>
+      <span className="num muted">{formatTime(r.cursorTime, tz)} <span className="faint">PKT</span></span>
+      <div className="h-1 w-32 overflow-hidden rounded-full" style={{ background: 'var(--panel2)' }} title={`${r.index + 1} / ${r.total} bars loaded`}>
         <div className="h-full" style={{ width: `${pct}%`, background: 'var(--warn)' }} />
       </div>
       <button className="icon-btn" title={r.playing ? 'Pause (Space)' : 'Play (Space)'} onClick={() => replayControl(r.playing ? 'pause' : 'play')}>
@@ -48,7 +48,7 @@ export function ReplayBar() {
           Replay equity <span className="num" style={{ color: 'var(--text)' }}>{fmtUsd(acc.summary.equity)}</span>
         </span>
       )}
-      <button className="btn py-0 text-[11px]" onClick={() => confirm('Exit replay? Open replay positions are closed at the current replay price.') && replayControl('stop')}>
+      <button className="btn flex items-center gap-1 py-0.5 text-[11.5px]" onClick={() => confirm('Exit replay? Open replay positions are closed at the current replay price.') && replayControl('stop')}>
         {Icons.stop} Exit
       </button>
     </div>

@@ -189,7 +189,7 @@ function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgR
       lines.push({
         id: `pos-${p.symbol}`,
         price: p.avgPrice,
-        color: long ? '#26a69a' : '#ef5350',
+        color: long ? '#2bc48a' : '#f2545b',
         label: `${long ? 'LONG' : 'SHORT'} ${qtyLabel(inst, p.qty)}  ${fmtUsd(p.unrealizedPnl, true)}${p.rNow !== undefined ? `  ${p.rNow.toFixed(2)}R` : ''}`,
         actions: [
           ...(p.stopLoss === undefined ? [{ label: '+SL', title: 'Add stop loss (drag to adjust)', run: () => stops({ sl: +(long ? p.mark - atrNow : p.mark + atrNow).toFixed(inst.pricePrecision) }) }] : []),
@@ -198,9 +198,9 @@ function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgR
         ],
       });
       if (p.stopLoss !== undefined)
-        lines.push({ id: `sl-${p.symbol}`, price: p.stopLoss, color: '#ef5350', dashed: true, label: 'SL', pnlAt, onDrop: (v) => stops({ sl: +v.toFixed(inst.pricePrecision) }), actions: [{ label: '✕', title: 'Remove stop loss', run: () => stops({ sl: null }) }] });
+        lines.push({ id: `sl-${p.symbol}`, price: p.stopLoss, color: '#f2545b', dashed: true, label: 'SL', pnlAt, onDrop: (v) => stops({ sl: +v.toFixed(inst.pricePrecision) }), actions: [{ label: '✕', title: 'Remove stop loss', run: () => stops({ sl: null }) }] });
       if (p.takeProfit !== undefined)
-        lines.push({ id: `tp-${p.symbol}`, price: p.takeProfit, color: '#26a69a', dashed: true, label: 'TP', pnlAt, onDrop: (v) => stops({ tp: +v.toFixed(inst.pricePrecision) }), actions: [{ label: '✕', title: 'Remove take profit', run: () => stops({ tp: null }) }] });
+        lines.push({ id: `tp-${p.symbol}`, price: p.takeProfit, color: '#2bc48a', dashed: true, label: 'TP', pnlAt, onDrop: (v) => stops({ tp: +v.toFixed(inst.pricePrecision) }), actions: [{ label: '✕', title: 'Remove take profit', run: () => stops({ tp: null }) }] });
     }
     for (const o of account.orders.filter((x) => x.symbol === inst.symbol && x.kind !== 'sl' && x.kind !== 'tp')) {
       const field = o.type === 'limit' ? 'price' : 'stopPrice';
@@ -314,7 +314,7 @@ function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgR
             const pr = priceAt(l);
             if (!Number.isFinite(pr)) continue;
             const y = Y(pr);
-            const c = l === 0.618 || l === 1.618 ? '#f5a623' : l === 0.5 ? '#26a69a' : color;
+            const c = l === 0.618 || l === 1.618 ? '#f5a623' : l === 0.5 ? '#2bc48a' : color;
             els.push(
               <g key={l}>
                 <line x1={x1} y1={y} x2={width} y2={y} stroke={c} strokeWidth={1} strokeOpacity={0.8} />
@@ -338,11 +338,11 @@ function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgR
         const units = perUnit > 0 ? Math.floor(riskUsd / perUnit / inst.qtyStep) * inst.qtyStep : 0;
         void q;
         els.push(
-          <rect key="tp" x={x1} y={Math.min(e.y, t.y)} width={x2 - x1} height={Math.abs(t.y - e.y)} fill="#26a69a" fillOpacity={0.18} style={{ pointerEvents: isPreview ? 'none' : 'all', cursor: 'move' }} onPointerDown={(ev) => startDrawingDrag(ev, d)} />,
-          <rect key="sl" x={x1} y={Math.min(e.y, s.y)} width={x2 - x1} height={Math.abs(s.y - e.y)} fill="#ef5350" fillOpacity={0.18} style={{ pointerEvents: isPreview ? 'none' : 'all', cursor: 'move' }} onPointerDown={(ev) => startDrawingDrag(ev, d)} />,
+          <rect key="tp" x={x1} y={Math.min(e.y, t.y)} width={x2 - x1} height={Math.abs(t.y - e.y)} fill="#2bc48a" fillOpacity={0.18} style={{ pointerEvents: isPreview ? 'none' : 'all', cursor: 'move' }} onPointerDown={(ev) => startDrawingDrag(ev, d)} />,
+          <rect key="sl" x={x1} y={Math.min(e.y, s.y)} width={x2 - x1} height={Math.abs(s.y - e.y)} fill="#f2545b" fillOpacity={0.18} style={{ pointerEvents: isPreview ? 'none' : 'all', cursor: 'move' }} onPointerDown={(ev) => startDrawingDrag(ev, d)} />,
           <line key="e" x1={x1} y1={e.y} x2={x2} y2={e.y} stroke={color} strokeWidth={1.5} />,
-          <text key="t1" x={x1 + 4} y={t.y + (t.y < e.y ? 13 : -4)} fontSize={11} fill="#26a69a">Target {px(pts[1].p)} ({distanceLabel(inst, pts[0].p, pts[1].p)})</text>,
-          <text key="t2" x={x1 + 4} y={s.y + (s.y > e.y ? -4 : 13)} fontSize={11} fill="#ef5350">Stop {px(pts[2].p)} ({distanceLabel(inst, pts[0].p, pts[2].p)})</text>,
+          <text key="t1" x={x1 + 4} y={t.y + (t.y < e.y ? 13 : -4)} fontSize={11} fill="#2bc48a">Target {px(pts[1].p)} ({distanceLabel(inst, pts[0].p, pts[1].p)})</text>,
+          <text key="t2" x={x1 + 4} y={s.y + (s.y > e.y ? -4 : 13)} fontSize={11} fill="#f2545b">Stop {px(pts[2].p)} ({distanceLabel(inst, pts[0].p, pts[2].p)})</text>,
           <text key="t3" x={x1 + 4} y={e.y - 4} fontSize={11} fill="var(--text)">R:R {rr.toFixed(2)} · 1% risk ≈ {qtyLabel(inst, units)}</text>,
         );
         if (sel && !isPreview)
@@ -429,7 +429,7 @@ function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgR
     const x1 = X(a.t), y1 = Y(a.p), x2 = X(b.t), y2 = Y(b.p);
     const up = b.p >= a.p;
     const bars = Math.round(Math.abs(g.logicalOf(b.t) - g.logicalOf(a.t)));
-    const c = up ? '#26a69a' : '#ef5350';
+    const c = up ? '#2bc48a' : '#f2545b';
     return (
       <g style={{ pointerEvents: 'none' }}>
         <rect x={Math.min(x1, x2)} y={Math.min(y1, y2)} width={Math.abs(x2 - x1)} height={Math.abs(y2 - y1)} fill={c} fillOpacity={0.15} stroke={c} />

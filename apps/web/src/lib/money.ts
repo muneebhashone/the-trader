@@ -1,4 +1,4 @@
-import type { Instrument, Quote } from '@trader/shared';
+import { type Instrument, type Quote, fixedQuoteUsd, isLotBased } from '@trader/shared';
 
 const USD_LIKE = new Set(['USD', 'USDT', 'USDC', 'FDUSD']);
 const mid = (q: Quote) => (q.bid + q.ask) / 2;
@@ -7,6 +7,8 @@ const mid = (q: Quote) => (q.bid + q.ask) / 2;
 export function usdPerQuote(inst: Instrument, quotes: Record<string, Quote>): number {
   const c = inst.quote;
   if (USD_LIKE.has(c)) return 1;
+  const fixed = fixedQuoteUsd(c);
+  if (fixed !== undefined) return fixed;
   const d = quotes[`${c}USD`];
   if (d) return mid(d);
   const i = quotes[`USD${c}`];
@@ -24,7 +26,7 @@ export function pnlUsd(inst: Instrument, side: 'long' | 'short' | 'buy' | 'sell'
 }
 
 export function qtyLabel(inst: Instrument, units: number): string {
-  if (inst.market === 'forex') return `${+(units / inst.lotSize).toFixed(2)} lot${units / inst.lotSize === 1 ? '' : 's'}`;
+  if (isLotBased(inst)) return `${+(units / inst.lotSize).toFixed(2)} lot${units / inst.lotSize === 1 ? '' : 's'}`;
   if (inst.market === 'stock') return `${+units.toFixed(3)} sh`;
   return `${+units.toFixed(6)} ${inst.base}`;
 }
@@ -32,6 +34,7 @@ export function qtyLabel(inst: Instrument, units: number): string {
 export function distanceLabel(inst: Instrument, a: number, b: number): string {
   const d = Math.abs(a - b);
   const pct = (d / a) * 100;
+  if (inst.market === 'commodity' && inst.pipSize) return `${(d / inst.pipSize).toFixed(0)} ticks · ${pct.toFixed(2)}%`;
   if (inst.market === 'forex' && inst.pipSize) return `${(d / inst.pipSize).toFixed(1)} pips · ${pct.toFixed(2)}%`;
   return `${d.toFixed(inst.pricePrecision)} · ${pct.toFixed(2)}%`;
 }

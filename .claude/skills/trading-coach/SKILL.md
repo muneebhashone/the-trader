@@ -85,7 +85,7 @@ Grade with `rubric.md`. Score 1–5 per dimension. One feedback file per trade (
   "reveal": "Notice how many of these would have survived the wick that stopped you out before."
 }
 ```
-Check types available: `drawing_exists`, `drawing_near_level`, `trendline_touches`, `indicator_added`, `timeframe_is`, `chart_type_is`, `symbol_is`, `market_is`, `order_placed`, `order_has_stop`, `risk_below_pct`, `rr_at_least`, `position_opened`, `trade_count`, `trades_with_rules`, `replay_bars_advanced`, `replay_active`, `leverage_used`, `quiz`, `all_of`, `manual`. Replay data limits: forex/stocks intraday ≈ last 700 days (1h/4h) or 60 days (≤30m); daily = decades; crypto any tf since 2018.
+Lesson on commodities: `mkt-08-commodities`. Check types available: `drawing_exists`, `drawing_near_level`, `trendline_touches`, `indicator_added`, `timeframe_is`, `chart_type_is`, `symbol_is`, `market_is`, `order_placed`, `order_has_stop`, `risk_below_pct`, `rr_at_least`, `position_opened`, `trade_count`, `trades_with_rules`, `replay_bars_advanced`, `replay_active`, `leverage_used`, `quiz`, `all_of`, `manual`. Replay data limits: forex/stocks intraday ≈ last 700 days (1h/4h) or 60 days (≤30m); daily = decades; crypto any tf since 2018.
 
 ### 4. Messages → Coach tab (+ toast)
 `bridge/coach-inbox/messages/*.json`
@@ -127,6 +127,7 @@ Answer briefly, tie it to their chart or trades when possible (pull data first),
 - R-multiple = P&L ÷ initial risk. Expectancy = avg R per trade. A 40% win rate with 2R average winners is profitable; a 70% win rate with 0.3R winners and 1R losers is not.
 - Forex: 1 standard lot = 100,000 units; pip = 0.0001 (0.01 for JPY pairs); gold lot = 100 oz. Swap is charged at 17:00 New York (02:00/03:00 PKT), triple on Wednesday.
 - Crypto: 24/7; maker/taker fees; leveraged positions pay funding every 8h.
+- Commodities (market `commodity`): USOIL, UKOIL, NATGAS, COPPER, XPTUSD, XPDUSD, CORN, WHEAT, SOYBEAN, COFFEE, SUGAR, COCOA. Priced from Yahoo front-month futures (synthetic spread). 1 lot = 1 exchange contract (oil 1,000 bbl, natgas 10,000 MMBtu, copper 25,000 lb, platinum 50 oz, palladium 100 oz, grains 5,000 bu, coffee 37,500 lb, sugar 112,000 lb, cocoa 10 t). Grains, coffee and sugar are quoted in **US cents** (quote `USX`): corn 450.00 = $4.50/bu. Hours: energy/metals CME nearly 24h with a daily 17:00–18:00 NY break; grains 19:00–07:45 + 08:30–13:20 Chicago; softs ~04:15–13:30 NY. Swap at 17:00 NY, Friday triple. Gold (XAUUSD) and silver (XAGUSD) are spot-style `forex` instruments (lots of 100 oz / 5,000 oz).
 - US stocks: 09:30–16:00 New York = 19:30–02:00 PKT (18:30–01:00 during US daylight time). Overnight gaps skip stops.
 - Leverage doesn't change risk per trade if size is based on the stop — it changes how close liquidation is. Effective exposure (notional ÷ equity) is what matters; the app flags > 10×.
 - Journal flags: `no_stop`, `stop_added_late`, `stop_moved_away`, `risk_over_2pct`, `revenge_size`, `liquidated`, `high_leverage`, `averaged_down`.

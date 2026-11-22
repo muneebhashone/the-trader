@@ -70,6 +70,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   const bridge = new Bridge(bus, brokers, replay, hub);
 
   if (!repo.kvGet<string[] | null>('watchlist', null)) repo.kvSet('watchlist', DEFAULT_WATCHLIST);
+  // v2: commodities were added — append them once to existing watchlists
+  if (!repo.kvGet<boolean>('watchlist_v2', false)) {
+    const wl = repo.kvGet<string[]>('watchlist', DEFAULT_WATCHLIST);
+    repo.kvSet('watchlist', [...new Set([...wl, 'XAGUSD', 'USOIL', 'NATGAS', 'COPPER', 'WHEAT'])]);
+    repo.kvSet('watchlist_v2', true);
+  }
 
   // ---------------------------------------------------------------- quote routing
   const clientWatch = new Map<object, Set<string>>();
@@ -314,7 +320,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   // static: snapshots + built web app
   await app.register(fastifyStatic, { root: SNAPSHOT_DIR, prefix: '/snapshots/', decorateReply: false });
   if (fs.existsSync(path.join(WEB_DIST, 'index.html'))) {
-    await app.register(fastifyStatic, { root: WEB_DIST, prefix: '/', wildcard: true, index: false });
+    await app.register(fastifyStatic, { root: WEB_DIST, prefix: '/', wildcard: true, index: ['index.html'] });
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith('/api') || /\.[a-z0-9]+(\?.*)?$/i.test(req.url)) return reply.status(404).send({ error: 'not found' });
       return reply.sendFile('index.html');

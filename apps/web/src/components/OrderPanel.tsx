@@ -1,17 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
-import { type OrderType, type TimeInForce, atr, fmtUsd, fromUnits, marketPhase, resolveInstrument, toUnits, uid } from '@trader/shared';
+import { type OrderType, type TimeInForce, atr, fmtUsd, fromUnits, isLotBased, marketPhase, resolveInstrument, toUnits, uid } from '@trader/shared';
 import { liquidationPrice, riskReward, sizeForRisk } from '@trader/engine';
 import { S, chartBars, effectiveAccountId, toast, useStore } from '../lib/store';
 import { placeOrder } from '../lib/actions';
 import { distanceLabel, qtyLabel, usdPerQuote } from '../lib/money';
+import { riskHud } from '../lib/risk';
+
+const COMMODITY_HOURS: Record<string, string> = {
+  cme: 'Trades nearly 24h Mon–Fri; daily 1h break 03:00–04:00 PKT (02:00–03:00 in US summer).',
+  cbot_grains: 'Trades 06:00–18:45 and 19:30–00:20 PKT, Mon–Fri (1h earlier in US summer).',
+  ice_softs: 'Trades ~14:15–23:30 PKT, Mon–Fri (1h earlier in US summer).',
+};
 
 type PanelType = 'market' | 'limit' | 'stop' | 'stop_limit' | 'trailing_stop' | 'oco';
 const TYPES: { v: PanelType; label: string; help: string }[] = [
   { v: 'market', label: 'Market', help: 'Fill now at the best available price (ask to buy, bid to sell). You pay the spread and maybe slippage.' },
   { v: 'limit', label: 'Limit', help: 'Fill only at your price or better. Buy limits sit below the market, sell limits above.' },
   { v: 'stop', label: 'Stop', help: 'Becomes a market order once price touches the stop. Buy stops sit above the market (breakouts).' },
-  { v: 'stop_limit', label: 'Stop-Limit', help: 'When the stop triggers, places a limit order — no slippage beyond your limit, but it may not fill.' },
-  { v: 'trailing_stop', label: 'Trailing', help: 'A stop that follows price by a fixed distance/percent and never moves back. Usually used to exit.' },
+  { v: 'stop_limit', label: 'Stop Lmt', help: 'When the stop triggers, places a limit order — no slippage beyond your limit, but it may not fill.' },
+  { v: 'trailing_stop', label: 'Trail', help: 'A stop that follows price by a fixed distance/percent and never moves back. Usually used to exit.' },
   { v: 'oco', label: 'OCO', help: 'Two orders, one cancels the other. E.g. buy stop above a range + buy limit at support.' },
 ];
 
@@ -64,7 +71,7 @@ export function OrderPanel() {
     setStopPrice('');
     setSl('');
     setTp('');
-    setQty(inst.market === 'forex' ? '0.1' : inst.market === 'stock' ? '10' : '');
+    setQty(inst.market === 'forex' ? '0.1' : inst.market === 'commodity' ? '0.01' : inst.market === 'stock' ? '10' : '');
     setLev(Math.min(maxLev, account?.account.settings.defaultLeverage[inst.market] ?? 1));
     setTrail('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -142,52 +149,83 @@ export function OrderPanel() {
   };
 
   const help = TYPES.find((t) => t.v === type)!.help;
-  const unitName = inst.market === 'forex' ? 'lots' : inst.market === 'stock' ? 'shares' : inst.base;
-  const input = (v: string, set: (x: string) => void, ph?: string) => <input className="num w-full text-right" value={v} placeholder={ph} onChange={(e) => set(e.target.value)} />;
+  const unitName = isLotBased(inst) ? 'lots' : inst.market === 'stock' ? 'shares' : inst.base;
+  const input = (v: string, set: (x: string) => void, ph?: string, invalid?: boolean) => (
+    <input className="num w-full text-right" value={v} placeholder={ph} onChange={(e) => set(e.target.value)} style={invalid ? { borderColor: 'var(--down)' } : undefined} />
+  );
+  const setStopAtr = (k: number) => entry && (setUseSL(true), setSl((entry - dir * atrV * k).toFixed(p)));
+  const setTargetR = (r: number) => {
+    if (!entry || slV === undefined) return toast('Set a stop first — targets are measured in multiples of your risk (R).', 'info');
+    setUseTP(true);
+    setTp((entry + dir * Math.abs(entry - slV) * r).toFixed(p));
+  };
+
+  // pre-trade checklist: the habits that separate survivors from blow-ups
+  const hud = riskHud(account, quotes);
+  const totalRiskAfter = hud && riskPctActual !== undefined ? hud.openRiskPct + riskPctActual : undefined;
+  const checks: { ok: boolean; soft?: boolean; label: string; why: string }[] = [
+    { ok: useSL && slV !== undefined && !slWrong, label: 'Stop loss set', why: 'Decide where you are wrong before you enter.' },
+    { ok: (riskPctActual ?? 99) <= 2, soft: (riskPctActual ?? 99) <= 3, label: `Risk ≤ 2%${riskPctActual !== undefined ? ` (${riskPctActual.toFixed(2)}%)` : ''}`, why: '10 losses in a row at 1% costs ~10%. At 5% it costs ~40%.' },
+    { ok: rr !== null && rr >= 1.5, soft: rr !== null && rr >= 1, label: `Reward ≥ 1.5R${rr !== null ? ` (${rr.toFixed(1)}R)` : ''}`, why: 'With 2R targets you can be wrong 60% of the time and still make money.' },
+    { ok: (totalRiskAfter ?? 0) <= 5, soft: (totalRiskAfter ?? 0) <= 8, label: `Total open risk ≤ 5%${totalRiskAfter !== undefined ? ` (${totalRiskAfter.toFixed(1)}%)` : ''}`, why: 'Correlated positions can all stop out together.' },
+    { ok: isReplay || phase === 'open', soft: true, label: isReplay || phase === 'open' ? 'Market open' : `Market ${phase} — order will queue`, why: 'Closed markets gap at the open; stops can fill worse.' },
+  ];
+  const passed = checks.filter((c) => c.ok).length;
+  const riskShare = riskUsd !== undefined && rewardUsd !== undefined && riskUsd + rewardUsd > 0 ? riskUsd / (riskUsd + rewardUsd) : 0.5;
+  const sideColor = side === 'buy' ? 'var(--up)' : 'var(--down)';
 
   return (
-    <div className="flex flex-col gap-2 p-2 text-[12px]">
-      <div className="flex items-center justify-between">
-        <div>
-          <span className="text-[14px] font-semibold">{inst.display}</span> <span className="muted">{inst.name}</span>
-        </div>
-        {isReplay ? <span className="chip chip-warn">replay</span> : phase !== 'open' && <span className="chip">{phase}</span>}
+    <div className="flex flex-col gap-3 p-3 text-[12px]">
+      {/* side */}
+      <div className="grid grid-cols-2 gap-1.5 rounded-[12px] p-1" style={{ background: 'var(--input)', border: '1px solid var(--border)' }}>
+        {(['sell', 'buy'] as const).map((s) => {
+          const on = side === s;
+          const c = s === 'buy' ? 'var(--up)' : 'var(--down)';
+          return (
+            <button
+              key={s}
+              className="rounded-[9px] px-2 py-1.5 text-left transition-all"
+              style={{ background: on ? c : 'transparent', color: on ? '#fff' : 'var(--muted)', boxShadow: on ? `0 6px 16px -8px ${c}` : undefined, border: 'none' }}
+              onClick={() => setSide(s)}
+            >
+              <div className="text-[10.5px] font-semibold uppercase tracking-wider opacity-90">{s === 'buy' ? 'Buy / Long' : 'Sell / Short'}</div>
+              <div className="num text-[15px] font-semibold tracking-tight" style={{ color: on ? '#fff' : 'var(--text)' }}>
+                {quote ? (s === 'buy' ? quote.ask : quote.bid).toFixed(p) : '—'}
+              </div>
+            </button>
+          );
+        })}
       </div>
-      <div className="grid grid-cols-[1fr_auto_1fr] items-stretch gap-1">
-        <button className={`btn-sell rounded py-1.5 ${side === 'sell' ? '' : 'opacity-50'}`} onClick={() => setSide('sell')}>
-          <div className="text-[11px]">SELL</div>
-          <div className="num text-[14px] font-semibold">{quote ? quote.bid.toFixed(p) : '—'}</div>
-        </button>
-        <div className="muted flex flex-col items-center justify-center text-[10px]" title="Spread: the gap between bid and ask — your cost to enter">
-          <span>spread</span>
-          <span className="num">{quote ? (inst.pipSize ? ((quote.ask - quote.bid) / inst.pipSize).toFixed(1) : (quote.ask - quote.bid).toFixed(p)) : '—'}</span>
-        </div>
-        <button className={`btn-buy rounded py-1.5 ${side === 'buy' ? '' : 'opacity-50'}`} onClick={() => setSide('buy')}>
-          <div className="text-[11px]">BUY</div>
-          <div className="num text-[14px] font-semibold">{quote ? quote.ask.toFixed(p) : '—'}</div>
-        </button>
+      <div className="faint -mt-1.5 flex justify-between px-1 text-[10.5px]">
+        <span>
+          {isReplay ? <span className="warn">Replay</span> : phase === 'open' ? 'Market open' : `Market ${phase}`}
+          {quote && ' · spread '}
+          {quote && <span className="num">{inst.pipSize ? `${((quote.ask - quote.bid) / inst.pipSize).toFixed(1)} ${inst.market === 'forex' ? 'pips' : 'ticks'}` : (quote.ask - quote.bid).toFixed(p)}</span>}
+        </span>
+        <span title="Average True Range: the typical size of one bar. Stops tighter than ~1 ATR get hit by noise.">
+          ATR <span className="num">{atrV.toFixed(p)}</span>
+        </span>
       </div>
 
-      <div className="flex flex-wrap gap-0.5">
-        {TYPES.map((t) => (
-          <button key={t.v} className={`tab px-2 py-1 ${type === t.v ? 'active' : ''}`} onClick={() => setType(t.v)}>
-            {t.label}
-          </button>
-        ))}
+      {/* type */}
+      <div>
+        <div className="seg flex w-full">
+          {TYPES.map((t) => (
+            <button key={t.v} className={`flex-1 !px-1 text-[11.5px] ${type === t.v ? 'active' : ''}`} onClick={() => setType(t.v)} title={t.help}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <div className="faint mt-1.5 px-0.5 text-[11px] leading-snug">{help}</div>
       </div>
-      <div className="muted text-[11px] leading-snug">{help}</div>
 
-      {(type === 'limit' || type === 'stop_limit') && (
-        <Field label="Limit price">
-          {input(price, setPrice, mkt?.toFixed(p))}
-        </Field>
-      )}
-      {(type === 'stop' || type === 'stop_limit') && <Field label="Stop (trigger)">{input(stopPrice, setStopPrice, mkt?.toFixed(p))}</Field>}
+      {(type === 'limit' || type === 'stop_limit') && <Field label="Limit price">{input(price, setPrice, mkt?.toFixed(p))}</Field>}
+      {(type === 'stop' || type === 'stop_limit') && <Field label="Trigger price">{input(stopPrice, setStopPrice, mkt?.toFixed(p))}</Field>}
       {type === 'trailing_stop' && (
-        <Field label="Trail">
+        <Field label="Trail by">
           <div className="flex gap-1">
             {input(trail, setTrail, trailMode === 'percent' ? '1.5' : atrV.toFixed(p))}
-            <select value={trailMode} onChange={(e) => setTrailMode(e.target.value as any)}>
+            <select value={trailMode} onChange={(e) => setTrailMode(e.target.value as 'amount' | 'percent')}>
               <option value="percent">%</option>
               <option value="amount">price</option>
             </select>
@@ -198,7 +236,7 @@ export function OrderPanel() {
         <>
           <Field label="Leg 1">
             <div className="flex gap-1">
-              <select value={oco1Type} onChange={(e) => setOco1Type(e.target.value as any)}>
+              <select value={oco1Type} onChange={(e) => setOco1Type(e.target.value as 'limit' | 'stop')}>
                 <option value="stop">stop</option>
                 <option value="limit">limit</option>
               </select>
@@ -207,7 +245,7 @@ export function OrderPanel() {
           </Field>
           <Field label="Leg 2">
             <div className="flex gap-1">
-              <select value={oco2Type} onChange={(e) => setOco2Type(e.target.value as any)}>
+              <select value={oco2Type} onChange={(e) => setOco2Type(e.target.value as 'limit' | 'stop')}>
                 <option value="limit">limit</option>
                 <option value="stop">stop</option>
               </select>
@@ -217,102 +255,184 @@ export function OrderPanel() {
         </>
       )}
 
-      <div className="flex items-center gap-1">
-        <button className={`tab px-2 py-0.5 ${sizeMode === 'risk' ? 'active' : ''}`} onClick={() => setSizeMode('risk')} title="Size the position so hitting the stop loses exactly this % of equity">
-          Size by risk
-        </button>
-        <button className={`tab px-2 py-0.5 ${sizeMode === 'qty' ? 'active' : ''}`} onClick={() => setSizeMode('qty')}>
-          Size by {unitName}
-        </button>
-      </div>
-      {sizeMode === 'risk' ? (
-        <Field label="Risk % of equity">
-          <div className="flex items-center gap-1">
-            {input(riskPct, setRiskPct, '1')}
-            {[0.5, 1, 2].map((r) => (
-              <button key={r} className="btn px-1.5 py-0 text-[11px]" onClick={() => setRiskPct(String(r))}>
-                {r}%
+      {/* stop & target */}
+      <div className="grid grid-cols-2 gap-2">
+        <div className="flex flex-col gap-1">
+          <label className="flex items-center gap-1.5 text-[11px] font-medium">
+            <input type="checkbox" checked={useSL} onChange={(e) => setUseSL(e.target.checked)} disabled={type === 'trailing_stop'} />
+            <span style={{ color: 'var(--down)' }}>Stop loss</span>
+          </label>
+          {input(useSL ? sl : '', setSl, useSL ? defSl?.toFixed(p) : 'none', slWrong)}
+          <div className="flex gap-1">
+            {[1, 1.5, 2].map((k) => (
+              <button key={k} className="chip flex-1 justify-center hover:brightness-125" style={{ border: 'none' }} onClick={() => setStopAtr(k)} title={`Stop ${k}× ATR from entry`}>
+                {k} ATR
               </button>
             ))}
           </div>
-        </Field>
-      ) : (
-        <Field label={`Size (${unitName})`}>{input(qty, setQty, inst.market === 'forex' ? '0.10' : '0')}</Field>
-      )}
-      <div className="muted -mt-1 text-right text-[11px]">
-        = {qtyLabel(inst, units)}
-        {inst.market === 'forex' && ` (${units.toLocaleString()} units)`}
-        {sizeMode === 'risk' && !useSL && <span className="warn"> — sizing by risk needs a stop loss</span>}
-      </div>
-
-      <Field label={`Leverage (max ${maxLev}×)`}>
-        <div className="flex items-center gap-2">
-          <input type="range" min={1} max={maxLev} step={1} value={lev} onChange={(e) => setLev(Number(e.target.value))} className="flex-1" disabled={!!existing} />
-          <input className="num w-14 text-right" value={lev} disabled={!!existing} onChange={(e) => setLev(Math.max(1, Math.min(maxLev, Number(e.target.value) || 1)))} />
+          <div className={`num text-[10.5px] ${slWrong ? 'down' : 'faint'}`}>{useSL && slV !== undefined && entry ? (slWrong ? `must be ${side === 'buy' ? 'below' : 'above'} entry` : distanceLabel(inst, entry, slV)) : 'no stop'}</div>
         </div>
-      </Field>
-      {existing && <div className="muted -mt-1 text-[11px]">Adding to an open position uses its leverage ({existing.leverage}×).</div>}
-
-      <div className="grid grid-cols-2 gap-2">
-        <div>
-          <label className="flex items-center gap-1">
-            <input type="checkbox" checked={useSL} onChange={(e) => setUseSL(e.target.checked)} disabled={type === 'trailing_stop'} />
-            <span className="down">Stop loss</span>
-          </label>
-          {useSL && input(sl, setSl, defSl?.toFixed(p))}
-          {useSL && slV !== undefined && entry && <div className={`text-[10px] ${slWrong ? 'down' : 'muted'}`}>{distanceLabel(inst, entry, slV)}</div>}
-        </div>
-        <div>
-          <label className="flex items-center gap-1">
+        <div className="flex flex-col gap-1">
+          <label className="flex items-center gap-1.5 text-[11px] font-medium">
             <input type="checkbox" checked={useTP} onChange={(e) => setUseTP(e.target.checked)} />
-            <span className="up">Take profit</span>
+            <span style={{ color: 'var(--up)' }}>Take profit</span>
           </label>
-          {useTP && input(tp, setTp, defTp?.toFixed(p))}
-          {useTP && tpV !== undefined && entry && <div className={`text-[10px] ${tpWrong ? 'down' : 'muted'}`}>{distanceLabel(inst, entry, tpV)}</div>}
+          {input(useTP ? tp : '', setTp, useTP ? defTp?.toFixed(p) : 'none', tpWrong)}
+          <div className="flex gap-1">
+            {[1.5, 2, 3].map((r) => (
+              <button key={r} className="chip flex-1 justify-center hover:brightness-125" style={{ border: 'none' }} onClick={() => setTargetR(r)} title={`Target at ${r}× your risk`}>
+                {r}R
+              </button>
+            ))}
+          </div>
+          <div className={`num text-[10.5px] ${tpWrong ? 'down' : 'faint'}`}>{useTP && tpV !== undefined && entry ? (tpWrong ? `must be ${side === 'buy' ? 'above' : 'below'} entry` : distanceLabel(inst, entry, tpV)) : 'no target'}</div>
         </div>
       </div>
-      <Field label="Time in force">
-        <select value={tif} onChange={(e) => setTif(e.target.value as TimeInForce)} className="w-full" title="GTC: until cancelled · DAY: expires at session end · IOC/FOK: fill immediately or cancel">
-          <option value="GTC">GTC — good till cancelled</option>
-          <option value="DAY">DAY — expires at session end</option>
-          <option value="IOC">IOC — immediate or cancel</option>
-          <option value="FOK">FOK — fill or kill</option>
+
+      {/* size */}
+      <div className="card !p-3">
+        <div className="mb-2 flex items-center justify-between">
+          <div className="seg">
+            <button className={sizeMode === 'risk' ? 'active' : ''} onClick={() => setSizeMode('risk')} title="Size so that hitting the stop loses exactly this % of equity">
+              By risk
+            </button>
+            <button className={sizeMode === 'qty' ? 'active' : ''} onClick={() => setSizeMode('qty')}>
+              By {unitName}
+            </button>
+          </div>
+          <span className="num text-[12px] font-semibold">{qtyLabel(inst, units)}</span>
+        </div>
+        {sizeMode === 'risk' ? (
+          <>
+            <div className="flex items-baseline justify-between">
+              <span className="num text-[20px] font-semibold tracking-tight">
+                {Number(riskPct || 0).toFixed(2).replace(/\.?0+$/, '')}
+                <span className="muted text-[13px]">%</span>
+              </span>
+              <span className="num muted text-[12px]">{fmtUsd(riskBudget)} at risk</span>
+            </div>
+            <input type="range" min={0.25} max={3} step={0.25} value={Number(riskPct) || 1} onChange={(e) => setRiskPct(e.target.value)} className="mt-1 w-full" />
+            <div className="faint flex justify-between text-[10px]">
+              <span>0.25%</span>
+              <span>1% pro default</span>
+              <span>3%</span>
+            </div>
+            {!useSL && <div className="warn mt-1 text-[11px]">Sizing by risk needs a stop loss.</div>}
+          </>
+        ) : (
+          <Field label={`Size (${unitName})`}>{input(qty, setQty, inst.market === 'forex' ? '0.10' : inst.market === 'commodity' ? '0.01' : '0')}</Field>
+        )}
+        <div className="faint mt-1.5 text-[10.5px]">
+          {inst.market === 'forex' && `${units.toLocaleString()} ${inst.base} · `}
+          {inst.market === 'commodity' && `${units.toLocaleString()} ${inst.base}${units === 1 ? '' : 's'} · `}
+          {pipValue !== undefined && `${fmtUsd(pipValue)} per ${inst.market === 'forex' ? 'pip' : 'tick'} · `}
+          {fmtUsd(notional)} notional
+        </div>
+      </div>
+
+      {/* leverage & tif */}
+      <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-2">
+        <div>
+          <div className="mb-0.5 flex justify-between text-[11px]">
+            <span className="muted">Leverage</span>
+            <span className="num font-medium">
+              {lev}× <span className="faint">/ {maxLev}×</span>
+            </span>
+          </div>
+          <input type="range" min={1} max={maxLev} step={1} value={lev} onChange={(e) => setLev(Number(e.target.value))} className="w-full" disabled={!!existing} />
+        </div>
+        <select value={tif} onChange={(e) => setTif(e.target.value as TimeInForce)} className="text-[11.5px]" title="GTC: until cancelled · DAY: expires at session end · IOC/FOK: fill immediately or cancel">
+          <option value="GTC">GTC</option>
+          <option value="DAY">DAY</option>
+          <option value="IOC">IOC</option>
+          <option value="FOK">FOK</option>
         </select>
-      </Field>
-
-      <div className="card grid grid-cols-2 gap-x-3 gap-y-0.5 p-2 text-[11px]">
-        <Kv k="Entry ≈" v={entry?.toFixed(p) ?? '—'} />
-        <Kv k="Notional" v={fmtUsd(notional)} />
-        <Kv k="Margin" v={fmtUsd(margin)} warn={margin > (account?.summary.freeMargin ?? Infinity)} />
-        <Kv k="Est. fees (in+out)" v={fmtUsd(fee)} />
-        <Kv k="Risk" v={riskUsd !== undefined ? `${fmtUsd(riskUsd)} (${riskPctActual!.toFixed(2)}%)` : 'no stop!'} warn={riskUsd === undefined || (riskPctActual ?? 0) > 2} />
-        <Kv k="Reward" v={rewardUsd !== undefined ? fmtUsd(rewardUsd) : '—'} />
-        <Kv k="R:R" v={rr !== null ? `1 : ${rr.toFixed(2)}` : '—'} warn={rr !== null && rr < 1} />
-        {pipValue !== undefined && <Kv k="Pip value" v={fmtUsd(pipValue)} />}
-        {liq !== undefined && <Kv k="Liq. price ≈" v={liq.toFixed(p)} warn />}
-        <Kv k="Exposure" v={equity ? `${(notional / equity).toFixed(2)}× equity` : '—'} warn={equity > 0 && notional / equity > 10} />
       </div>
-      {!useSL && type !== 'trailing_stop' && <div className="warn text-[11px]">No stop loss: one bad move can erase many good trades. The journal will flag it.</div>}
-      {(riskPctActual ?? 0) > 2 && <div className="warn text-[11px]">Risking more than 2% of equity on one trade.</div>}
+      {existing && <div className="faint -mt-1 text-[10.5px]">Adding to the open position uses its leverage ({existing.leverage}×).</div>}
 
-      <button className={`${side === 'buy' ? 'btn-buy' : 'btn-sell'} py-2 text-[13px] font-semibold`} disabled={busy || !quote} onClick={submit}>
-        {busy ? 'Sending…' : `${side === 'buy' ? 'Buy' : 'Sell'} ${qtyLabel(inst, units)} ${type === 'market' ? '@ market' : type.replace('_', ' ')}`}
+      {/* checklist */}
+      <div className="rounded-[10px] p-2.5" style={{ background: 'var(--input)', border: '1px solid var(--border)' }}>
+        <div className="mb-1.5 flex items-center justify-between">
+          <span className="eyebrow">Pre-trade check</span>
+          <span className={`num text-[11px] font-semibold ${passed === checks.length ? 'up' : passed >= checks.length - 1 ? 'warn' : 'down'}`}>
+            {passed}/{checks.length}
+          </span>
+        </div>
+        <div className="flex flex-col gap-1">
+          {checks.map((c) => (
+            <div key={c.label} className="flex items-center gap-2 text-[11.5px]" title={c.why}>
+              <span
+                className="grid h-[15px] w-[15px] shrink-0 place-items-center rounded-full text-[9px] font-bold"
+                style={{ background: c.ok ? 'var(--up-soft)' : c.soft ? 'var(--warn-soft)' : 'var(--down-soft)', color: c.ok ? 'var(--up)' : c.soft ? 'var(--warn)' : 'var(--down)' }}
+              >
+                {c.ok ? '✓' : '!'}
+              </span>
+              <span style={{ color: c.ok ? 'var(--text2)' : 'var(--text)' }}>{c.label}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* details */}
+      <details className="group text-[11.5px]">
+        <summary className="muted flex cursor-pointer list-none items-center gap-1 select-none">
+          <svg width="8" height="8" viewBox="0 0 10 10" className="transition-transform group-open:rotate-90">
+            <path d="M3 1l4 4-4 4" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" />
+          </svg>
+          Costs & margin
+        </summary>
+        <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1">
+          <Kv k="Entry ≈" v={entry?.toFixed(p) ?? '—'} />
+          <Kv k="Margin" v={fmtUsd(margin)} warn={margin > (account?.summary.freeMargin ?? Infinity)} />
+          <Kv k="Fees (in + out)" v={fmtUsd(fee)} />
+          <Kv k="Exposure" v={equity ? `${(notional / equity).toFixed(2)}× equity` : '—'} warn={equity > 0 && notional / equity > 10} />
+          {liq !== undefined && <Kv k="Liquidation ≈" v={liq.toFixed(p)} warn />}
+        </div>
+        <div className="faint mt-2 leading-snug">
+          {inst.market === 'forex' && `1 lot = ${inst.lotSize.toLocaleString()} ${inst.base}. Positions held past 02:00/03:00 PKT pay or earn swap (triple on Wednesday). `}
+          {inst.market === 'crypto' && `Fees ${(inst.makerFee * 100).toFixed(2)}% maker / ${(inst.takerFee * 100).toFixed(2)}% taker. Leverage above 1× pays funding every 8h. `}
+          {inst.market === 'stock' && 'US stocks trade 19:30–02:00 PKT (18:30–01:00 in US summer). Overnight gaps can skip your stop. '}
+          {inst.market === 'commodity' &&
+            `1 lot = ${inst.lotSize.toLocaleString()} ${inst.base}s (one exchange contract), priced in ${inst.quote === 'USX' ? 'US cents' : 'USD'} per ${inst.base}. ${COMMODITY_HOURS[inst.session] ?? ''} Swap at 02:00/03:00 PKT, triple on Friday.`}
+          <span className="block">Units: {fromUnits(inst, units)} {unitName}</span>
+        </div>
+      </details>
+      <div className="sticky bottom-0 -mx-3 -mb-3 mt-1 flex flex-col gap-2.5 px-3 pb-3 pt-2.5" style={{ background: 'color-mix(in srgb, var(--panel) 92%, transparent)', backdropFilter: 'blur(10px)', borderTop: '1px solid var(--border)' }}>
+      {/* risk : reward */}
+      {riskUsd !== undefined && (
+        <div>
+          <div className="mb-1 flex items-center justify-between text-[11px]">
+            <span className="num down">−{fmtUsd(riskUsd)}</span>
+            <span className="num font-semibold">{rr !== null ? `1 : ${rr.toFixed(2)}` : 'no target'}</span>
+            <span className="num up">{rewardUsd !== undefined ? `+${fmtUsd(rewardUsd)}` : '—'}</span>
+          </div>
+          <div className="flex h-1.5 gap-[3px] overflow-hidden rounded-full">
+            <div className="h-full rounded-full transition-all" style={{ width: `${riskShare * 100}%`, background: 'var(--down)' }} />
+            <div className="h-full flex-1 rounded-full transition-all" style={{ background: rewardUsd !== undefined ? 'var(--up)' : 'var(--panel2)' }} />
+          </div>
+        </div>
+      )}
+
+      {/* submit */}
+      <button className={`${side === 'buy' ? 'btn-buy' : 'btn-sell'} flex flex-col items-center py-2.5`} disabled={busy || !quote} onClick={submit}>
+        <span className="text-[13.5px] font-semibold">{busy ? 'Sending…' : `${side === 'buy' ? 'Buy' : 'Sell'} ${qtyLabel(inst, units)}${type === 'market' ? '' : ` · ${TYPES.find((t) => t.v === type)!.label}`}`}</span>
+        {!busy && riskUsd !== undefined && (
+          <span className="num text-[10.5px] opacity-85">
+            risk {fmtUsd(riskUsd)}
+            {rewardUsd !== undefined && ` · reward ${fmtUsd(rewardUsd)}`}
+          </span>
+        )}
       </button>
-      {!quote && <div className="muted text-[11px]">Waiting for a price…</div>}
-      <div className="muted text-[10px]">
-        {inst.market === 'forex' && `1 lot = ${inst.lotSize.toLocaleString()} ${inst.base}. `}
-        {inst.market === 'crypto' && `Fees: ${(inst.makerFee * 100).toFixed(2)}% maker / ${(inst.takerFee * 100).toFixed(2)}% taker. Leverage > 1× pays funding every 8h. `}
-        {inst.market === 'stock' && 'US stocks trade 18:30–01:00 PKT (19:30–02:00 in winter). Gaps happen overnight. '}
-        {inst.market === 'forex' && 'Positions held past 02:00/03:00 PKT pay or earn swap (triple on Wednesday).'}
+      {!quote && <div className="faint -mt-1.5 text-center text-[11px]">Waiting for a price…</div>}
+
       </div>
-      <div className="muted text-[10px]">Units: {fromUnits(inst, units)} {unitName}</div>
     </div>
   );
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[110px_1fr] items-center gap-2">
+    <div className="grid grid-cols-[96px_1fr] items-center gap-2">
       <span className="label">{label}</span>
       {children}
     </div>
@@ -322,8 +442,10 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 function Kv({ k, v, warn }: { k: string; v: string; warn?: boolean }) {
   return (
     <>
-      <span className="muted">{k}</span>
-      <span className={`num text-right ${warn ? 'warn' : ''}`}>{v}</span>
+      <span className="faint">{k}</span>
+      <span className={`num text-right ${warn ? 'warn' : ''}`} style={warn ? undefined : { color: 'var(--text2)' }}>
+        {v}
+      </span>
     </>
   );
 }

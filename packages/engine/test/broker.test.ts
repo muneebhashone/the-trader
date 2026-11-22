@@ -11,7 +11,7 @@ function makeBroker(opts: { balance?: number; mode?: 'live' | 'replay'; slippage
     startingBalance: opts.balance ?? 10000,
     balance: opts.balance ?? 10000,
     createdAt: 0,
-    settings: { ...DEFAULT_SETTINGS, slippage: opts.slippage ?? 'off', swaps: opts.swaps ?? true, defaultLeverage: { crypto: 1, forex: 100, stock: 1 } },
+    settings: { ...DEFAULT_SETTINGS, slippage: opts.slippage ?? 'off', swaps: opts.swaps ?? true, defaultLeverage: { crypto: 1, forex: 100, stock: 1, commodity: 10 } },
   };
   const events: BrokerEvent[] = [];
   const b = new Broker({ account }, { instrument: resolveInstrument, rng: () => 0.5, idGen: (p) => `${p}${++n}` });
@@ -339,5 +339,64 @@ describe('serialization', () => {
     expect(b2.orders.size).toBe(2);
     b2.onQuote(q('EURUSD', 1.121, 1.121, 10));
     expect(b2.positions.size).toBe(0);
+  });
+});
+
+describe('commodities', () => {
+  it('oil: 1 lot = 1000 barrels, $1 move = $1000, swap triple on Friday', () => {
+    const { b } = makeBroker();
+    const thu = zonedToUtc(2025, 3, 6, 12, 0, 'America/New_York');
+    b.onQuote({ symbol: 'USOIL', bid: 70, ask: 70, last: 70, time: thu });
+    b.placeOrder({ symbol: 'USOIL', side: 'buy', type: 'market', qty: 1000, leverage: 10 });
+    const pos = b.positions.get('USOIL')!;
+    expect(b.positionMargin(pos)).toBeCloseTo(7000, 6);
+    const bal0 = b.account.balance;
+    b.onQuote({ symbol: 'USOIL', bid: 71, ask: 71, last: 71, time: thu + 3600 });
+    expect(b.summary().unrealizedPnl).toBeCloseTo(1000, 6);
+    b.onQuote({ symbol: 'USOIL', bid: 71, ask: 71, last: 71, time: thu + 6 * 3600 }); // Thu 18:00 NY: 1 day
+    const daily = 71000 * (-0.06 / 365);
+    expect(b.account.balance - bal0).toBeCloseTo(daily, 6);
+    b.onQuote({ symbol: 'USOIL', bid: 71, ask: 71, last: 71, time: thu + 30 * 3600 }); // Fri 18:00 NY: +3 days
+    expect(b.account.balance - bal0).toBeCloseTo(daily * 4, 6);
+  });
+
+  it('cents-quoted grains: corn 450.00¢ → 460.00¢ on 1 lot (5000 bu) = +$500', () => {
+    const { b } = makeBroker();
+    const t = zonedToUtc(2025, 3, 4, 10, 0, 'America/Chicago');
+    b.onQuote({ symbol: 'CORN', bid: 450, ask: 450, last: 450, time: t });
+    b.placeOrder({ symbol: 'CORN', side: 'buy', type: 'market', qty: 5000, leverage: 10 });
+    expect(b.notionalUsd(resolveInstrument('CORN'), 5000, 450)).toBeCloseTo(22500, 6);
+    b.onQuote({ symbol: 'CORN', bid: 460, ask: 460, last: 460, time: t + 60 });
+    expect(b.summary().unrealizedPnl).toBeCloseTo(500, 6);
+  });
+
+  it('sizes a commodity trade for 1% risk', () => {
+    const inst = resolveInstrument('CORN');
+    // $100 risk, 10-cent stop: 100 / (10 × $0.01) = 1000 bushels
+    expect(sizeForRisk(inst, 450, 440, 100, 0.01)).toBeCloseTo(1000, 6);
+  });
+});
+
+describe('commodity sessions', () => {
+  it('knows exchange hours', async () => {
+    const { marketPhase } = await import('@trader/shared');
+    const ny = (d: number, h: number, m = 0) => zonedToUtc(2025, 3, d, h, m, 'America/New_York');
+    const chi = (d: number, h: number, m = 0) => zonedToUtc(2025, 3, d, h, m, 'America/Chicago');
+    expect(marketPhase('cme', ny(4, 12))).toBe('open'); // Tue noon
+    expect(marketPhase('cme', ny(4, 17, 30))).toBe('closed'); // daily break
+    expect(marketPhase('cme', ny(9, 17))).toBe('closed'); // Sunday before open
+    expect(marketPhase('cme', ny(9, 18, 30))).toBe('open'); // Sunday evening open
+    expect(marketPhase('cbot_grains', chi(4, 8))).toBe('closed'); // 07:45-08:30 pause
+    expect(marketPhase('cbot_grains', chi(4, 10))).toBe('open');
+    expect(marketPhase('cbot_grains', chi(4, 15))).toBe('closed');
+    expect(marketPhase('cbot_grains', chi(4, 20))).toBe('open'); // evening session
+    expect(marketPhase('ice_softs', ny(4, 10))).toBe('open');
+    expect(marketPhase('ice_softs', ny(4, 15))).toBe('closed');
+  });
+
+  it('maps Yahoo futures tickers to catalog symbols', () => {
+    expect(resolveInstrument('CL=F').symbol).toBe('USOIL');
+    expect(resolveInstrument('XAGUSD').sources.yahoo).toBe('SI=F');
+    expect(resolveInstrument('COPPER').market).toBe('commodity');
   });
 });

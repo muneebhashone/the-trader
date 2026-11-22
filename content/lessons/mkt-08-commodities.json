@@ -1,0 +1,35 @@
+{
+  "id": "mkt-08-commodities",
+  "track": "Markets",
+  "order": 8,
+  "title": "Commodities: oil, gas, metals, crops",
+  "card": "Commodities are raw materials traded as futures contracts. Here you trade them by the **lot = one exchange contract**: 1 lot of oil is 1,000 barrels, so a $1 move in oil is $1,000 per lot. That is why commodity traders size in **0.01–0.1 lots**. Corn, wheat, soybeans, coffee and sugar are quoted in **US cents**, so 450.00 means $4.50 per bushel.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 110\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><rect x=\"10\" y=\"10\" width=\"70\" height=\"60\" rx=\"4\" fill=\"#f5a623\" opacity=\"0.15\"/><text x=\"45\" y=\"28\" text-anchor=\"middle\" font-size=\"11\">USOIL</text><text x=\"45\" y=\"44\" text-anchor=\"middle\">1 lot = 1,000 bbl</text><text x=\"45\" y=\"60\" text-anchor=\"middle\" fill=\"#26a69a\">$1 move = $1,000</text><rect x=\"85\" y=\"10\" width=\"70\" height=\"60\" rx=\"4\" fill=\"#2962ff\" opacity=\"0.15\"/><text x=\"120\" y=\"28\" text-anchor=\"middle\" font-size=\"11\">NATGAS</text><text x=\"120\" y=\"44\" text-anchor=\"middle\">1 lot = 10,000</text><text x=\"120\" y=\"60\" text-anchor=\"middle\" fill=\"#26a69a\">0.10 move = $1,000</text><rect x=\"160\" y=\"10\" width=\"70\" height=\"60\" rx=\"4\" fill=\"#26a69a\" opacity=\"0.15\"/><text x=\"195\" y=\"28\" text-anchor=\"middle\" font-size=\"11\">CORN</text><text x=\"195\" y=\"44\" text-anchor=\"middle\">1 lot = 5,000 bu</text><text x=\"195\" y=\"60\" text-anchor=\"middle\" fill=\"#26a69a\">10¢ move = $500</text><text x=\"120\" y=\"92\" text-anchor=\"middle\" opacity=\"0.7\" font-size=\"8\">Know the dollar value of a move before you size</text></svg>",
+  "setup": {
+    "symbol": "USOIL",
+    "tf": "4h"
+  },
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "You buy 0.05 lots of USOIL at 80.00 with a stop at 78.00. Roughly how much do you lose if the stop is hit?",
+    "options": [
+      "$10",
+      "$100",
+      "$1,000",
+      "$10,000"
+    ],
+    "answer": 1,
+    "explanation": "0.05 lots = 50 barrels. A $2 drop × 50 barrels = $100, which is 1% of a $10,000 account."
+  },
+  "hint": "1 lot = 1,000 barrels, so 0.05 lots = 50 barrels.",
+  "reveal": "Same formula as everything else: size = risk $ ÷ (stop distance × $ per unit). The order panel does it for you when you size by risk %.",
+  "deeper": "### What moves them\n\n- **Oil (WTI, Brent):** OPEC+ decisions, the weekly US inventory report (Wednesday ~19:30/20:30 PKT), wars and sanctions. Brent is the global benchmark; WTI is US crude.\n- **Natural gas:** weather and storage. Very volatile: daily moves of 5% are common, so size small.\n- **Copper:** the industrial economy, especially China. Often called *Dr. Copper*.\n- **Gold & silver:** real interest rates, the dollar and fear. Silver moves more than gold.\n- **Platinum & palladium:** car catalysts, supply from South Africa and Russia.\n- **Corn, wheat, soybeans:** weather, harvest season, and the monthly USDA report (WASDE).\n- **Coffee, sugar, cocoa:** weather in Brazil and West Africa. They can trend violently.\n\n### Hours (PKT, winter)\n\n- **Energy & metals:** nearly 24h Mon–Fri, with a 1h break at 03:00.\n- **Grains:** 06:00–18:45 and 19:30–00:20.\n- **Softs:** about 14:15–23:30.\n\nEverything is one hour earlier in US summer. Outside these hours you can't fill, and prices can **gap** at the next open.\n\n### Costs\n\nNo commission here, but a spread, plus an overnight **swap** at 02:00/03:00 PKT. Fridays count triple. Real futures also *roll* to the next month, which these CFD-style prices hide.\n\n### Where the prices come from\n\nPrices are from the front-month futures contract. The spread is simulated, because the free feed has no bid/ask.",
+  "minutes": 3,
+  "tags": [
+    "commodities",
+    "sizing",
+    "markets"
+  ],
+  "source": "builtin"
+}

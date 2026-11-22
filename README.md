@@ -19,7 +19,8 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 
 **Markets**
 - Crypto: live Binance prices and order book, with Bybit/OKX as fallbacks.
-- Forex, gold, silver and US stocks/ETFs from Yahoo.
+- Forex and US stocks/ETFs from Yahoo.
+- Metals and commodities from Yahoo futures: gold, silver, platinum, palladium, WTI and Brent oil, natural gas, copper, corn, wheat, soybeans, coffee, sugar and cocoa. They trade in lots of one exchange contract, with real exchange hours.
 - Optional free OANDA / Alpaca keys in `.env` (see `.env.example`).
 
 **Charts**
@@ -53,9 +54,9 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - Breakdowns by symbol, setup, weekday, hour and side.
 
 **Learn**
-- 50 short hands-on lessons that check your work on the chart.
+- 51 short hands-on lessons that check your work on the chart.
 - 12 famous market scenarios to replay.
-- A 113-term glossary.
+- A 120-term glossary.
 - Everything is unlocked.
 
 **Accounts**
@@ -105,6 +106,6 @@ npm run -s trader -- stats
 
 ## Notes
 
-- Forex and stock prices come from a free feed without a real bid/ask, so the spread is simulated around the real price (labelled "synthetic spread"). Crypto bid/ask is real.
+- Forex, commodity and stock prices come from a free feed without a real bid/ask, so the spread is simulated around the real price (labelled "synthetic spread"). Crypto bid/ask is real.
 - Free intraday history for forex and stocks reaches about 2 years back (1h/4h) or about 60 days (30m and below). Daily goes back decades. Crypto history goes back to 2017–2018 on any timeframe.
 - Everything runs locally and only binds to 127.0.0.1.
