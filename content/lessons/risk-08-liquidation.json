@@ -1,0 +1,35 @@
+{
+  "id": "risk-08-liquidation",
+  "track": "Risk",
+  "order": 8,
+  "title": "Liquidation",
+  "card": "Liquidation is the broker force-closing your position because your margin can no longer cover the loss. At 50x, a move of roughly 2% against you (less after maintenance margin and fees) wipes the margin. A stop loss is a choice; liquidation is the market making it for you, usually at the worst price.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><line x1=\"10\" y1=\"30\" x2=\"230\" y2=\"30\" stroke=\"#2962ff\" stroke-width=\"1.5\"/><text x=\"12\" y=\"25\" fill=\"#2962ff\">entry 60,000 (50x long)</text><line x1=\"10\" y1=\"92\" x2=\"230\" y2=\"92\" stroke=\"#ef5350\" stroke-width=\"2\"/><text x=\"12\" y=\"106\" fill=\"#ef5350\">liquidation ≈ 59,100 (−1.5%)</text><polyline points=\"120,30 140,40 155,35 170,60 185,55 200,92\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><circle cx=\"200\" cy=\"92\" r=\"4\" fill=\"#ef5350\"/><text x=\"226\" y=\"84\" text-anchor=\"end\" fill=\"#ef5350\">margin gone</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1h"
+  },
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "You go long BTC at 50x leverage using your full margin. Roughly what adverse move liquidates you?",
+    "options": [
+      "About 50%",
+      "About 10%",
+      "About 2% or less",
+      "It cannot be liquidated if you have a stop"
+    ],
+    "answer": 2,
+    "explanation": "At 50x your margin is 2% of the position, so a ~2% move against you consumes it. Maintenance margin and fees mean liquidation happens a bit before that, around 1.5%. BTC moves 1.5% in an hour on an ordinary day."
+  },
+  "hint": "Margin = position / leverage. What percentage of the position is that?",
+  "reveal": "Liquidation price ≈ entry × (1 - 1/leverage + maintenance margin) for a long. At 125x that is under 1%. Crypto liquidation cascades (forced selling triggering more liquidations) are why BTC can drop 10% in minutes.",
+  "deeper": "### Approximate liquidation distance (isolated margin, long)\n\n| Leverage | Margin as % of position | Liquidation move (approx.) |\n|---|---|---|\n| 2x | 50% | ~-49% |\n| 5x | 20% | ~-19% |\n| 10x | 10% | ~-9.5% |\n| 25x | 4% | ~-3.5% |\n| 50x | 2% | ~-1.5% |\n| 100x | 1% | ~-0.5% |\n\nExact values depend on the exchange's maintenance margin tiers and fees.\n\n### Isolated vs cross margin\n\n- **Isolated**: only the margin assigned to that position can be lost. Liquidation closes that one position.\n- **Cross**: the whole account backs every position. A losing trade can drain your free margin and drag everything down with it.\n\n### Why liquidation is worse than a stop\n\n- You lose all the margin, not a planned 1%.\n- Exchanges often charge a liquidation fee on top.\n- It happens during violent moves when liquidity is thin.\n\n### Cascades\n\nWhen many traders are long with high leverage, a drop triggers liquidations, which are market sells, which push price lower, which triggers more liquidations. On 19 May 2021 and again in several 2022 crashes, billions of dollars of crypto positions were liquidated in a day.\n\n### The rule here\n\nAlways use a stop that sits well before your liquidation price. If the stop has to be beyond the liquidation price, your leverage is too high for the trade.",
+  "minutes": 2,
+  "tags": [
+    "risk",
+    "leverage",
+    "crypto"
+  ],
+  "source": "builtin"
+}

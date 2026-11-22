@@ -1,0 +1,35 @@
+{
+  "id": "ind-01-moving-averages",
+  "track": "Indicators",
+  "order": 1,
+  "title": "Moving averages",
+  "card": "A moving average is the mean of the last N closes, redrawn every bar. The SMA weights all N equally; the EMA weights recent bars more, so it turns faster. Price above a rising MA is the simplest possible definition of an uptrend.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><polyline points=\"10,95 25,85 40,90 55,72 70,78 85,60 100,66 115,48 130,55 145,38 160,45 175,30 190,36 205,22 225,28\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.2\"/><path d=\"M10,98 C70,85 130,62 225,30\" fill=\"none\" stroke=\"#2962ff\" stroke-width=\"2\"/><path d=\"M10,100 C80,95 150,75 225,50\" fill=\"none\" stroke=\"#f5a623\" stroke-width=\"2\"/><text x=\"226\" y=\"20\" text-anchor=\"end\">price</text><text x=\"226\" y=\"42\" text-anchor=\"end\" fill=\"#2962ff\">EMA 20 (fast)</text><text x=\"226\" y=\"64\" text-anchor=\"end\" fill=\"#f5a623\">SMA 50 (slow)</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1d"
+  },
+  "task": "Add an EMA and an SMA to the chart (try EMA 20 and SMA 50).",
+  "check": {
+    "type": "all_of",
+    "checks": [
+      {
+        "type": "indicator_added",
+        "indicator": "ema"
+      },
+      {
+        "type": "indicator_added",
+        "indicator": "sma"
+      }
+    ]
+  },
+  "hint": "Indicators button in the top toolbar. Add each one, then set its period in the settings.",
+  "reveal": "Scroll back through the chart: in trends price rides the fast MA; in ranges it crosses both lines constantly. MAs are a trend filter, not a crystal ball.",
+  "deeper": "### The math\n\n- **SMA(N)** = (C1 + C2 + ... + CN) / N. A 20-period SMA on the daily is the average close of the last 20 days.\n- **EMA(N)** uses a weight k = 2 / (N + 1). For N = 20, k ≈ 0.095: each new close gets about 9.5% weight, and older closes decay geometrically. Result: it reacts faster than the SMA of the same length.\n\n### Common lengths\n\n- 9-21: short-term trend, used for pullback entries.\n- 50: medium-term trend.\n- 200 (daily): the \"is this a bull market?\" line that institutions and news headlines watch.\n\n### Uses\n\n1. **Trend filter**: only take longs when price is above the 50 and the 50 is rising.\n2. **Dynamic support/resistance**: in strong trends, pullbacks often stall near the 20 EMA.\n3. **Crossovers**: 50 crossing above 200 = \"golden cross\"; below = \"death cross\". They are slow and lag badly; by the time they fire, much of the move is often over.\n\n### Limits\n\nMAs are built from past prices, so they always lag. In sideways markets they whipsaw: a crossover strategy might signal ten times in a range and lose on nine. Use them to define context, not to time entries alone.",
+  "minutes": 2,
+  "tags": [
+    "indicators",
+    "trend"
+  ],
+  "source": "builtin"
+}

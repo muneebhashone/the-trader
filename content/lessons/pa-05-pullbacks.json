@@ -1,0 +1,37 @@
+{
+  "id": "pa-05-pullbacks",
+  "track": "Price Action",
+  "order": 5,
+  "title": "Pullbacks",
+  "card": "Trends do not move in straight lines; they step forward and pull back. Buying the pullback in an uptrend gives a better price and a natural stop below the pullback low. The risk: a pullback and a reversal look identical while they are happening.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><path d=\"M10,100 C60,85 120,60 230,25\" fill=\"none\" stroke=\"#2962ff\" stroke-width=\"1.5\" stroke-dasharray=\"4 3\"/><text x=\"230\" y=\"40\" text-anchor=\"end\" fill=\"#2962ff\">EMA 20</text><polyline points=\"10,95 40,70 60,85 90,50 115,68 150,35 175,50 220,15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><circle cx=\"115\" cy=\"68\" r=\"4\" fill=\"#26a69a\"/><text x=\"115\" y=\"84\" text-anchor=\"middle\" fill=\"#26a69a\">entry</text><line x1=\"100\" y1=\"78\" x2=\"130\" y2=\"78\" stroke=\"#ef5350\" stroke-width=\"1.5\"/><text x=\"96\" y=\"81\" text-anchor=\"end\" fill=\"#ef5350\">stop</text></svg>",
+  "setup": {
+    "symbol": "SOLUSDT",
+    "tf": "4h",
+    "replay_from": "2024-02-20",
+    "indicators": [
+      {
+        "type": "ema",
+        "params": {
+          "period": 20
+        }
+      }
+    ]
+  },
+  "task": "In replay, wait for price to pull back toward the EMA 20, then place a buy limit near it with a stop loss below the pullback low.",
+  "check": {
+    "type": "order_placed",
+    "order_type": "limit",
+    "side": "buy",
+    "with_stop": true
+  },
+  "hint": "Step until price dips toward the blue EMA line. Set a Limit buy a bit above the EMA and attach a stop below the most recent swing low.",
+  "reveal": "This is the most common trend entry there is: wait for the trend to come back to you. The stop below the pullback low means \"if this was a reversal and not a pullback, I am out\".",
+  "deeper": "### Where pullbacks tend to stop\n\nThere is no fixed depth, but common areas are:\n\n- The **previous breakout level** (old resistance turned support).\n- A moving average the market has respected (20 EMA in strong trends, 50 in gentler ones).\n- The **38.2%-61.8% Fibonacci retracement** of the last swing. Fib levels are self-fulfilling at best; treat them as a zone, not magic.\n\n### Healthy vs unhealthy pullbacks\n\nHealthy: smaller candles, lower volume on the way down, holding above the last higher low.\nUnhealthy: large red candles, rising volume, closing below the last higher low. That is not a pullback anymore.\n\n### Example numbers\n\nSOL in an uptrend, last swing high $130, pullback to $118 near the 20 EMA, last higher low $112.\n\n- Entry: $118 (limit)\n- Stop: $111 (below the higher low) = $7 risk per SOL\n- Target: $139 (just over 3R)\n\nRisking $100 → size = 100 / 7 ≈ 14.3 SOL.\n\n### The trap\n\nBuying \"every dip\" works until the trend ends, and the last dip you buy is the one that becomes a crash. The stop is what makes pullback buying a strategy rather than a hope.",
+  "minutes": 2,
+  "tags": [
+    "trend",
+    "entry"
+  ],
+  "source": "builtin"
+}

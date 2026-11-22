@@ -1,0 +1,826 @@
+[
+  {
+    "term": "Bid",
+    "short": "Highest price a buyer is currently willing to pay. You sell at the bid.",
+    "long": "Market sell orders fill against bids. Most charts plot the bid price."
+  },
+  {
+    "term": "Ask",
+    "short": "Lowest price a seller is currently willing to accept. You buy at the ask.",
+    "long": "Market buy orders fill against asks. The ask is always above the bid.",
+    "aliases": [
+      "Offer"
+    ]
+  },
+  {
+    "term": "Spread",
+    "short": "Gap between bid and ask; a cost paid on every trade.",
+    "long": "Buying at the ask and selling at the bid loses the spread even if price does not move. Spreads widen in thin markets and around news."
+  },
+  {
+    "term": "Mid price",
+    "short": "Halfway point between bid and ask.",
+    "long": "A reference price only; you cannot normally trade at the mid with a market order.",
+    "aliases": [
+      "Mid"
+    ]
+  },
+  {
+    "term": "Last price",
+    "short": "Price of the most recent trade.",
+    "long": "On stocks and crypto charts often plot the last traded price; it can sit at either the bid or the ask."
+  },
+  {
+    "term": "Order book",
+    "short": "Live list of resting buy and sell limit orders at each price.",
+    "long": "Shows liquidity on both sides. Large market orders consume levels of the book and move the price.",
+    "aliases": [
+      "Depth",
+      "DOM"
+    ]
+  },
+  {
+    "term": "Liquidity",
+    "short": "How easily you can trade size without moving the price.",
+    "long": "Liquid markets (EURUSD, BTC, SPY) have tight spreads and deep books. Illiquid ones slip badly on larger orders."
+  },
+  {
+    "term": "Volatility",
+    "short": "How much and how fast price moves.",
+    "long": "Often measured with ATR or standard deviation. Higher volatility means wider stops and smaller positions for the same risk."
+  },
+  {
+    "term": "Tick",
+    "short": "Smallest possible price increment for an instrument.",
+    "long": "BTCUSDT ticks in $0.01, most stocks in $0.01, EURUSD in 0.00001.",
+    "aliases": [
+      "Tick size"
+    ]
+  },
+  {
+    "term": "Pip",
+    "short": "Standard unit of forex price change: 0.0001 for most pairs, 0.01 for JPY pairs.",
+    "long": "On 1 standard lot of a USD-quoted pair one pip is worth about $10. The fifth decimal is a pipette (a tenth of a pip).",
+    "aliases": [
+      "Pips"
+    ]
+  },
+  {
+    "term": "Pipette",
+    "short": "One tenth of a pip; the fifth decimal on most forex quotes.",
+    "long": "EURUSD 1.08503 has 3 pipettes beyond 1.0850."
+  },
+  {
+    "term": "Lot",
+    "short": "Standard forex trade size: 1 lot = 100,000 units of the base currency.",
+    "long": "Mini lot = 0.1 (10,000 units), micro lot = 0.01 (1,000 units). Gold in this app: 1 lot = 100 oz.",
+    "aliases": [
+      "Standard lot",
+      "Mini lot",
+      "Micro lot"
+    ]
+  },
+  {
+    "term": "Base currency",
+    "short": "First currency in a forex pair; the one you are buying or selling.",
+    "long": "In EURUSD the base is EUR. Buying EURUSD means buying euros with dollars."
+  },
+  {
+    "term": "Quote currency",
+    "short": "Second currency in a pair; the price is expressed in it.",
+    "long": "In EURUSD the quote is USD. P&L on USD-quoted pairs is in dollars directly."
+  },
+  {
+    "term": "Candle",
+    "short": "One time period summarised as open, high, low and close.",
+    "long": "Green (bullish) if it closed above the open, red (bearish) if below.",
+    "aliases": [
+      "Candlestick"
+    ]
+  },
+  {
+    "term": "OHLC",
+    "short": "Open, High, Low, Close: the four prices of a bar.",
+    "long": "Every candle or bar on the chart is built from these four values for its time period."
+  },
+  {
+    "term": "Body",
+    "short": "Part of a candle between open and close.",
+    "long": "A large body shows one side dominated the period; a tiny body shows indecision."
+  },
+  {
+    "term": "Wick",
+    "short": "Thin line above or below a candle body showing the high and low.",
+    "long": "Long wicks show rejection: price went there and was pushed back.",
+    "aliases": [
+      "Shadow",
+      "Tail"
+    ]
+  },
+  {
+    "term": "Timeframe",
+    "short": "Time period each candle covers, such as 1m, 1h, 4h or 1d.",
+    "long": "Higher timeframes show the bigger picture with less noise; lower ones show detail and more noise.",
+    "aliases": [
+      "TF"
+    ]
+  },
+  {
+    "term": "Heikin-Ashi",
+    "short": "Chart type using averaged candles to smooth out trends.",
+    "long": "Easier to read trends, but the open/close values are not real traded prices, so do not use them for exact entries."
+  },
+  {
+    "term": "Doji",
+    "short": "Candle with nearly equal open and close: indecision.",
+    "long": "Most meaningful after a long move or at a key level."
+  },
+  {
+    "term": "Hammer",
+    "short": "Small body near the top with a long lower wick: buyers rejected lower prices.",
+    "long": "Most useful at support in an uptrend. The bearish mirror at a top is a shooting star.",
+    "aliases": [
+      "Pin bar"
+    ]
+  },
+  {
+    "term": "Engulfing",
+    "short": "Candle whose body completely covers the previous candle's body.",
+    "long": "Bullish engulfing at support or bearish engulfing at resistance can signal a reversal."
+  },
+  {
+    "term": "Gap",
+    "short": "Jump between one bar's close and the next bar's open with no trading in between.",
+    "long": "Common in stocks after earnings or overnight news, and in forex over weekends. Stops fill at the first available price after a gap."
+  },
+  {
+    "term": "Trend",
+    "short": "Persistent direction of price: higher highs and lows (up) or lower highs and lows (down).",
+    "long": "The trend is defined relative to a timeframe. A 1h downtrend can be a pullback within a daily uptrend."
+  },
+  {
+    "term": "Market structure",
+    "short": "The pattern of swing highs and lows that defines trend or range.",
+    "long": "Uptrend = HH + HL. A break of the last higher low is a break of structure.",
+    "aliases": [
+      "Structure",
+      "HH/HL"
+    ]
+  },
+  {
+    "term": "Swing high",
+    "short": "A peak with lower highs on both sides.",
+    "long": "Used to define resistance, structure and stop placement for shorts.",
+    "aliases": [
+      "Swing point"
+    ]
+  },
+  {
+    "term": "Swing low",
+    "short": "A trough with higher lows on both sides.",
+    "long": "Used to define support, structure and stop placement for longs."
+  },
+  {
+    "term": "Support",
+    "short": "Price area where buying has stopped declines before.",
+    "long": "Treat it as a zone. Once broken, support often becomes resistance."
+  },
+  {
+    "term": "Resistance",
+    "short": "Price area where selling has stopped rallies before.",
+    "long": "Treat it as a zone. Once broken, resistance often becomes support."
+  },
+  {
+    "term": "Trendline",
+    "short": "Line connecting swing lows in an uptrend or swing highs in a downtrend.",
+    "long": "Two points draw it, a third touch validates it. Breaks are weaker signals than structure breaks."
+  },
+  {
+    "term": "Channel",
+    "short": "Two parallel lines containing price as it trends.",
+    "long": "Traders buy near the lower line and take profit near the upper line in an up-channel."
+  },
+  {
+    "term": "Range",
+    "short": "Sideways market bouncing between support and resistance.",
+    "long": "Edges are where trades make sense; the middle is noise. Ranges end with a breakout.",
+    "aliases": [
+      "Consolidation",
+      "Sideways"
+    ]
+  },
+  {
+    "term": "Breakout",
+    "short": "Price moving decisively beyond a level or range.",
+    "long": "Stronger when the candle closes beyond the level, on high volume, and holds on a retest."
+  },
+  {
+    "term": "Fake-out",
+    "short": "Move beyond a level that quickly reverses back inside.",
+    "long": "Often triggers stop orders clustered beyond the level before reversing.",
+    "aliases": [
+      "Fakeout",
+      "False breakout",
+      "Stop hunt"
+    ]
+  },
+  {
+    "term": "Pullback",
+    "short": "Temporary move against the trend before it resumes.",
+    "long": "Buying pullbacks in an uptrend gives a better price and a logical stop below the pullback low.",
+    "aliases": [
+      "Retracement",
+      "Dip"
+    ]
+  },
+  {
+    "term": "Retest",
+    "short": "Price returning to a level it just broke.",
+    "long": "A successful retest (old resistance holding as support) confirms a breakout."
+  },
+  {
+    "term": "Fibonacci retracement",
+    "short": "Tool marking 23.6%, 38.2%, 50%, 61.8% and 78.6% of a swing.",
+    "long": "Used to estimate pullback depth. Works partly because many traders watch the same levels; treat them as zones.",
+    "aliases": [
+      "Fib"
+    ]
+  },
+  {
+    "term": "SMA",
+    "short": "Simple moving average: plain average of the last N closes.",
+    "long": "Smooth and slow. The 50 and 200 daily SMAs are widely watched trend references.",
+    "aliases": [
+      "Simple moving average"
+    ]
+  },
+  {
+    "term": "EMA",
+    "short": "Exponential moving average: weights recent prices more, so it reacts faster than an SMA.",
+    "long": "Weight per bar is 2 / (N + 1). Common lengths are 9, 20, 50 and 200.",
+    "aliases": [
+      "Exponential moving average"
+    ]
+  },
+  {
+    "term": "Golden cross",
+    "short": "50-day SMA crossing above the 200-day SMA.",
+    "long": "A slow, lagging bullish signal. The opposite is the death cross.",
+    "aliases": [
+      "Death cross"
+    ]
+  },
+  {
+    "term": "RSI",
+    "short": "Relative Strength Index: 0-100 momentum oscillator, usually 14 periods.",
+    "long": "Above 70 is called overbought and below 30 oversold, but RSI can stay extreme for a long time in strong trends.",
+    "aliases": [
+      "Relative Strength Index"
+    ]
+  },
+  {
+    "term": "MACD",
+    "short": "Difference between the 12 and 26 EMAs, with a 9 EMA signal line and histogram.",
+    "long": "Shows trend momentum. Crossovers lag and whipsaw in ranges.",
+    "aliases": [
+      "Moving Average Convergence Divergence"
+    ]
+  },
+  {
+    "term": "Bollinger Bands",
+    "short": "20 SMA with bands 2 standard deviations above and below.",
+    "long": "Bands widen with volatility and pinch in quiet markets. A squeeze often precedes a big move in either direction.",
+    "aliases": [
+      "BB",
+      "Bollinger"
+    ]
+  },
+  {
+    "term": "ATR",
+    "short": "Average True Range: average bar size including gaps, usually 14 periods.",
+    "long": "Measures volatility, not direction. Commonly used to set stop distance (e.g. 1.5 ATR).",
+    "aliases": [
+      "Average True Range"
+    ]
+  },
+  {
+    "term": "Stochastic",
+    "short": "Oscillator showing where the close sits within the recent high-low range.",
+    "long": "Scale 0-100. Like RSI, readings above 80 or below 20 are not reversal signals on their own.",
+    "aliases": [
+      "Stoch"
+    ]
+  },
+  {
+    "term": "Volume",
+    "short": "Amount traded during a bar.",
+    "long": "Confirms moves: breakouts on high volume are more convincing. Forex shows tick volume, a proxy for activity."
+  },
+  {
+    "term": "VWAP",
+    "short": "Volume-weighted average price since the session started.",
+    "long": "An intraday fair-value benchmark used by institutions. Price above VWAP suggests buyers are in control for the day.",
+    "aliases": [
+      "Volume-weighted average price"
+    ]
+  },
+  {
+    "term": "Divergence",
+    "short": "Price and an indicator moving in opposite directions.",
+    "long": "Example: price makes a higher high while RSI makes a lower high, showing fading momentum. A warning, not a timing signal."
+  },
+  {
+    "term": "Overbought",
+    "short": "Oscillator reading suggesting price rose fast, e.g. RSI above 70.",
+    "long": "Describes momentum, not a sell signal. Strong uptrends stay overbought for long periods.",
+    "aliases": [
+      "Oversold"
+    ]
+  },
+  {
+    "term": "Lagging indicator",
+    "short": "Indicator built from past prices, confirming moves after they start.",
+    "long": "All moving-average-based tools lag. Smoothing trades noise for delay."
+  },
+  {
+    "term": "Market order",
+    "short": "Order to fill immediately at the best available price.",
+    "long": "Guaranteed fill, no price guarantee. Pays the spread and taker fees and can slip in fast markets.",
+    "aliases": [
+      "Market"
+    ]
+  },
+  {
+    "term": "Limit order",
+    "short": "Order to buy at or below, or sell at or above, a set price.",
+    "long": "Price guarantee, no fill guarantee. Resting limits add liquidity and usually pay maker fees.",
+    "aliases": [
+      "Limit"
+    ]
+  },
+  {
+    "term": "Stop order",
+    "short": "Order that becomes a market order when price touches a trigger.",
+    "long": "Used for stop losses and breakout entries. Can fill beyond the trigger in fast markets or gaps.",
+    "aliases": [
+      "Stop",
+      "Stop-market"
+    ]
+  },
+  {
+    "term": "Stop-limit order",
+    "short": "Stop that becomes a limit order, not a market order, when triggered.",
+    "long": "Avoids slippage beyond the limit, but may not fill at all in a fast move, leaving you in the position.",
+    "aliases": [
+      "Stop-limit",
+      "Stop limit"
+    ]
+  },
+  {
+    "term": "Trailing stop",
+    "short": "Stop that follows price at a set distance and only moves in your favour.",
+    "long": "A 3% trailing stop on a long rises as price rises and stays put when price falls.",
+    "aliases": [
+      "Trailing"
+    ]
+  },
+  {
+    "term": "OCO",
+    "short": "One-Cancels-Other: two orders linked so filling one cancels the other.",
+    "long": "Typically a stop loss and a take profit on the same position.",
+    "aliases": [
+      "One-cancels-other"
+    ]
+  },
+  {
+    "term": "Bracket order",
+    "short": "Entry order submitted together with its stop loss and take profit.",
+    "long": "The cleanest way to place a fully planned trade: risk and target are set before you are in.",
+    "aliases": [
+      "Bracket"
+    ]
+  },
+  {
+    "term": "Time in force",
+    "short": "Rule for how long an order stays active.",
+    "long": "Options here: GTC, DAY, IOC and FOK.",
+    "aliases": [
+      "TIF"
+    ]
+  },
+  {
+    "term": "GTC",
+    "short": "Good Till Cancelled: order stays active until filled or you cancel it.",
+    "long": "Default for most orders in this app.",
+    "aliases": [
+      "Good till cancelled"
+    ]
+  },
+  {
+    "term": "DAY order",
+    "short": "Order that expires at the end of the trading session if not filled.",
+    "long": "Most relevant for stocks, which have a defined session.",
+    "aliases": [
+      "Day"
+    ]
+  },
+  {
+    "term": "IOC",
+    "short": "Immediate Or Cancel: fill whatever is possible now, cancel the rest.",
+    "long": "Partial fills are allowed.",
+    "aliases": [
+      "Immediate or cancel"
+    ]
+  },
+  {
+    "term": "FOK",
+    "short": "Fill Or Kill: fill the whole order immediately or cancel all of it.",
+    "long": "No partial fills.",
+    "aliases": [
+      "Fill or kill"
+    ]
+  },
+  {
+    "term": "Slippage",
+    "short": "Difference between expected and actual fill price.",
+    "long": "Larger in fast or thin markets and for bigger orders. Stops and market orders are exposed to it; limits are not."
+  },
+  {
+    "term": "Fill",
+    "short": "Execution of an order, fully or partially.",
+    "long": "A partial fill means only part of the order traded at that time.",
+    "aliases": [
+      "Execution"
+    ]
+  },
+  {
+    "term": "Maker",
+    "short": "Order that rests in the book and adds liquidity, such as an unfilled limit.",
+    "long": "Makers usually pay lower fees, e.g. 0.02% on crypto exchanges.",
+    "aliases": [
+      "Maker fee"
+    ]
+  },
+  {
+    "term": "Taker",
+    "short": "Order that fills immediately against resting orders, such as a market order.",
+    "long": "Takers usually pay higher fees, e.g. 0.05% on crypto exchanges.",
+    "aliases": [
+      "Taker fee"
+    ]
+  },
+  {
+    "term": "Long",
+    "short": "Position that profits when price rises: buy first, sell later.",
+    "long": "Maximum loss is the full value if price goes to zero.",
+    "aliases": [
+      "Buy"
+    ]
+  },
+  {
+    "term": "Short",
+    "short": "Position that profits when price falls: sell first, buy back later.",
+    "long": "Loss is theoretically unlimited because price can keep rising. Always use a stop.",
+    "aliases": [
+      "Sell",
+      "Short selling"
+    ]
+  },
+  {
+    "term": "Short squeeze",
+    "short": "Rapid rise forcing short sellers to buy back, which pushes price higher still.",
+    "long": "GME in January 2021 is the textbook example.",
+    "aliases": [
+      "Squeeze"
+    ]
+  },
+  {
+    "term": "Position size",
+    "short": "How many units, coins, shares or lots you hold.",
+    "long": "Should be derived from risk: size = risk amount / (entry - stop).",
+    "aliases": [
+      "Size",
+      "Quantity"
+    ]
+  },
+  {
+    "term": "Notional",
+    "short": "Total market value of a position: size × price.",
+    "long": "A 0.1 BTC position at $60,000 has $6,000 notional, regardless of leverage.",
+    "aliases": [
+      "Notional value",
+      "Exposure"
+    ]
+  },
+  {
+    "term": "Balance",
+    "short": "Account cash excluding open positions' unrealised P&L.",
+    "long": "Changes only when positions are closed or costs are charged."
+  },
+  {
+    "term": "Equity",
+    "short": "Balance plus unrealised profit and loss of open positions.",
+    "long": "What the account is worth right now if everything were closed at current prices."
+  },
+  {
+    "term": "Unrealized P&L",
+    "short": "Profit or loss on positions that are still open.",
+    "long": "Becomes realized P&L when the position is closed.",
+    "aliases": [
+      "Unrealised P&L",
+      "Floating P&L",
+      "Open P&L"
+    ]
+  },
+  {
+    "term": "Realized P&L",
+    "short": "Profit or loss locked in by closing a position.",
+    "long": "Added to or subtracted from your balance.",
+    "aliases": [
+      "Realised P&L",
+      "Closed P&L"
+    ]
+  },
+  {
+    "term": "Leverage",
+    "short": "Controlling a position larger than your margin, e.g. 10x or 1:100.",
+    "long": "Leverage reduces the capital tied up; risk depends on position size and stop distance. High leverage plus large size is how most accounts get liquidated.",
+    "aliases": [
+      "Lev"
+    ]
+  },
+  {
+    "term": "Margin",
+    "short": "Collateral locked to hold a leveraged position: notional / leverage.",
+    "long": "At 10x, a $10,000 position needs $1,000 margin.",
+    "aliases": [
+      "Used margin",
+      "Initial margin"
+    ]
+  },
+  {
+    "term": "Free margin",
+    "short": "Equity minus used margin: what is available for new positions.",
+    "long": "When free margin hits zero you cannot open new trades, and losses start eating into required margin."
+  },
+  {
+    "term": "Margin level",
+    "short": "Equity / used margin × 100%.",
+    "long": "Brokers typically warn (margin call) around 100% and force-close positions (stop-out) somewhere around 20-50%.",
+    "aliases": [
+      "Margin level %"
+    ]
+  },
+  {
+    "term": "Margin call",
+    "short": "Warning that equity is close to the margin needed for open positions.",
+    "long": "You must add funds or reduce positions, or the broker will close them for you."
+  },
+  {
+    "term": "Maintenance margin",
+    "short": "Minimum margin required to keep a position open.",
+    "long": "If equity falls below it, the position is liquidated."
+  },
+  {
+    "term": "Liquidation",
+    "short": "Forced closure of a position because margin can no longer cover losses.",
+    "long": "At 50x leverage a move of roughly 1.5-2% against you can trigger it. Liquidation usually loses all the position's margin.",
+    "aliases": [
+      "Liquidated",
+      "Stop-out"
+    ]
+  },
+  {
+    "term": "Isolated margin",
+    "short": "Only the margin assigned to a position can be lost on it.",
+    "long": "Contrast with cross margin, where the whole account backs every position.",
+    "aliases": [
+      "Cross margin"
+    ]
+  },
+  {
+    "term": "Stop loss",
+    "short": "Order that closes a losing trade at a predefined price.",
+    "long": "Placed where the trade idea is proven wrong, plus a buffer. Defines your risk and therefore your position size.",
+    "aliases": [
+      "SL",
+      "Stop"
+    ]
+  },
+  {
+    "term": "Take profit",
+    "short": "Order that closes a winning trade at a target price.",
+    "long": "Usually a limit order placed just before the next significant level.",
+    "aliases": [
+      "TP",
+      "Target"
+    ]
+  },
+  {
+    "term": "Risk per trade",
+    "short": "Amount you lose if the stop is hit, often as % of the account.",
+    "long": "Common guidance is 0.5-2%; 1% is a sensible default.",
+    "aliases": [
+      "Risk %"
+    ]
+  },
+  {
+    "term": "R-multiple",
+    "short": "Trade result expressed in units of initial risk (R).",
+    "long": "Risk $100 and make $250 = +2.5R. Losing the full stop = -1R.",
+    "aliases": [
+      "R",
+      "R multiple"
+    ]
+  },
+  {
+    "term": "Risk/reward",
+    "short": "Planned reward divided by planned risk.",
+    "long": "At 1:2 you break even winning about 33% of the time, before costs.",
+    "aliases": [
+      "R:R",
+      "RR",
+      "Reward/risk"
+    ]
+  },
+  {
+    "term": "Win rate",
+    "short": "Percentage of trades that are profitable.",
+    "long": "Meaningless without average win and loss size. Low win rates can be profitable; high ones can lose.",
+    "aliases": [
+      "Hit rate",
+      "Strike rate"
+    ]
+  },
+  {
+    "term": "Expectancy",
+    "short": "Average result per trade: win% × avg win - loss% × avg loss.",
+    "long": "Usually measured in R. Positive expectancy after costs is the only thing that makes money long term.",
+    "aliases": [
+      "Edge",
+      "EV"
+    ]
+  },
+  {
+    "term": "Drawdown",
+    "short": "Decline from an equity peak to a subsequent low.",
+    "long": "A 50% drawdown needs a 100% gain to recover. Max drawdown is the largest such decline.",
+    "aliases": [
+      "DD",
+      "Max drawdown",
+      "MDD"
+    ]
+  },
+  {
+    "term": "Break-even",
+    "short": "Price at which a trade neither gains nor loses, including costs.",
+    "long": "Moving a stop to break-even removes the risk on a trade but can get you stopped out by noise.",
+    "aliases": [
+      "BE"
+    ]
+  },
+  {
+    "term": "Position sizing",
+    "short": "Choosing trade size so the loss at the stop equals your planned risk.",
+    "long": "Size = (equity × risk %) / (entry - stop)."
+  },
+  {
+    "term": "Commission",
+    "short": "Fee charged per trade by a broker.",
+    "long": "US stock brokers mostly charge $0 commission now; costs show up in spread instead.",
+    "aliases": [
+      "Fee"
+    ]
+  },
+  {
+    "term": "Swap",
+    "short": "Overnight financing charged or paid on forex positions held past rollover.",
+    "long": "Based on the interest rate difference between the two currencies plus broker markup. Usually tripled on Wednesday.",
+    "aliases": [
+      "Rollover fee",
+      "Overnight fee"
+    ]
+  },
+  {
+    "term": "Rollover",
+    "short": "End of the forex trading day at 17:00 New York, when swap is applied.",
+    "long": "03:00 PKT in winter, 02:00 PKT in summer. Spreads widen briefly around it."
+  },
+  {
+    "term": "Carry trade",
+    "short": "Borrowing a low-yield currency to hold a high-yield one and earn the interest difference.",
+    "long": "Profitable in calm markets, but unwinds violently, as USDJPY showed in August 2024."
+  },
+  {
+    "term": "Funding rate",
+    "short": "Periodic payment between longs and shorts on crypto perpetuals.",
+    "long": "Paid every 8 hours on most exchanges. Positive funding means longs pay shorts; a common baseline is 0.01% per 8 hours.",
+    "aliases": [
+      "Funding"
+    ]
+  },
+  {
+    "term": "Perpetual futures",
+    "short": "Crypto futures contract with no expiry, kept near spot by funding.",
+    "long": "Allows leverage and easy shorting. Most crypto trading volume is in perps.",
+    "aliases": [
+      "Perp",
+      "Perps",
+      "Perpetual"
+    ]
+  },
+  {
+    "term": "Spot",
+    "short": "Buying or selling the actual asset for immediate delivery.",
+    "long": "Spot crypto has no leverage, no funding and cannot be liquidated."
+  },
+  {
+    "term": "Stablecoin",
+    "short": "Crypto token designed to track a fiat currency, usually USD.",
+    "long": "USDT and USDC are the largest. They carry issuer risk and can briefly de-peg.",
+    "aliases": [
+      "USDT",
+      "USDC"
+    ]
+  },
+  {
+    "term": "Pre-market",
+    "short": "US stock trading before the 09:30 New York open, from 04:00.",
+    "long": "Thin liquidity and wide spreads. 14:00-19:30 PKT in winter.",
+    "aliases": [
+      "Premarket"
+    ]
+  },
+  {
+    "term": "After-hours",
+    "short": "US stock trading after the 16:00 New York close, until 20:00.",
+    "long": "Where earnings reactions first happen. Thin and volatile.",
+    "aliases": [
+      "Extended hours"
+    ]
+  },
+  {
+    "term": "Earnings",
+    "short": "Quarterly financial results released by a public company.",
+    "long": "Released before the open or after the close, often causing large gaps the next session.",
+    "aliases": [
+      "Earnings report"
+    ]
+  },
+  {
+    "term": "Session",
+    "short": "Period when a market or region is actively trading.",
+    "long": "Forex: Sydney, Tokyo, London, New York. The London/New York overlap is the most liquid window for major pairs.",
+    "aliases": [
+      "Trading session"
+    ]
+  },
+  {
+    "term": "Circuit breaker",
+    "short": "Exchange rule halting trading after a large move.",
+    "long": "US stocks halt market-wide for 15 minutes on a 7% or 13% S&P 500 drop, and for the day at 20%. Triggered four times in March 2020.",
+    "aliases": [
+      "Trading halt"
+    ]
+  },
+  {
+    "term": "Bar replay",
+    "short": "Playing historical bars forward one at a time with the future hidden.",
+    "long": "The way to practice and backtest manually without hindsight bias.",
+    "aliases": [
+      "Replay"
+    ]
+  },
+  {
+    "term": "Backtesting",
+    "short": "Testing a strategy's rules on historical data.",
+    "long": "Needs a fixed rule set, every valid setup taken, costs included, and enough trades (50+) to mean anything.",
+    "aliases": [
+      "Backtest"
+    ]
+  },
+  {
+    "term": "Paper trading",
+    "short": "Simulated trading with fake money and real market data.",
+    "long": "Costs nothing, which makes it the right place to find out whether a strategy and your discipline work.",
+    "aliases": [
+      "Demo trading",
+      "Simulated trading"
+    ]
+  },
+  {
+    "term": "FOMO",
+    "short": "Fear of missing out: chasing a move because it is already moving.",
+    "long": "Leads to late entries far from levels with poor risk/reward."
+  },
+  {
+    "term": "Revenge trading",
+    "short": "Trading impulsively to win back a recent loss.",
+    "long": "Usually bigger and without a setup. A daily loss limit is the best structural defence."
+  },
+  {
+    "term": "Overtrading",
+    "short": "Taking more trades than your setups justify.",
+    "long": "Increases costs and dilutes expectancy with low-quality trades."
+  }
+]

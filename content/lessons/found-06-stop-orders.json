@@ -1,0 +1,25 @@
+{
+  "id": "found-06-stop-orders",
+  "track": "Foundations",
+  "order": 6,
+  "title": "Stop orders",
+  "card": "A stop order sleeps until price touches its trigger, then becomes a market order. A sell stop below price is how a stop loss works. A buy stop above price enters only if a breakout actually happens. Because it fills at market, a stop can slip past its level.",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1h"
+  },
+  "task": "Place a buy stop order a little above the most recent swing high.",
+  "check": {
+    "type": "order_placed",
+    "order_type": "stop",
+    "side": "buy"
+  },
+  "hint": "Order panel: choose Stop, set the trigger price above the current price, then Buy.",
+  "reveal": "Your order only becomes real if price proves it can break that high. Stop-limit is the variant that converts to a limit instead of market: no slippage beyond your limit, but it may not fill at all in a fast move.",
+  "deeper": "### Stop vs limit, side by side\n\n- **Buy limit**: below price. \"I will buy if it gets cheaper.\"\n- **Buy stop**: above price. \"I will buy only if it proves strength.\"\n- **Sell limit**: above price. \"Take my profit up here.\"\n- **Sell stop**: below price. \"Get me out if it breaks down.\" (stop loss for a long)\n\n### Slippage on stops\n\nA stop is a market order in waiting. If BTC trades from 60,050 straight to 59,700 in one second, a sell stop at 60,000 fills around 59,700. On stocks and forex, weekend or overnight **gaps** can do worse: a stop at $100 when the stock opens at $90 fills near $90. This app simulates both.\n\n### Variants\n\n- **Stop-limit**: trigger at 60,000, limit at 59,900. Fills only between those. Protects from slippage but can leave you holding a losing position in a crash.\n- **Trailing stop**: follows price by a fixed distance or percent and only moves in your favour. A 3% trailing stop on a long from 60,000 rises to 63,050 if price reaches 65,000.\n- **OCO** (one-cancels-other): stop loss and take profit paired; when one fills the other is cancelled.\n- **Bracket**: entry + stop loss + take profit submitted together. The cleanest way to place a planned trade.",
+  "minutes": 2,
+  "tags": [
+    "orders"
+  ],
+  "source": "builtin"
+}

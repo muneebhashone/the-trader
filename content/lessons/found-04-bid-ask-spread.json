@@ -1,0 +1,34 @@
+{
+  "id": "found-04-bid-ask-spread",
+  "track": "Foundations",
+  "order": 4,
+  "title": "Bid, ask and the spread",
+  "card": "You buy at the ask and sell at the bid. The ask is always higher, and the gap is the spread: a cost you pay the moment you enter. Every trade starts slightly negative.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><line x1=\"20\" y1=\"35\" x2=\"150\" y2=\"35\" stroke=\"#26a69a\" stroke-width=\"2\"/><text x=\"156\" y=\"33\">Ask 1.08512</text><text x=\"156\" y=\"44\" opacity=\"0.7\">you buy here</text><line x1=\"20\" y1=\"80\" x2=\"150\" y2=\"80\" stroke=\"#ef5350\" stroke-width=\"2\"/><text x=\"156\" y=\"78\">Bid 1.08500</text><text x=\"156\" y=\"89\" opacity=\"0.7\">you sell here</text><line x1=\"85\" y1=\"38\" x2=\"85\" y2=\"77\" stroke=\"#f5a623\" stroke-width=\"1.5\"/><polyline points=\"81,42 85,37 89,42\" fill=\"none\" stroke=\"#f5a623\"/><polyline points=\"81,73 85,78 89,73\" fill=\"none\" stroke=\"#f5a623\"/><text x=\"92\" y=\"61\" fill=\"#f5a623\">spread = 1.2 pips</text><text x=\"20\" y=\"110\" opacity=\"0.7\">The chart usually plots the bid</text></svg>",
+  "setup": {
+    "symbol": "EURUSD",
+    "tf": "1h"
+  },
+  "task": "Look at the bid and ask in the order panel, then answer.",
+  "check": {
+    "type": "quiz",
+    "question": "EURUSD bid is 1.08500, ask is 1.08512. You buy 1 standard lot (100,000 EUR) and sell it back instantly. Result?",
+    "options": [
+      "$0, price did not move",
+      "About -$12",
+      "About -$1.20",
+      "About +$12"
+    ],
+    "answer": 1,
+    "explanation": "You bought at 1.08512 and sold at 1.08500: 0.00012 = 1.2 pips. On a standard lot one pip is about $10, so the round trip costs about $12 even though the price never moved."
+  },
+  "hint": "Buy at the ask, sell at the bid. Difference × 100,000.",
+  "reveal": "Spreads widen when liquidity is thin: around news, at the daily forex rollover (17:00 New York, 03:00 PKT in winter), and on weekends in crypto alt-coins. A stop placed tight can be hit by a spread spike alone.",
+  "deeper": "### Why spreads exist\n\nMarket makers quote both sides and earn the spread for taking the risk of holding inventory. Liquid markets have tight spreads; thin markets have wide ones.\n\nTypical spreads (normal conditions):\n\n- EURUSD: 0.1-1.5 pips\n- GBPJPY: 2-4 pips\n- Gold (XAUUSD): about $0.20-0.50\n- BTCUSDT on a big exchange: a cent or two on a $60,000+ price, effectively near zero (crypto costs are mostly fees instead)\n- SPY: one cent\n\n### Spread as a percentage\n\nWhat matters is spread relative to your expected move. On EURUSD, a 1.2 pip spread against a 10-pip scalp target is 12% of your profit gone before you start. Against a 100-pip swing target it is 1.2%.\n\n### When spreads blow out\n\n- Major news (US CPI, NFP, central bank decisions): spreads can jump 5-10x for seconds.\n- Daily forex rollover (17:00 New York): liquidity thins, spreads widen.\n- Market open/close for stocks; illiquid small caps all day.\n\nIn this app market orders always fill at bid/ask, never at the mid or \"last\" price. That is the realistic part most paper-trading toys skip.",
+  "minutes": 2,
+  "tags": [
+    "basics",
+    "costs"
+  ],
+  "source": "builtin"
+}

@@ -1,0 +1,279 @@
+export type Market = 'crypto' | 'forex' | 'stock';
+export type SessionKind = 'crypto' | 'forex' | 'us_equity';
+export type Side = 'buy' | 'sell';
+export type OrderType = 'market' | 'limit' | 'stop' | 'stop_limit' | 'trailing_stop';
+export type TimeInForce = 'GTC' | 'DAY' | 'IOC' | 'FOK';
+export type OrderStatus = 'pending' | 'open' | 'filled' | 'cancelled' | 'rejected' | 'expired';
+export type OrderKind = 'entry' | 'sl' | 'tp' | 'close' | 'liquidation';
+export type AccountMode = 'live' | 'replay';
+export type SlippageMode = 'off' | 'realistic' | 'harsh';
+
+export interface Candle {
+  time: number; // unix seconds, bar open
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+/** kind: live tick | synthetic intrabar path tick (replay) | bar-open tick (gap-capable) */
+export type QuoteKind = 'live' | 'path' | 'open';
+
+export interface Quote {
+  symbol: string;
+  bid: number;
+  ask: number;
+  last: number;
+  time: number; // unix seconds (fractional allowed)
+  kind?: QuoteKind;
+  prevClose?: number;
+  changePct?: number;
+  source?: string;
+  synthSpread?: boolean;
+}
+
+export interface InstrumentSources {
+  binance?: string;
+  bybit?: string;
+  okx?: string;
+  yahoo?: string;
+  oanda?: string;
+  alpaca?: string;
+}
+
+export interface Instrument {
+  symbol: string;
+  display: string;
+  name: string;
+  market: Market;
+  base: string;
+  quote: string;
+  pricePrecision: number;
+  tickSize: number;
+  qtyStep: number;
+  minQty: number;
+  /** units per "lot" for display (forex 100000) */
+  lotSize: number;
+  pipSize?: number;
+  maxLeverage: number;
+  /** absolute price; used when the feed has no bid/ask */
+  defaultSpread: number;
+  makerFee: number;
+  takerFee: number;
+  commissionPerShare?: number;
+  minCommission?: number;
+  /** annual financing rates (fraction, negative = you pay) */
+  swapLong: number;
+  swapShort: number;
+  /** crypto perp funding per 8h (fraction, positive = longs pay) */
+  fundingRate?: number;
+  session: SessionKind;
+  sources: InstrumentSources;
+}
+
+export interface OrderRequest {
+  symbol: string;
+  side: Side;
+  type: OrderType;
+  qty: number;
+  price?: number; // limit price
+  stopPrice?: number; // trigger price
+  trailAmount?: number;
+  trailPercent?: number;
+  tif?: TimeInForce;
+  reduceOnly?: boolean;
+  leverage?: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  ocoGroup?: string;
+  kind?: OrderKind;
+  note?: string;
+}
+
+export interface Order extends OrderRequest {
+  id: string;
+  accountId: string;
+  tif: TimeInForce;
+  status: OrderStatus;
+  kind: OrderKind;
+  filledQty: number;
+  avgFillPrice?: number;
+  createdAt: number;
+  updatedAt: number;
+  triggered?: boolean;
+  trailRef?: number;
+  parentId?: string;
+  rejectReason?: string;
+  /** limit order was marketable on placement => taker */
+  marketable?: boolean;
+}
+
+export interface Position {
+  symbol: string;
+  qty: number; // signed: + long, - short
+  avgPrice: number;
+  leverage: number;
+  openedAt: number;
+  tradeId: string;
+  realizedPnl: number;
+  fees: number;
+  swap: number;
+}
+
+export interface Fill {
+  id: string;
+  accountId: string;
+  orderId: string;
+  symbol: string;
+  side: Side;
+  qty: number;
+  price: number;
+  fee: number;
+  time: number;
+  liquidity: 'maker' | 'taker';
+  realizedPnl: number;
+  kind: OrderKind;
+  tradeId: string;
+}
+
+export type TradeFlag =
+  | 'no_stop'
+  | 'stop_added_late'
+  | 'stop_moved_away'
+  | 'risk_over_2pct'
+  | 'revenge_size'
+  | 'liquidated'
+  | 'high_leverage'
+  | 'averaged_down';
+
+export interface Trade {
+  id: string;
+  accountId: string;
+  symbol: string;
+  market: Market;
+  mode: AccountMode;
+  side: 'long' | 'short';
+  status: 'open' | 'closed';
+  openedAt: number;
+  closedAt?: number;
+  entryPrice: number;
+  exitPrice?: number;
+  qty: number; // max abs size
+  openQty: number;
+  pnl: number; // realized, net of fees & swap
+  grossPnl: number;
+  fees: number;
+  swap: number;
+  leverage: number;
+  initialStop?: number;
+  currentStop?: number;
+  takeProfit?: number;
+  initialRisk?: number; // USD
+  rMultiple?: number;
+  equityAtOpen: number;
+  mae: number; // max adverse excursion (USD, <=0)
+  mfe: number; // max favorable excursion (USD, >=0)
+  flags: TradeFlag[];
+  exitReason?: 'manual' | 'sl' | 'tp' | 'liquidation' | 'reversal' | 'order' | 'replay_end' | 'reset';
+}
+
+export interface AccountSettings {
+  slippage: SlippageMode;
+  stopOutLevel: number; // margin level fraction, e.g. 0.5
+  marginCallLevel: number; // e.g. 1.0
+  defaultLeverage: Record<Market, number>;
+  maxLeverage: Record<Market, number>;
+  secFees: boolean;
+  swaps: boolean;
+  showPkr: boolean;
+}
+
+export interface Account {
+  id: string;
+  name: string;
+  mode: AccountMode;
+  startingBalance: number;
+  balance: number;
+  createdAt: number;
+  settings: AccountSettings;
+}
+
+export interface AccountSummary {
+  id: string;
+  name: string;
+  mode: AccountMode;
+  balance: number;
+  equity: number;
+  unrealizedPnl: number;
+  usedMargin: number;
+  freeMargin: number;
+  marginLevel: number | null;
+  startingBalance: number;
+}
+
+export type BrokerEvent =
+  | { type: 'order'; order: Order }
+  | { type: 'fill'; fill: Fill }
+  | { type: 'position'; position: Position | null; symbol: string }
+  | { type: 'trade'; trade: Trade }
+  | { type: 'trade_opened'; trade: Trade }
+  | { type: 'trade_closed'; trade: Trade }
+  | { type: 'balance'; balance: number; reason: string; amount: number; symbol?: string }
+  | { type: 'margin_call'; marginLevel: number }
+  | { type: 'liquidation'; symbol: string; marginLevel: number }
+  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string };
+
+export interface DrawingPoint {
+  t: number; // unix seconds
+  p: number; // price
+}
+
+export type DrawingType =
+  | 'trend'
+  | 'ray'
+  | 'extended'
+  | 'hline'
+  | 'hray'
+  | 'vline'
+  | 'rect'
+  | 'channel'
+  | 'fib'
+  | 'fibext'
+  | 'long'
+  | 'short'
+  | 'text'
+  | 'measure'
+  | 'marker';
+
+export interface Drawing {
+  id: string;
+  symbol: string;
+  type: DrawingType;
+  points: DrawingPoint[];
+  text?: string;
+  color?: string;
+  author?: 'user' | 'coach';
+  createdAt: number;
+  locked?: boolean;
+}
+
+export type IndicatorType =
+  | 'sma'
+  | 'ema'
+  | 'vwap'
+  | 'bb'
+  | 'rsi'
+  | 'macd'
+  | 'stoch'
+  | 'atr'
+  | 'volume';
+
+export interface IndicatorConfig {
+  id: string;
+  type: IndicatorType;
+  params: Record<string, number>;
+  color?: string;
+}
+
+export type ChartType = 'candles' | 'heikin' | 'bars' | 'line' | 'area';

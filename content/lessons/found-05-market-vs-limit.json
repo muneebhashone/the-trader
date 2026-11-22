@@ -1,0 +1,26 @@
+{
+  "id": "found-05-market-vs-limit",
+  "track": "Foundations",
+  "order": 5,
+  "title": "Market vs limit orders",
+  "card": "A market order fills now at whatever the book offers: guaranteed fill, no price guarantee. A limit order fills only at your price or better: price guarantee, no fill guarantee. A buy limit sits below the current price; a sell limit sits above.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><line x1=\"20\" y1=\"60\" x2=\"220\" y2=\"60\" stroke=\"currentColor\" stroke-dasharray=\"4 3\"/><text x=\"22\" y=\"56\">current price</text><line x1=\"20\" y1=\"25\" x2=\"220\" y2=\"25\" stroke=\"#ef5350\" stroke-width=\"1.5\"/><text x=\"22\" y=\"20\" font-size=\"8\" fill=\"#ef5350\">Sell limit: sell higher</text><text x=\"218\" y=\"20\" text-anchor=\"end\" font-size=\"8\" fill=\"#f5a623\">Buy stop: breakout</text><line x1=\"20\" y1=\"95\" x2=\"220\" y2=\"95\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><text x=\"22\" y=\"108\" font-size=\"8\" fill=\"#26a69a\">Buy limit: buy cheaper</text><text x=\"218\" y=\"108\" text-anchor=\"end\" font-size=\"8\" fill=\"#f5a623\">Sell stop: stop loss</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1h"
+  },
+  "task": "Place a buy limit order about 2% below the current price.",
+  "check": {
+    "type": "order_placed",
+    "order_type": "limit",
+    "side": "buy"
+  },
+  "hint": "In the order panel choose Limit, set the price below the current price, then Buy. Or drag the order line on the chart.",
+  "reveal": "Your order now sits in the book and may never fill. That is the trade-off: limits give you a better price, but you can miss the move entirely. Cancel it from the Orders tab when you are done.",
+  "deeper": "### The core trade-off\n\n| | Market | Limit |\n|---|---|---|\n| Fill | Guaranteed (if any liquidity) | Only if price reaches your level |\n| Price | Whatever is available | Your price or better |\n| Cost (crypto) | Taker fee, e.g. 0.05% | Maker fee, e.g. 0.02% |\n| Risk | Slippage in fast markets | Missing the trade |\n\n### Example\n\nBTC at 60,000. You want in.\n\n- **Market buy 0.1 BTC**: fills around 60,000 plus spread plus slippage, fee 0.05% = $3.\n- **Buy limit at 58,800**: if BTC dips 2% you get a better entry and pay 0.02% = $1.18. If BTC rips to 65,000 without dipping, you are not in.\n\n### Rules of thumb\n\n- Use **limits** for planned entries at levels (support, pullbacks) and for take-profits.\n- Use **market** when getting out matters more than price: an exit you must take now.\n- A limit buy placed *above* the current price fills immediately (it is already \"or better\"), behaving like a market order. That is a common beginner surprise.\n\n### Time in force\n\nOrders can be **GTC** (good till cancelled), **DAY** (expires at session end), **IOC** (fill what you can now, cancel the rest) or **FOK** (fill everything now or nothing). GTC is the default here.",
+  "minutes": 2,
+  "tags": [
+    "orders"
+  ],
+  "source": "builtin"
+}

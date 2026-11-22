@@ -1,0 +1,21 @@
+{
+  "name": "the-trader",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*", "apps/*", "cli"],
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c blue,green \"npm run dev -w @trader/server\" \"npm run dev -w @trader/web\"",
+    "build": "npm run build -w @trader/web",
+    "start": "npm run build && npm run start -w @trader/server",
+    "test": "vitest run",
+    "typecheck": "tsc -p packages/shared && tsc -p packages/engine && tsc -p packages/data && tsc -p apps/server && tsc -p cli && tsc -p apps/web",
+    "trader": "node --disable-warning=ExperimentalWarning --import tsx cli/src/index.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "concurrently": "^9.1.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.0"
+  }
+}

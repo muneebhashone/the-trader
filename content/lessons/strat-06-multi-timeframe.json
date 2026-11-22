@@ -1,0 +1,42 @@
+{
+  "id": "strat-06-multi-timeframe",
+  "track": "Strategy",
+  "order": 6,
+  "title": "Multi-timeframe analysis",
+  "card": "Use a higher timeframe for direction and key levels, and a lower one for timing. A common pairing is daily + 4h or 4h + 1h (a factor of 4-6 between them). Trade in the direction of the higher timeframe; treat the lower one as a magnifying glass, not a second opinion.",
+  "setup": {
+    "symbol": "ETHUSDT",
+    "tf": "1d"
+  },
+  "task": "Read the daily trend first, then switch to the 1h chart to look for an entry area. Answer the question.",
+  "check": {
+    "type": "all_of",
+    "checks": [
+      {
+        "type": "timeframe_is",
+        "tf": "1h"
+      },
+      {
+        "type": "quiz",
+        "question": "The daily chart is in a clear uptrend. The 1h chart shows a sharp drop into daily support. What is the multi-timeframe read?",
+        "options": [
+          "Short it, the 1h trend is down",
+          "A potential long: a lower-timeframe pullback into a higher-timeframe level",
+          "No information, timeframes conflict",
+          "Wait for the weekly to turn down"
+        ],
+        "answer": 1,
+        "explanation": "The 1h downtrend is the daily pullback. The daily trend and level give the bias; the 1h shows you when the pullback stops (a higher low or a break of the 1h down-structure) so you can enter with a tight stop."
+      }
+    ]
+  },
+  "hint": "Switch timeframes with the toolbar. The 1h move is part of the daily picture.",
+  "reveal": "Higher timeframe tells you where and which way. Lower timeframe tells you when. Conflicts between them are normal; your rules decide which one has authority (it should be the higher one).",
+  "deeper": "### A simple top-down routine\n\n1. **Daily (or weekly)**: trend direction (HH/HL or LH/LL), major support/resistance. Mark them with horizontal lines; drawings stay when you change timeframes.\n2. **4h**: is price approaching one of those levels? Is the pullback healthy?\n3. **1h**: entry trigger, such as a break of the 1h downtrend structure or a rejection candle at the level.\n\n### Why the stop gets tighter\n\nOn the daily, a logical stop below the swing low might be 6% away. Dropping to the 1h and entering after the pullback has shown signs of ending can allow a stop 2% away, below the 1h higher low. Same idea, three times the position size for the same risk, or the same size at a third of the risk.\n\nThe cost: tighter stops get hit more often. Not every 1h higher low holds.\n\n### Avoid\n\n- **Timeframe shopping**: flipping between charts until one agrees with what you want to do.\n- **Too many timeframes**: two or three is enough. Five charts give five opinions.\n- **Mixing horizons**: entering on a daily idea, then exiting on a 5m wiggle. Manage the trade on the timeframe you planned it on.",
+  "minutes": 2,
+  "tags": [
+    "strategy",
+    "timeframes"
+  ],
+  "source": "builtin"
+}

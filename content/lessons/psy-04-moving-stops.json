@@ -1,0 +1,31 @@
+{
+  "id": "psy-04-moving-stops",
+  "track": "Psychology",
+  "order": 4,
+  "title": "Moving stops",
+  "card": "Moving your stop further away as price approaches it turns a planned 1R loss into an unplanned 3R one. The stop was placed where the idea is wrong; price getting there means the idea is wrong. Stops may move toward profit, never away from it.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><line x1=\"10\" y1=\"30\" x2=\"230\" y2=\"30\" stroke=\"#2962ff\" stroke-width=\"1.5\"/><text x=\"12\" y=\"25\" fill=\"#2962ff\">entry</text><line x1=\"10\" y1=\"55\" x2=\"100\" y2=\"55\" stroke=\"#ef5350\" stroke-width=\"1.5\"/><text x=\"12\" y=\"51\" fill=\"#ef5350\">planned stop (−1R)</text><line x1=\"100\" y1=\"55\" x2=\"100\" y2=\"105\" stroke=\"#f5a623\" stroke-dasharray=\"3 2\"/><line x1=\"100\" y1=\"105\" x2=\"230\" y2=\"105\" stroke=\"#ef5350\" stroke-width=\"2\"/><text x=\"228\" y=\"100\" text-anchor=\"end\" fill=\"#ef5350\">moved stop (−3R)</text><polyline points=\"40,30 70,45 95,52 120,70 150,62 180,90 210,104\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/></svg>",
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "Which stop adjustment is consistent with a disciplined plan?",
+    "options": [
+      "Moving the stop lower on a long because price is getting close to it",
+      "Removing the stop because the news is still bullish",
+      "Raising the stop on a long to break-even after price reaches +1R, as the plan specifies",
+      "Widening the stop but keeping the same position size"
+    ],
+    "answer": 2,
+    "explanation": "Moving a stop in the direction of profit, according to a pre-defined rule, reduces risk. Every other option increases risk after the trade has already proven you wrong."
+  },
+  "hint": "Which option reduces risk rather than increasing it?",
+  "reveal": "This app highlights trades where the stop was moved further away in the journal. Watch that count: it is one of the most predictive numbers for blowing an account.",
+  "deeper": "### Why we do it\n\nLoss aversion: losses feel roughly twice as bad as equal gains feel good (a well-replicated finding from Kahneman and Tversky's prospect theory). Taking the loss makes it real; moving the stop postpones the pain and keeps hope alive.\n\n### What it does to your numbers\n\nYour strategy's expectancy was calculated with -1R losses. If one in five losses becomes -3R because you moved the stop, average loss rises from 1R to 1.4R. A strategy with 40% wins at +2R goes from +0.2R per trade to:\n0.4 × 2 - 0.6 × 1.4 = **-0.04R**. A winning strategy just became a losing one, without any change to entries.\n\n### Rules for adjustments\n\nAllowed (if written in the plan):\n- Move to break-even after +1R.\n- Trail behind each new swing low (long) or swing high (short).\n- Tighten before a known event (earnings, CPI).\n\nNever:\n- Move further from entry.\n- Remove a stop.\n- Add to a losing position to \"improve the average\" (same thing in disguise).\n\n### Make it hard to cheat\n\nSet the stop as part of a bracket order when entering. Then close the order panel. If you notice the urge to drag the line, write it in the journal instead.",
+  "minutes": 2,
+  "tags": [
+    "psychology",
+    "risk",
+    "stops"
+  ],
+  "source": "builtin"
+}

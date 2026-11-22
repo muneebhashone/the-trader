@@ -1,0 +1,26 @@
+{
+  "id": "ind-04-bollinger",
+  "track": "Indicators",
+  "order": 4,
+  "title": "Bollinger Bands",
+  "card": "Bollinger Bands draw a 20-period SMA with bands 2 standard deviations above and below. Bands widen when volatility rises and pinch when it falls. A tight squeeze often precedes a big move, but it does not tell you which direction.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><path d=\"M10,40 C60,48 100,52 130,52 C165,50 195,25 230,8\" fill=\"none\" stroke=\"#2962ff\" stroke-width=\"1.5\"/><path d=\"M10,62 C60,61 100,60 130,60 C165,58 195,48 230,38\" fill=\"none\" stroke=\"#f5a623\" stroke-width=\"1.5\" stroke-dasharray=\"4 3\"/><path d=\"M10,84 C60,74 100,68 130,68 C165,70 195,72 230,70\" fill=\"none\" stroke=\"#2962ff\" stroke-width=\"1.5\"/><polyline points=\"10,65 30,55 50,70 70,58 90,64 110,59 130,62 150,55 170,45 190,35 210,22 230,14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.2\"/><text x=\"110\" y=\"92\" text-anchor=\"middle\" fill=\"#f5a623\">squeeze</text><text x=\"226\" y=\"100\" text-anchor=\"end\" opacity=\"0.7\">expansion</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "4h"
+  },
+  "task": "Add Bollinger Bands to the chart.",
+  "check": {
+    "type": "indicator_added",
+    "indicator": "bb"
+  },
+  "hint": "Indicators → Bollinger Bands. Defaults are 20 periods, 2 standard deviations.",
+  "reveal": "Find the narrowest stretch of bands you can on the chart and look at what came after. Then find a strong trend: price can \"walk the band\" for many bars. Touching the upper band is not automatically a sell.",
+  "deeper": "### The math\n\n- Middle band = SMA(20) of closes.\n- Upper = middle + 2 × standard deviation of the last 20 closes.\n- Lower = middle - 2 × standard deviation.\n\nIf BTC's 20-bar SMA is 60,000 and the standard deviation is 800, the bands sit at 61,600 and 58,400.\n\nUnder a normal distribution 2 standard deviations would contain about 95% of values. Prices are not normally distributed (big moves happen more often than that model predicts), so treat \"most closes stay inside\" as approximate.\n\n### Three uses\n\n1. **Squeeze**: band width at a multi-week low = volatility compressed. Expansion usually follows. Combine with structure to guess direction.\n2. **Mean reversion in ranges**: fades at the outer bands, target the middle. Works until a trend starts.\n3. **Band walk in trends**: strong uptrends hug the upper band, closing near or beyond it bar after bar. Pullbacks to the middle band are the entries.\n\n### The catch\n\nBands react to volatility after it happens. A squeeze can resolve with a fake-out in one direction and a real move in the other. And \"price touched the upper band\" is a description, not a signal.",
+  "minutes": 2,
+  "tags": [
+    "indicators",
+    "volatility"
+  ],
+  "source": "builtin"
+}

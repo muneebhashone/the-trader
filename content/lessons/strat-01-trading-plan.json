@@ -1,0 +1,30 @@
+{
+  "id": "strat-01-trading-plan",
+  "track": "Strategy",
+  "order": 1,
+  "title": "Building a trading plan",
+  "card": "A plan is a set of rules written before the market opens: what you trade, which setup, exact entry trigger, stop, target, size and when you do not trade. If two people could read your rule and take different actions, it is not a rule yet.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><rect x=\"12\" y=\"8\" width=\"9\" height=\"9\" rx=\"2\" fill=\"none\" stroke=\"#26a69a\"/><polyline points=\"14,13 16,15 20,10\" fill=\"none\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><text x=\"28\" y=\"16\">Market + timeframe: BTCUSDT 4h</text><rect x=\"12\" y=\"23\" width=\"9\" height=\"9\" rx=\"2\" fill=\"none\" stroke=\"#26a69a\"/><polyline points=\"14,28 16,30 20,25\" fill=\"none\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><text x=\"28\" y=\"31\">Context: price above rising EMA 50</text><rect x=\"12\" y=\"38\" width=\"9\" height=\"9\" rx=\"2\" fill=\"none\" stroke=\"#26a69a\"/><polyline points=\"14,43 16,45 20,40\" fill=\"none\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><text x=\"28\" y=\"46\">Setup: pullback to EMA 20 / support</text><rect x=\"12\" y=\"53\" width=\"9\" height=\"9\" rx=\"2\" fill=\"none\" stroke=\"#26a69a\"/><polyline points=\"14,58 16,60 20,55\" fill=\"none\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><text x=\"28\" y=\"61\">Trigger: bullish close off the level</text><rect x=\"12\" y=\"68\" width=\"9\" height=\"9\" rx=\"2\" fill=\"none\" stroke=\"#26a69a\"/><polyline points=\"14,73 16,75 20,70\" fill=\"none\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><text x=\"28\" y=\"76\">Stop: below swing low + 0.5 ATR</text><rect x=\"12\" y=\"83\" width=\"9\" height=\"9\" rx=\"2\" fill=\"none\" stroke=\"#26a69a\"/><polyline points=\"14,88 16,90 20,85\" fill=\"none\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><text x=\"28\" y=\"91\">Target: next resistance, min 2R</text><rect x=\"12\" y=\"98\" width=\"9\" height=\"9\" rx=\"2\" fill=\"none\" stroke=\"#26a69a\"/><polyline points=\"14,103 16,105 20,100\" fill=\"none\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><text x=\"28\" y=\"106\">Size: 1% risk. Max 3 trades/day</text></svg>",
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "Which of these is a usable trading rule?",
+    "options": [
+      "Buy when it looks strong",
+      "Buy the dip if the trend is good",
+      "Buy on a 4h close above the prior swing high, with price above the 50 EMA; stop below the last swing low",
+      "Buy when I have a good feeling and the news is positive"
+    ],
+    "answer": 2,
+    "explanation": "Only the third can be checked by anyone looking at the same chart and leads to the same action every time. That is what makes it testable in replay and measurable in a journal."
+  },
+  "hint": "Could you write code for it?",
+  "reveal": "You are a developer: a trading plan is a spec. Vague rules produce untestable behaviour. Write the plan so it could be implemented, then test it in replay before risking anything.",
+  "deeper": "### Plan template\n\n1. **Markets**: which symbols (start with 1-3).\n2. **Timeframes**: one for context, one for entries.\n3. **Setup**: the conditions that must be true (trend filter, level, pattern).\n4. **Trigger**: the exact event that gets you in.\n5. **Stop**: where, and how it is calculated.\n6. **Target / exit**: fixed R, next level, trailing stop, or time-based.\n7. **Size**: risk % per trade.\n8. **Limits**: max trades per day, daily loss limit, no trading around high-impact news.\n9. **Review**: when you read your journal (weekly is enough).\n\n### Why it matters\n\nWithout a plan every trade is a fresh decision under stress, and you cannot tell whether losses came from a bad method or bad execution. With a plan, you can measure:\n\n- Did I follow the plan? (discipline)\n- Does the plan make money? (edge)\n\nThese are different problems with different fixes.\n\n### Start small\n\nOne setup, one market, one timeframe. Run 30-50 replay trades. Only then change one thing at a time, like a controlled experiment.\n\n### Honesty check\n\nA plan does not guarantee profit. Most simple plans have little or no edge after costs. The plan's real job is to make your results interpretable and your losses controlled while you search for something that works.",
+  "minutes": 2,
+  "tags": [
+    "strategy",
+    "planning"
+  ],
+  "source": "builtin"
+}

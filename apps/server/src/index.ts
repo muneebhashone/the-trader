@@ -1,0 +1,417 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import Fastify, { type FastifyInstance } from 'fastify';
+import fastifyStatic from '@fastify/static';
+import websocket from '@fastify/websocket';
+import { MarketHub } from '@trader/data';
+import { OrderError } from '@trader/engine';
+import {
+  type AccountMode,
+  type Drawing,
+  type OrderRequest,
+  CATALOG,
+  DEFAULT_WATCHLIST,
+  computeStats,
+  isValidTf,
+  resolveInstrument,
+  tfSeconds,
+} from '@trader/shared';
+import { openDb } from './db.ts';
+import { BRIDGE_DIR, SNAPSHOT_DIR, WEB_DIST, ensureDirs } from './paths.ts';
+import * as repo from './repo.ts';
+import { Bus } from './bus.ts';
+import { BrokerManager } from './brokers.ts';
+import { ReplayManager } from './replay.ts';
+import { Bridge } from './bridge.ts';
+import { loadGlossary, loadLessons, loadScenarios } from './content.ts';
+
+export interface ServerOptions {
+  port?: number;
+  host?: string;
+  noStreams?: boolean;
+  logger?: boolean;
+}
+
+export interface TraderServer {
+  app: FastifyInstance;
+  hub: MarketHub;
+  brokers: BrokerManager;
+  replay: ReplayManager;
+  bridge: Bridge;
+  bus: Bus;
+  close(): Promise<void>;
+}
+
+class HttpError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export async function createServer(opts: ServerOptions = {}): Promise<TraderServer> {
+  ensureDirs();
+  openDb();
+  const bus = new Bus();
+  const hub = new MarketHub({
+    oandaToken: process.env.OANDA_TOKEN || undefined,
+    oandaEnv: process.env.OANDA_ENV || 'practice',
+    alpacaKey: process.env.ALPACA_KEY_ID || undefined,
+    alpacaSecret: process.env.ALPACA_SECRET || undefined,
+    cache: { get: repo.cacheGet, put: repo.cachePut },
+    noStreams: opts.noStreams,
+    log: (m) => console.log(m),
+  });
+  const brokers = new BrokerManager(hub, bus);
+  brokers.init();
+  const replay = new ReplayManager(hub, brokers, bus);
+  const bridge = new Bridge(bus, brokers, replay, hub);
+
+  if (!repo.kvGet<string[] | null>('watchlist', null)) repo.kvSet('watchlist', DEFAULT_WATCHLIST);
+
+  // ---------------------------------------------------------------- quote routing
+  const clientWatch = new Map<object, Set<string>>();
+  const recomputeWanted = () => {
+    const s = new Set<string>(repo.kvGet<string[]>('watchlist', []));
+    for (const w of clientWatch.values()) for (const x of w) s.add(x);
+    for (const x of brokers.symbolsInUse()) s.add(x);
+    if (brokers.liveBrokers().some((b) => b.account.settings.showPkr)) s.add('USDPKR');
+    hub.setWanted([...s]);
+  };
+  bus.on('accounts_changed', () => recomputeWanted());
+  const lastSent = new Map<string, number>();
+  hub.onQuote((q) => {
+    brokers.onLiveQuote(q);
+    const now = Date.now();
+    if (now - (lastSent.get(q.symbol) ?? 0) < 200) return;
+    lastSent.set(q.symbol, now);
+    bus.broadcast({ t: 'quote', q });
+  });
+
+  // ---------------------------------------------------------------- http
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 25 * 1024 * 1024 });
+  await app.register(websocket);
+
+  app.setErrorHandler((err: any, _req, reply) => {
+    const status = err instanceof HttpError ? err.status : err instanceof OrderError ? 400 : err.statusCode ?? 500;
+    if (status >= 500) console.error(err);
+    reply.status(status).send({ error: err.message ?? String(err) });
+  });
+
+  const acct = (id?: string) => id || repo.kvGet<string>('activeAccount', brokers.liveBrokers()[0].account.id);
+
+  app.get('/api/health', async () => ({ ok: true, time: Date.now(), feeds: hub.status(), clients: bus.clientCount }));
+
+  // instruments & data
+  app.get('/api/instruments', async () => CATALOG);
+  app.get('/api/instrument/:symbol', async (req: any) => resolveInstrument(req.params.symbol));
+  app.get('/api/search', async (req: any) => hub.search(String(req.query.q ?? '')));
+  app.get('/api/candles', async (req: any) => {
+    const { symbol, tf = '1h' } = req.query;
+    if (!symbol) throw new HttpError(400, 'symbol required');
+    if (!isValidTf(tf)) throw new HttpError(400, `invalid timeframe ${tf}`);
+    const r = await hub.getCandles(symbol, tf, {
+      from: req.query.from ? Number(req.query.from) : undefined,
+      to: req.query.to ? Number(req.query.to) : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : 500,
+    });
+    return { symbol: resolveInstrument(symbol).symbol, tf, ...r };
+  });
+  app.get('/api/quotes', async () => hub.allQuotes());
+  app.get('/api/feeds', async () => hub.status());
+
+  // watchlist & kv
+  app.get('/api/watchlist', async () => repo.kvGet<string[]>('watchlist', DEFAULT_WATCHLIST));
+  app.put('/api/watchlist', async (req: any) => {
+    const list = (req.body as string[]).map((s) => resolveInstrument(s).symbol);
+    repo.kvSet('watchlist', [...new Set(list)]);
+    recomputeWanted();
+    return list;
+  });
+  app.get('/api/kv/:key', async (req: any) => repo.kvGet(`ui:${req.params.key}`, null));
+  app.put('/api/kv/:key', async (req: any) => {
+    repo.kvSet(`ui:${req.params.key}`, req.body);
+    return { ok: true };
+  });
+
+  // accounts
+  app.get('/api/accounts', async () => ({
+    active: acct(),
+    accounts: repo.listAccounts().map((a) => brokers.view(a.id)),
+  }));
+  app.post('/api/accounts', async (req: any) => {
+    const { name, mode = 'live', balance = 10000 } = req.body ?? {};
+    if (!name) throw new HttpError(400, 'name required');
+    const a = brokers.create(String(name), mode as AccountMode, Number(balance));
+    return brokers.view(a.id);
+  });
+  app.post('/api/accounts/:id/activate', async (req: any) => {
+    brokers.get(req.params.id);
+    repo.kvSet('activeAccount', req.params.id);
+    bridge.writeStateSoon();
+    return { ok: true };
+  });
+  app.patch('/api/accounts/:id', async (req: any) => brokers.updateSettings(req.params.id, req.body ?? {}));
+  app.post('/api/accounts/:id/reset', async (req: any) => {
+    const { reason, balance } = req.body ?? {};
+    return brokers.reset(req.params.id, String(reason ?? ''), balance ? Number(balance) : undefined);
+  });
+  app.get('/api/accounts/:id/resets', async (req: any) => repo.listResets(req.params.id));
+  app.get('/api/accounts/:id/ledger', async (req: any) => repo.ledger(req.params.id));
+  app.get('/api/accounts/:id/orders', async (req: any) => repo.orderHistory(req.params.id));
+  app.get('/api/accounts/:id/fills', async (req: any) => repo.recentFills(req.params.id));
+
+  // trading
+  app.post('/api/orders', async (req: any) => {
+    const { accountId, ...order } = req.body ?? {};
+    const b = brokers.get(acct(accountId));
+    const o = b.placeOrder(order as OrderRequest);
+    recomputeWanted();
+    if (o.status === 'rejected' || (o.status === 'cancelled' && o.rejectReason)) return { order: o, warning: o.rejectReason };
+    return { order: o };
+  });
+  app.patch('/api/orders/:id', async (req: any) => {
+    const { accountId, ...patch } = req.body ?? {};
+    return { order: brokers.get(acct(accountId)).modifyOrder(req.params.id, patch) };
+  });
+  app.delete('/api/orders/:id', async (req: any) => ({ order: brokers.get(acct(req.query.accountId)).cancelOrder(req.params.id) }));
+  app.post('/api/positions/close', async (req: any) => {
+    const { accountId, symbol, qty } = req.body ?? {};
+    const b = brokers.get(acct(accountId));
+    if (symbol === '*') {
+      b.closeAll();
+      return { ok: true };
+    }
+    return { order: b.closePosition(symbol, qty ? Number(qty) : undefined) };
+  });
+  app.post('/api/positions/stops', async (req: any) => {
+    const { accountId, symbol, sl, tp } = req.body ?? {};
+    brokers.get(acct(accountId)).setPositionStops(symbol, { sl, tp });
+    return brokers.view(acct(accountId));
+  });
+
+  // journal & stats
+  app.get('/api/trades', async (req: any) => {
+    const q = req.query;
+    const accountId = acct(q.accountId);
+    const run = q.run === 'all' ? undefined : q.run !== undefined ? Number(q.run) : brokers.run(accountId);
+    const trades = repo.queryTrades({ accountId: q.accountId === 'all' ? undefined : accountId, symbol: q.symbol, status: q.status, mode: q.mode, run, limit: q.limit ? Number(q.limit) : 500 });
+    const notes = repo.allNotes();
+    return trades.map((t) => ({ ...t, note: notes.get(t.id) ?? null, feedback: repo.feedbackFor(t.id), snapshots: repo.snapshotsFor(t.id) }));
+  });
+  app.get('/api/trades/:id', async (req: any) => {
+    const t = repo.getTrade(req.params.id);
+    if (!t) throw new HttpError(404, 'trade not found');
+    return { ...t, note: repo.getNote(t.id) ?? null, fills: repo.fillsForTrade(t.id), feedback: repo.feedbackFor(t.id), snapshots: repo.snapshotsFor(t.id) };
+  });
+  app.put('/api/trades/:id/notes', async (req: any) => {
+    repo.saveNote({ ...(req.body ?? {}), tradeId: req.params.id });
+    return repo.getNote(req.params.id);
+  });
+  app.get('/api/stats', async (req: any) => {
+    const accountId = acct(req.query.accountId);
+    const b = brokers.get(accountId);
+    const run = req.query.run === 'all' ? undefined : req.query.run !== undefined ? Number(req.query.run) : brokers.run(accountId);
+    const since = req.query.days ? Date.now() / 1000 - Number(req.query.days) * 86400 : undefined;
+    const trades = repo.queryTrades({ accountId, run, since, mode: req.query.mode });
+    const notes = repo.allNotes();
+    return { accountId, run, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup) };
+  });
+
+  // drawings
+  app.get('/api/drawings', async (req: any) => (req.query.symbol ? repo.drawingsFor(resolveInstrument(req.query.symbol).symbol) : repo.allDrawings()));
+  app.put('/api/drawings/:id', async (req: any) => {
+    const d = { ...(req.body as Drawing), id: req.params.id };
+    repo.saveDrawing(d);
+    bridge.writeStateSoon();
+    return d;
+  });
+  app.delete('/api/drawings/:id', async (req: any) => {
+    repo.deleteDrawing(req.params.id);
+    bridge.writeStateSoon();
+    return { ok: true };
+  });
+
+  // learning content
+  app.get('/api/lessons', async () => ({ lessons: loadLessons(), missions: bridge.coachSnapshot().missions, progress: repo.allProgress() }));
+  app.put('/api/progress/:id', async (req: any) => {
+    const prev = repo.allProgress().find((p) => p.lessonId === req.params.id);
+    const body = req.body ?? {};
+    const p = {
+      lessonId: req.params.id,
+      status: body.status ?? prev?.status ?? 'started',
+      startedAt: prev?.startedAt ?? Math.floor(Date.now() / 1000),
+      completedAt: body.status === 'completed' ? Math.floor(Date.now() / 1000) : prev?.completedAt,
+      attempts: (prev?.attempts ?? 0) + (body.attempt ? 1 : 0),
+      data: body.data ?? prev?.data,
+    };
+    repo.saveProgress(p);
+    bridge.writeStateSoon();
+    return p;
+  });
+  app.get('/api/glossary', async () => loadGlossary());
+  app.get('/api/scenarios', async () => loadScenarios());
+
+  // replay
+  app.get('/api/replay', async () => ({ state: replay.current, history: replay.history(), restore: replay.restore }));
+  app.post('/api/replay/start', async (req: any) => {
+    const { symbol, tf = '1h', from, speed } = req.body ?? {};
+    if (!symbol || !from) throw new HttpError(400, 'symbol and from required');
+    tfSeconds(tf);
+    return replay.start(symbol, tf, from, speed);
+  });
+  app.post('/api/replay/control', async (req: any) => {
+    const { action, value } = req.body ?? {};
+    switch (action) {
+      case 'step':
+        return replay.step(Number(value ?? 1));
+      case 'play':
+        return replay.play(value ? Number(value) : undefined);
+      case 'pause':
+        return replay.pause();
+      case 'speed':
+        return replay.setSpeed(Number(value));
+      case 'jump':
+        return replay.jump(value);
+      case 'stop':
+        replay.stop();
+        return null;
+      default:
+        throw new HttpError(400, `unknown action ${action}`);
+    }
+  });
+
+  // coach bridge
+  app.get('/api/coach', async () => bridge.coachSnapshot());
+  app.post('/api/coach/annotations/:id/dismiss', async (req: any) => {
+    bridge.dismissAnnotation(req.params.id);
+    return { ok: true };
+  });
+  app.post('/api/coach/messages/:id/read', async (req: any) => {
+    bridge.markRead(req.params.id);
+    return { ok: true };
+  });
+  app.get('/api/state', async () => bridge.buildState());
+  app.post('/api/snapshots', async (req: any) => {
+    const { reqId, tradeId, kind = 'manual', symbol = '', png, unavailable } = req.body ?? {};
+    if (unavailable) {
+      bridge.snapshotUnavailable(reqId);
+      return { ok: false };
+    }
+    if (!png) throw new HttpError(400, 'png required');
+    const file = bridge.saveSnapshot(reqId, tradeId ?? null, kind, symbol, png);
+    return { ok: true, file };
+  });
+  app.post('/api/snapshot-request', async (req: any) => {
+    const { symbol, tradeId = null, kind = 'manual' } = req.body ?? {};
+    const file = await bridge.requestSnapshot(symbol ?? '', tradeId, kind);
+    if (!file) throw new HttpError(503, 'No open app window could capture that chart (open the app in the browser first).');
+    return { file };
+  });
+
+  // static: snapshots + built web app
+  await app.register(fastifyStatic, { root: SNAPSHOT_DIR, prefix: '/snapshots/', decorateReply: false });
+  if (fs.existsSync(path.join(WEB_DIST, 'index.html'))) {
+    await app.register(fastifyStatic, { root: WEB_DIST, prefix: '/', wildcard: true, index: false });
+    app.setNotFoundHandler((req, reply) => {
+      if (req.url.startsWith('/api') || /\.[a-z0-9]+(\?.*)?$/i.test(req.url)) return reply.status(404).send({ error: 'not found' });
+      return reply.sendFile('index.html');
+    });
+  }
+
+  // ---------------------------------------------------------------- websocket
+  app.get('/ws', { websocket: true }, (socket: any) => {
+    const key = {};
+    const candleSubs = new Map<string, () => void>();
+    let bookUnsub: (() => void) | null = null;
+    const send = (msg: any) => {
+      if (socket.readyState === 1) socket.send(JSON.stringify(msg));
+    };
+    const remove = bus.addClient(send);
+    send({
+      t: 'init',
+      quotes: hub.allQuotes(),
+      active: acct(),
+      accounts: repo.listAccounts().map((a) => brokers.view(a.id)),
+      replay: replay.current,
+      coach: bridge.coachSnapshot(),
+      feeds: hub.status(),
+    });
+    socket.on('message', (raw: Buffer) => {
+      let m: any;
+      try {
+        m = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      try {
+        switch (m.t) {
+          case 'watch':
+            clientWatch.set(key, new Set((m.symbols ?? []).map((s: string) => resolveInstrument(s).symbol)));
+            recomputeWanted();
+            break;
+          case 'sub_candles': {
+            candleSubs.get(m.key)?.();
+            const sym = resolveInstrument(m.symbol).symbol;
+            candleSubs.set(
+              m.key,
+              hub.subscribeCandles(sym, m.tf, (c) => send({ t: 'candle', key: m.key, symbol: sym, tf: m.tf, c })),
+            );
+            break;
+          }
+          case 'unsub_candles':
+            candleSubs.get(m.key)?.();
+            candleSubs.delete(m.key);
+            break;
+          case 'sub_book':
+            bookUnsub?.();
+            bookUnsub = m.symbol ? hub.subscribeBook(m.symbol, (b) => send({ t: 'book', book: b })) : null;
+            break;
+          case 'client_state':
+            bridge.setClientState(m.state);
+            break;
+        }
+      } catch (e) {
+        send({ t: 'event', e: { type: 'notice', level: 'error', message: (e as Error).message } });
+      }
+    });
+    socket.on('close', () => {
+      remove();
+      clientWatch.delete(key);
+      for (const u of candleSubs.values()) u();
+      bookUnsub?.();
+      recomputeWanted();
+      bridge.writeStateSoon();
+    });
+  });
+
+  hub.start();
+  bridge.start();
+  recomputeWanted();
+  bridge.writeStateSoon();
+  // periodic account push for open positions (equity moves with price)
+  const pushTimer = setInterval(() => {
+    for (const b of brokers.brokers.values()) if (b.positions.size) brokers.markDirty(b.account.id);
+  }, 1000);
+
+  await app.listen({ port: opts.port ?? Number(process.env.PORT ?? 4317), host: opts.host ?? '127.0.0.1' });
+  void BRIDGE_DIR;
+
+  return {
+    app,
+    hub,
+    brokers,
+    replay,
+    bridge,
+    bus,
+    async close() {
+      clearInterval(pushTimer);
+      replay.pause();
+      hub.stop();
+      bridge.stop();
+      await app.close();
+    },
+  };
+}

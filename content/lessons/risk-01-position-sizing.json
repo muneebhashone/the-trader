@@ -1,0 +1,34 @@
+{
+  "id": "risk-01-position-sizing",
+  "track": "Risk",
+  "order": 1,
+  "title": "Position sizing",
+  "card": "Decide how much you are willing to lose first (say 1% of the account), then let the stop distance decide the size. Size = (account × risk %) / (entry - stop). This single formula is what separates traders who survive from those who do not.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><rect x=\"10\" y=\"12\" width=\"220\" height=\"30\" rx=\"4\" fill=\"#2962ff\" opacity=\"0.12\"/><text x=\"120\" y=\"31\" text-anchor=\"middle\" font-size=\"10\">Size = (Equity × Risk%) ÷ (Entry − Stop)</text><text x=\"20\" y=\"62\">$10,000 × 1% = <tspan fill=\"#ef5350\">$100 at risk</tspan></text><text x=\"20\" y=\"78\">ETH entry 3,000, stop 2,950 → <tspan fill=\"#f5a623\">$50 per ETH</tspan></text><text x=\"20\" y=\"94\">$100 ÷ $50 = <tspan fill=\"#26a69a\">2 ETH</tspan> (a $6,000 position)</text><text x=\"20\" y=\"110\" opacity=\"0.7\">Wider stop → smaller size. Same $100 risk.</text></svg>",
+  "setup": {
+    "symbol": "ETHUSDT",
+    "tf": "4h"
+  },
+  "task": "Open a trade with a stop loss, sized so the loss at the stop is at most 1% of your account.",
+  "check": {
+    "type": "all_of",
+    "checks": [
+      {
+        "type": "order_has_stop"
+      },
+      {
+        "type": "risk_below_pct",
+        "pct": 1
+      }
+    ]
+  },
+  "hint": "Set your stop first in the order panel, then use the risk % field (1%) so the panel computes the size for you.",
+  "reveal": "At 1% risk you can be wrong 10 times in a row and still have about 90% of your account. At 10% risk, 10 losses in a row leaves about 35%. Losing streaks are normal, so sizing decides whether you survive them.",
+  "deeper": "### Why 1%?\n\nLosing streaks happen even with a good strategy. With a 50% win rate, a run of 7 losses in a row has meaningful odds over a few hundred trades. Look at what different risk levels do after 10 straight losses:\n\n| Risk per trade | Account after 10 losses |\n|---|---|\n| 0.5% | 95.1% |\n| 1% | 90.4% |\n| 2% | 81.7% |\n| 5% | 59.9% |\n| 10% | 34.9% |\n\nMost professional guidance lands at 0.5-2% per trade. Beginners should be at the low end.\n\n### Notional vs risk\n\nA $6,000 ETH position on a $10,000 account sounds big, but with a $50 stop you only risk $100. Position size (notional) and risk are different numbers. Many beginners size by \"how much can I afford to buy\", which ignores where the stop is.\n\n### Forex version\n\nRisk $100, stop 25 pips on EURUSD. Pip value per standard lot ≈ $10, so risk per lot = $250. Size = 100 / 250 = 0.4 lots.\n\n### Include costs\n\nSpread, fees and expected slippage widen your real risk. If your stop is very tight, costs can be a large share of it. Size from the realistic exit price, not the ideal one.",
+  "minutes": 2,
+  "tags": [
+    "risk",
+    "sizing"
+  ],
+  "source": "builtin"
+}

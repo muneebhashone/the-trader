@@ -1,0 +1,26 @@
+{
+  "id": "ind-02-rsi",
+  "track": "Indicators",
+  "order": 2,
+  "title": "RSI",
+  "card": "RSI (Relative Strength Index, usually 14 periods) measures how strong recent up-closes are versus down-closes on a 0-100 scale. Above 70 is called overbought, below 30 oversold. In a strong trend RSI can stay overbought for weeks, so \"overbought\" is not a sell signal.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><rect x=\"10\" y=\"10\" width=\"220\" height=\"100\" fill=\"none\" stroke=\"currentColor\" opacity=\"0.3\"/><line x1=\"10\" y1=\"40\" x2=\"230\" y2=\"40\" stroke=\"#ef5350\" stroke-dasharray=\"4 3\"/><line x1=\"10\" y1=\"80\" x2=\"230\" y2=\"80\" stroke=\"#26a69a\" stroke-dasharray=\"4 3\"/><path d=\"M10,60 C30,40 45,30 60,35 C80,45 90,85 110,88 C125,90 135,70 150,55 C165,40 175,28 190,32 C205,36 215,30 230,25\" fill=\"none\" stroke=\"#2962ff\" stroke-width=\"2\"/><text x=\"14\" y=\"36\" fill=\"#ef5350\">70 overbought</text><text x=\"14\" y=\"96\" fill=\"#26a69a\">30 oversold</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1d"
+  },
+  "task": "Add RSI to the chart.",
+  "check": {
+    "type": "indicator_added",
+    "indicator": "rsi"
+  },
+  "hint": "Indicators → RSI. Default period 14 is fine.",
+  "reveal": "Scroll to late 2020 / early 2021: BTC daily RSI sat above 70 for long stretches while price kept doubling. Anyone shorting \"overbought\" got run over.",
+  "deeper": "### How it is computed\n\nRSI = 100 - 100 / (1 + RS), where RS = average gain / average loss over N periods (Wilder smoothing, N = 14 by default). If the last 14 days had average gains twice as large as average losses, RS = 2 and RSI = 66.7.\n\n### Better ways to use it\n\n- **Regime**: in uptrends RSI tends to oscillate roughly 40-80; in downtrends roughly 20-60. Dips to 40 in an uptrend are often pullback buy zones.\n- **Divergence**: price makes a higher high, RSI makes a lower high. Momentum is fading. This is a warning, not a timing signal; divergences can persist through several more highs.\n- **Mean reversion in ranges**: RSI below 30 at range support is a reasonable fade; RSI below 30 in a crash is just a crash.\n\n### Pitfalls\n\n- 70/30 are conventions, not laws. Some traders use 80/20 on crypto because it trends hard.\n- Lower timeframes produce constant extreme readings. A 1m RSI below 30 happens many times a day.\n- RSI is derived from price. It cannot tell you anything price did not already show; it just compresses it into one number.",
+  "minutes": 2,
+  "tags": [
+    "indicators",
+    "momentum"
+  ],
+  "source": "builtin"
+}

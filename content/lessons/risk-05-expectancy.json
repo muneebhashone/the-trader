@@ -1,0 +1,30 @@
+{
+  "id": "risk-05-expectancy",
+  "track": "Risk",
+  "order": 5,
+  "title": "Expectancy",
+  "card": "Expectancy is what a strategy makes per trade on average, in R: (win rate × average win) - (loss rate × average loss). Positive expectancy is the only thing that makes money long term. Win rate alone tells you nothing.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><text x=\"120\" y=\"22\" text-anchor=\"middle\" font-size=\"11\">E = (W% × AvgWin) − (L% × AvgLoss)</text><rect x=\"20\" y=\"36\" width=\"90\" height=\"70\" rx=\"4\" fill=\"#26a69a\" opacity=\"0.12\"/><rect x=\"130\" y=\"36\" width=\"90\" height=\"70\" rx=\"4\" fill=\"#ef5350\" opacity=\"0.12\"/><text x=\"65\" y=\"52\" text-anchor=\"middle\" fill=\"#26a69a\">Strategy A</text><text x=\"65\" y=\"68\" text-anchor=\"middle\">wins 35%, +3R</text><text x=\"65\" y=\"82\" text-anchor=\"middle\">loses 65%, −1R</text><text x=\"65\" y=\"98\" text-anchor=\"middle\" fill=\"#26a69a\">E = +0.40R</text><text x=\"175\" y=\"52\" text-anchor=\"middle\" fill=\"#ef5350\">Strategy B</text><text x=\"175\" y=\"68\" text-anchor=\"middle\">wins 80%, +0.5R</text><text x=\"175\" y=\"82\" text-anchor=\"middle\">loses 20%, −2.5R</text><text x=\"175\" y=\"98\" text-anchor=\"middle\" fill=\"#ef5350\">E = −0.10R</text></svg>",
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "A strategy wins 40% of the time. Winners average +2R, losers -1R. What is the expectancy per trade?",
+    "options": [
+      "+0.8R",
+      "+0.2R",
+      "-0.2R",
+      "+1.0R"
+    ],
+    "answer": 1,
+    "explanation": "0.4 × 2 - 0.6 × 1 = 0.8 - 0.6 = +0.2R. Risking $100 per trade, that is about $20 per trade on average, before costs, over many trades."
+  },
+  "hint": "Multiply win rate by average win, subtract loss rate times average loss.",
+  "reveal": "An 80% win rate can lose money (Strategy B) and a 35% win rate can make money (Strategy A). The Stats tab computes your expectancy from your actual trades.",
+  "deeper": "### Why 80% winners can still lose\n\nStrategies with high win rates often have small winners and occasional large losers: selling options, grid bots, \"never take a loss\" averaging down. They feel great for months and then one trade erases everything. Strategy B in the diagram wins 4 out of 5 times and still loses 0.1R per trade.\n\n### Sample size\n\nExpectancy from 10 trades is mostly noise. With a 40% win rate, getting 2 or 7 winners out of 10 by pure luck is common. You need dozens of trades of the same setup, preferably 50-100, before the number means much. Replay helps you get that sample faster.\n\n### Costs reduce expectancy\n\nIf your average cost (spread + fees + slippage) is 0.1R per trade, a +0.2R edge becomes +0.1R. Strategies with many small trades are especially sensitive to costs.\n\n### From expectancy to money\n\nExpected profit ≈ expectancy × number of trades × $ risk per trade.\n+0.2R × 100 trades × $100 = **$2,000** over those 100 trades, with plenty of variance along the way, including drawdowns.\n\n### Honest context\n\nMost retail traders have negative expectancy after costs. Broker disclosures in the EU, for example, typically show that a large majority (often 70% or more) of retail CFD accounts lose money. Positive expectancy is hard to find and has to be measured, not assumed.",
+  "minutes": 2,
+  "tags": [
+    "risk",
+    "metrics"
+  ],
+  "source": "builtin"
+}

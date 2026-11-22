@@ -1,0 +1,29 @@
+{
+  "id": "pa-02-trendlines",
+  "track": "Price Action",
+  "order": 2,
+  "title": "Trendlines",
+  "card": "A trendline connects swing lows in an uptrend (or swing highs in a downtrend). Two points draw a line; the third touch makes it meaningful. Draw through the wicks or bodies consistently and treat the line as a zone, not a laser.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><polyline points=\"10,90 40,95 70,60 110,75 145,40 180,55 220,25\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><line x1=\"20\" y1=\"101\" x2=\"230\" y2=\"41\" stroke=\"#2962ff\" stroke-width=\"2\"/><circle cx=\"40\" cy=\"95\" r=\"4\" fill=\"none\" stroke=\"#f5a623\" stroke-width=\"1.5\"/><circle cx=\"110\" cy=\"75\" r=\"4\" fill=\"none\" stroke=\"#f5a623\" stroke-width=\"1.5\"/><circle cx=\"180\" cy=\"55\" r=\"4\" fill=\"none\" stroke=\"#f5a623\" stroke-width=\"1.5\"/><text x=\"40\" y=\"112\" text-anchor=\"middle\" fill=\"#f5a623\">1</text><text x=\"110\" y=\"92\" text-anchor=\"middle\" fill=\"#f5a623\">2</text><text x=\"180\" y=\"72\" text-anchor=\"middle\" fill=\"#f5a623\">3</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1d",
+    "replay_from": "2024-03-01"
+  },
+  "task": "Draw a rising trendline under the swing lows that touches at least 3 of them.",
+  "check": {
+    "type": "trendline_touches",
+    "min_touches": 3,
+    "direction": "up",
+    "tolerance_pct": 1.5
+  },
+  "hint": "Pick the trendline tool (Alt+T). Start at an early swing low from around October 2023 and connect it to a later one; adjust until a third low sits on the line.",
+  "reveal": "This line is where trend-followers expect buyers. Note it is subjective: two people draw two different lines. That is why the third touch and the swing structure matter more than precision.",
+  "deeper": "### Drawing rules that keep you honest\n\n1. **Uptrend: connect lows. Downtrend: connect highs.** Never the other way.\n2. **Do not force it.** If you have to cut through several candle bodies to make a line fit, there is no line.\n3. **Be consistent:** wicks or bodies, pick one style.\n4. **Steep lines break fast.** A 60-degree line on a daily chart is not sustainable; a gentle one can last months.\n\n### What a break means\n\nA trendline break is weaker information than a structure break. Price often breaks a trendline and then just moves sideways. The trend changes when the HH/HL sequence fails, not when a line you drew is crossed.\n\n### Channels\n\nDraw a parallel line through the swing highs and you have a **channel**. Traders buy near the lower line and take profit near the upper one. The channel tool here does this in one drag.\n\n### Logarithmic vs linear\n\nOn long-term crypto charts, a trendline on a linear scale and one on a log scale can look very different. For multi-year BTC moves, log scale is usually more meaningful because it measures percentage moves.",
+  "minutes": 2,
+  "tags": [
+    "trend",
+    "drawing"
+  ],
+  "source": "builtin"
+}

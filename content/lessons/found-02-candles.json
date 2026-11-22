@@ -1,0 +1,35 @@
+{
+  "id": "found-02-candles",
+  "track": "Foundations",
+  "order": 2,
+  "title": "Reading a candle",
+  "card": "Each candle compresses one time period into four numbers: Open, High, Low, Close (OHLC). The body spans open to close; the wicks reach the extremes. Green means it closed above where it opened, red means below.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><line x1=\"60\" y1=\"12\" x2=\"60\" y2=\"108\" stroke=\"#26a69a\" stroke-width=\"2\"/><rect x=\"50\" y=\"35\" width=\"20\" height=\"45\" fill=\"#26a69a\"/><text x=\"74\" y=\"15\">High</text><text x=\"74\" y=\"39\">Close</text><text x=\"74\" y=\"83\">Open</text><text x=\"74\" y=\"108\">Low</text><text x=\"46\" y=\"26\" text-anchor=\"end\" opacity=\"0.7\">wick</text><text x=\"46\" y=\"60\" text-anchor=\"end\" opacity=\"0.7\">body</text><line x1=\"165\" y1=\"12\" x2=\"165\" y2=\"108\" stroke=\"#ef5350\" stroke-width=\"2\"/><rect x=\"155\" y=\"35\" width=\"20\" height=\"45\" fill=\"#ef5350\"/><text x=\"179\" y=\"15\">High</text><text x=\"179\" y=\"39\">Open</text><text x=\"179\" y=\"83\">Close</text><text x=\"179\" y=\"108\">Low</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1d",
+    "chart": "candles"
+  },
+  "task": "Hover a few candles to read their OHLC values, then answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "A candle opens at 100, goes up to 110, down to 95, and closes at 97. What is it?",
+    "options": [
+      "Green, upper wick 10",
+      "Red, upper wick 10",
+      "Red, upper wick 13",
+      "Green, upper wick 3"
+    ],
+    "answer": 1,
+    "explanation": "Close (97) is below open (100), so it is red. The upper wick runs from the top of the body (the open, 100) to the high (110): 10. The lower wick runs from the close (97) to the low (95): 2."
+  },
+  "hint": "For a red candle the top of the body is the open, not the close.",
+  "reveal": "Long wicks show rejection. A long upper wick means buyers pushed price up but sellers drove it back down before the close.",
+  "deeper": "### What the shape tells you\n\nA candle is a summary of a fight. Size and wick length tell you who won and by how much.\n\n- **Big body, small wicks**: one side was in control the whole period. A daily BTC candle from 60,000 to 63,000 with almost no wicks is a strong, decisive day.\n- **Small body, long wicks**: a lot of movement, no winner. Price went far in both directions and came back.\n- **Long upper wick**: price got rejected from higher levels. Sellers were waiting up there.\n- **Long lower wick**: price got rejected from lower levels. Buyers were waiting down there.\n\n### Caveats\n\n- A candle only means something in context. A long lower wick in the middle of nowhere is noise. The same wick at a level that has held three times before is information.\n- The candle is not final until its period ends. A 4h candle that looks bullish at 3h59m can close red.\n- The color says nothing about the previous candle. A green candle can close lower than yesterday's close if it opened even lower (a gap down).\n\n### Other chart types\n\nThe same OHLC data can be drawn as **bars** (OHLC ticks), a **line** (closes only), or **Heikin-Ashi** (averaged candles that smooth trends but hide real prices). Candles are the default because they show the most at a glance.",
+  "minutes": 2,
+  "tags": [
+    "basics",
+    "candles"
+  ],
+  "source": "builtin"
+}

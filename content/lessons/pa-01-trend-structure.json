@@ -1,0 +1,35 @@
+{
+  "id": "pa-01-trend-structure",
+  "track": "Price Action",
+  "order": 1,
+  "title": "Trend and market structure",
+  "card": "An uptrend is a series of higher highs (HH) and higher lows (HL). A downtrend is lower highs and lower lows. The trend is intact until that sequence breaks; the first lower low in an uptrend is the first real warning.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><polyline points=\"15,100 55,62 85,80 130,40 160,60 215,18\" fill=\"none\" stroke=\"#26a69a\" stroke-width=\"2\"/><text x=\"55\" y=\"55\" text-anchor=\"middle\" fill=\"#26a69a\">HH</text><text x=\"130\" y=\"33\" text-anchor=\"middle\" fill=\"#26a69a\">HH</text><text x=\"215\" y=\"12\" text-anchor=\"middle\" fill=\"#26a69a\">HH</text><text x=\"85\" y=\"94\" text-anchor=\"middle\" fill=\"#2962ff\">HL</text><text x=\"160\" y=\"74\" text-anchor=\"middle\" fill=\"#2962ff\">HL</text><line x1=\"160\" y1=\"60\" x2=\"230\" y2=\"60\" stroke=\"#f5a623\" stroke-dasharray=\"3 2\"/><text x=\"230\" y=\"72\" text-anchor=\"end\" fill=\"#f5a623\">break below = warning</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1d",
+    "replay_from": "2020-12-01"
+  },
+  "task": "Look at the swings on the chart, then answer.",
+  "check": {
+    "type": "quiz",
+    "question": "Swing highs: 100, 110, 120. Swing lows in between: 90, 95, 93. What is the structure telling you?",
+    "options": [
+      "Clean uptrend, keep buying",
+      "Uptrend, but the last low (93) is below the prior low (95): structure is weakening",
+      "Confirmed downtrend",
+      "Nothing, swings do not matter"
+    ],
+    "answer": 1,
+    "explanation": "Highs kept rising, but 93 < 95 is a lower low. That does not make it a downtrend yet (you would want a lower high too), but the HH/HL sequence is broken. Trend traders tighten up or stop buying here."
+  },
+  "hint": "Compare each low with the previous low.",
+  "reveal": "Structure is the backbone of price action. Most other tools (trendlines, pullback entries, stop placement) are just ways of working with HH/HL or LH/LL.",
+  "deeper": "### Swings\n\nA **swing high** is a candle whose high is above the highs of the candles around it (commonly 2-5 on each side). A swing low is the mirror. Connect them and you get the zigzag.\n\n### Three states\n\n- **Uptrend**: HH + HL. Buyers keep stepping in at higher prices.\n- **Downtrend**: LH + LL.\n- **Range**: highs and lows roughly flat. No one is winning.\n\nMarkets spend a lot of time, often most of it, in ranges. Trends are the exception, which is why trend strategies have low win rates but large winners.\n\n### Break of structure\n\nIn an uptrend the last **higher low** is the line in the sand. If price closes below it, the sequence is broken. Many traders put their stop just below that HL for exactly this reason: if it breaks, the reason for the trade is gone.\n\n### Timeframes nest\n\nBTC can be making HH/HL on the daily while a 1h chart shows a clean downtrend: that 1h downtrend is just the daily pullback. Name the timeframe whenever you say \"the trend\".\n\n### Example\n\nBTC daily, late 2020: higher lows near 10,000, 13,000, 17,000, 28,000 as price climbed from 10k to over 40k by early January 2021. Pullbacks kept holding above the previous low into spring 2021.",
+  "minutes": 2,
+  "tags": [
+    "structure",
+    "trend"
+  ],
+  "source": "builtin"
+}

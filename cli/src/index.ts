@@ -1,0 +1,381 @@
+/**
+ * the-trader CLI — the coach's window into the app.
+ *   npm run trader -- help
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { MarketHub } from '@trader/data';
+import {
+  type Candle,
+  type IndicatorType,
+  INDICATORS,
+  atr,
+  computeIndicator,
+  computeStats,
+  findPivots,
+  fmtDuration,
+  fmtPct,
+  fmtUsd,
+  formatTime,
+  marketStructure,
+  resolveInstrument,
+} from '@trader/shared';
+import { openDb } from '@trader/server/db';
+import * as repo from '@trader/server/repo';
+import { CONTENT_DIR, INBOX_DIR, ROOT, STATE_FILE } from '../../apps/server/src/paths.ts';
+
+const PORT = Number(process.env.PORT ?? 4317);
+const API = `http://127.0.0.1:${PORT}/api`;
+
+const argv = process.argv.slice(2);
+const cmd = argv[0] ?? 'help';
+const pos: string[] = [];
+const flags: Record<string, string | boolean> = {};
+for (let i = 1; i < argv.length; i++) {
+  const a = argv[i];
+  if (a.startsWith('--')) {
+    const [k, v] = a.slice(2).split('=');
+    if (v !== undefined) flags[k] = v;
+    else if (argv[i + 1] && !argv[i + 1].startsWith('--')) flags[k] = argv[++i];
+    else flags[k] = true;
+  } else pos.push(a);
+}
+const json = !!flags.json;
+
+function out(obj: unknown, human?: () => void) {
+  if (json || !human) console.log(JSON.stringify(obj, null, 2));
+  else human();
+}
+
+function table(rows: Record<string, unknown>[]) {
+  if (!rows.length) return console.log('(none)');
+  const cols = Object.keys(rows[0]);
+  const w = cols.map((c) => Math.max(c.length, ...rows.map((r) => String(r[c] ?? '').length)));
+  console.log(cols.map((c, i) => c.padEnd(w[i])).join('  '));
+  console.log(w.map((x) => '-'.repeat(x)).join('  '));
+  for (const r of rows) console.log(cols.map((c, i) => String(r[c] ?? '').padEnd(w[i])).join('  '));
+}
+
+function parseTime(s: string | boolean | undefined): number | undefined {
+  if (!s || s === true) return undefined;
+  if (/^\d+$/.test(s)) return Number(s);
+  const t = Date.parse(s);
+  if (Number.isNaN(t)) throw new Error(`bad date: ${s}`);
+  return Math.floor(t / 1000);
+}
+
+function resolveAccount(): repo.AccountRow {
+  openDb();
+  const accounts = repo.listAccounts(true);
+  const want = flags.account as string | undefined;
+  if (want) {
+    const a = accounts.find((x) => x.id === want || x.name.toLowerCase() === want.toLowerCase() || (want === 'replay' && x.mode === 'replay'));
+    if (!a) throw new Error(`no account "${want}". Accounts: ${accounts.map((x) => `${x.name} (${x.id})`).join(', ')}`);
+    return a;
+  }
+  const active = repo.kvGet<string>('activeAccount', '');
+  const a = accounts.find((x) => x.id === active) ?? accounts.find((x) => x.mode === 'live');
+  if (!a) throw new Error('no accounts yet — start the app once (npm run dev)');
+  return a;
+}
+
+async function http<T>(method: string, p: string, body?: unknown): Promise<T> {
+  const r = await fetch(API + p, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
+  const j = (await r.json()) as any;
+  if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
+  return j as T;
+}
+
+function hub() {
+  openDb();
+  return new MarketHub({ noStreams: true, cache: { get: repo.cacheGet, put: repo.cachePut } });
+}
+
+async function getCandles(symbol: string, tf: string) {
+  const limit = Number(flags.limit ?? 200);
+  const from = parseTime(flags.from as string);
+  const to = parseTime(flags.to as string);
+  const r = await hub().getCandles(symbol, tf, { from, to, limit });
+  return r;
+}
+
+function round(v: number | null | undefined, d = 6) {
+  return v === null || v === undefined ? null : Number(v.toFixed(d));
+}
+
+const HELP = `the-trader CLI (coach tools)
+
+  state                         Current app view (bridge/state.json): account, positions, charts, drawings
+  accounts                      List accounts (id, mode, balance, run)
+  trades [--last N] [--symbol S] [--open] [--mode live|replay] [--all-runs] [--account A]
+  trade <id>                    Full trade: fills, flags, notes, coach feedback, snapshot paths
+  stats [--days N] [--mode M] [--all-runs] [--account A]
+  resets [--account A]          Reset log (blow-ups are never hidden)
+  quote <SYMBOL>                Latest bid/ask (needs the app server running)
+  candles <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--csv]
+  indicators <SYMBOL> <tf> <list> [--limit N]   e.g. rsi,ema:50,sma:200,macd,atr,bb
+  structure <SYMBOL> <tf> [--limit N]           Swing highs/lows, trend, ATR, key levels
+  snapshot [SYMBOL]             Ask the open app to save a chart PNG (prints the path)
+  lessons                       Lesson & mission progress
+  inbox                         Validate coach-inbox files and show errors
+  paths                         Where everything lives
+
+Add --json to any command for raw JSON. Accounts: --account <id|name|replay>.`;
+
+async function main() {
+  switch (cmd) {
+    case 'help':
+    case '--help':
+      console.log(HELP);
+      return;
+
+    case 'paths':
+      return out({ root: ROOT, state: STATE_FILE, inbox: INBOX_DIR, snapshots: path.join(ROOT, 'bridge', 'snapshots'), content: CONTENT_DIR, db: path.join(ROOT, 'data', 'trader.db') });
+
+    case 'state': {
+      let state: any = null;
+      try {
+        state = await http('GET', '/state');
+      } catch {
+        if (fs.existsSync(STATE_FILE)) state = { ...JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')), note: 'server not reachable — this is the last written state.json' };
+      }
+      if (!state) throw new Error('no state yet — start the app (npm run dev) and open it in the browser');
+      return out(state);
+    }
+
+    case 'accounts': {
+      openDb();
+      const rows = repo.listAccounts(true);
+      return out(rows, () =>
+        table(rows.map((a) => ({ id: a.id, name: a.name, mode: a.mode, balance: fmtUsd(a.balance), start: fmtUsd(a.startingBalance), run: a.run, archived: a.archived ? 'yes' : '' }))),
+      );
+    }
+
+    case 'trades': {
+      const a = resolveAccount();
+      const trades = repo.queryTrades({
+        accountId: a.id,
+        symbol: flags.symbol ? resolveInstrument(flags.symbol as string).symbol : undefined,
+        status: flags.open ? 'open' : undefined,
+        mode: flags.mode as any,
+        run: flags['all-runs'] ? undefined : a.run,
+        limit: Number(flags.last ?? 20),
+      });
+      const notes = repo.allNotes();
+      const enriched = trades.map((t) => ({ ...t, note: notes.get(t.id) ?? null, snapshots: repo.snapshotsFor(t.id).map((s) => path.join(ROOT, 'bridge', s.path)) }));
+      return out(enriched, () => {
+        console.log(`Account: ${a.name} (${a.mode}, run ${a.run})\n`);
+        table(
+          enriched.map((t) => ({
+            id: t.id,
+            opened: formatTime(t.openedAt),
+            symbol: t.symbol,
+            side: t.side,
+            qty: t.qty,
+            entry: round(t.entryPrice, 5),
+            exit: round(t.exitPrice, 5) ?? '',
+            stop: t.initialStop ?? '-',
+            pnl: t.status === 'open' ? 'open' : fmtUsd(t.pnl, true),
+            R: t.rMultiple !== undefined ? t.rMultiple.toFixed(2) : '',
+            held: t.closedAt ? fmtDuration(t.closedAt - t.openedAt) : '',
+            exit_by: t.exitReason ?? '',
+            flags: t.flags.join(','),
+            setup: t.note?.setup ?? '',
+          })),
+        );
+      });
+    }
+
+    case 'trade': {
+      openDb();
+      const id = pos[0];
+      if (!id) throw new Error('usage: trade <id>');
+      const t = repo.getTrade(id);
+      if (!t) throw new Error(`trade ${id} not found`);
+      const inst = resolveInstrument(t.symbol);
+      return out({
+        ...t,
+        instrument: { display: inst.display, market: inst.market, pipSize: inst.pipSize, lotSize: inst.lotSize },
+        openedPKT: formatTime(t.openedAt),
+        closedPKT: t.closedAt ? formatTime(t.closedAt) : null,
+        riskPctOfEquity: t.initialRisk ? t.initialRisk / t.equityAtOpen : null,
+        fills: repo.fillsForTrade(id),
+        note: repo.getNote(id) ?? null,
+        feedback: repo.feedbackFor(id),
+        snapshots: repo.snapshotsFor(id).map((s) => ({ ...s, file: path.join(ROOT, 'bridge', s.path) })),
+      });
+    }
+
+    case 'stats': {
+      const a = resolveAccount();
+      const since = flags.days ? Date.now() / 1000 - Number(flags.days) * 86400 : undefined;
+      const trades = repo.queryTrades({ accountId: a.id, run: flags['all-runs'] ? undefined : a.run, since, mode: flags.mode as any, limit: 100000 });
+      const notes = repo.allNotes();
+      const s = computeStats(trades, a.startingBalance, (id) => notes.get(id)?.setup);
+      const { equityCurve, ...rest } = s;
+      return out({ account: a.name, run: a.run, balance: a.balance, ...rest, equityCurvePoints: equityCurve.length }, () => {
+        console.log(`Account ${a.name} (${a.mode}) run ${a.run} — balance ${fmtUsd(a.balance)} (start ${fmtUsd(a.startingBalance)})`);
+        console.log(`Trades ${s.trades}  W/L ${s.wins}/${s.losses}  win rate ${fmtPct(s.winRate, 1)}  net ${fmtUsd(s.netPnl, true)}  fees ${fmtUsd(s.fees)}  swap ${fmtUsd(s.swap)}`);
+        console.log(`Avg win ${fmtUsd(s.avgWin)}  avg loss ${fmtUsd(s.avgLoss)}  PF ${s.profitFactor?.toFixed(2) ?? '—'}  expectancy ${fmtUsd(s.expectancy, true)}/trade  avg R ${s.avgR?.toFixed(2) ?? '—'} (${s.tradesWithR} with stops)`);
+        console.log(`Max drawdown ${fmtUsd(s.maxDrawdown)} (${fmtPct(s.maxDrawdownPct, 1)})  stop usage ${fmtPct(s.stopUsageRate, 0)}  avg hold ${fmtDuration(s.avgHoldSec)}  streaks W${s.longestWinStreak}/L${s.longestLossStreak}`);
+        console.log(`Flags: ${Object.entries(s.flagCounts).map(([k, v]) => `${k}×${v}`).join(', ') || 'none'}`);
+        console.log('\nBy symbol:');
+        table(s.bySymbol.map((g) => ({ symbol: g.key, trades: g.trades, win: fmtPct(g.winRate, 0), net: fmtUsd(g.netPnl, true), avgR: g.avgR?.toFixed(2) ?? '' })));
+        console.log('\nBy setup:');
+        table(s.bySetup.map((g) => ({ setup: g.key, trades: g.trades, win: fmtPct(g.winRate, 0), net: fmtUsd(g.netPnl, true), avgR: g.avgR?.toFixed(2) ?? '' })));
+      });
+    }
+
+    case 'resets': {
+      const a = flags.account ? resolveAccount() : undefined;
+      openDb();
+      return out(repo.listResets(a?.id));
+    }
+
+    case 'quote': {
+      const sym = resolveInstrument(pos[0] ?? '').symbol;
+      const qs = await http<any[]>('GET', '/quotes');
+      const q = qs.find((x) => x.symbol === sym);
+      if (!q) throw new Error(`no live quote for ${sym} (add it to the watchlist or open its chart)`);
+      return out(q);
+    }
+
+    case 'candles': {
+      const [symbol, tf = '1h'] = pos;
+      if (!symbol) throw new Error('usage: candles <SYMBOL> <tf>');
+      const r = await getCandles(symbol, tf);
+      if (flags.csv) {
+        console.log('time,iso,open,high,low,close,volume');
+        for (const c of r.candles) console.log([c.time, new Date(c.time * 1000).toISOString(), c.open, c.high, c.low, c.close, c.volume].join(','));
+        return;
+      }
+      return out({ symbol, tf, source: r.source, count: r.candles.length, candles: r.candles });
+    }
+
+    case 'indicators': {
+      const [symbol, tf = '1h', list = 'rsi,ema:50'] = pos;
+      if (!symbol) throw new Error('usage: indicators <SYMBOL> <tf> <list>');
+      const limit = Number(flags.limit ?? 50);
+      flags.limit = String(limit + 300);
+      const { candles } = await getCandles(symbol, tf);
+      const result: Record<string, unknown> = {};
+      for (const spec of list.split(',')) {
+        const [type, ...ps] = spec.split(':');
+        const meta = INDICATORS.find((m) => m.type === type);
+        if (!meta) throw new Error(`unknown indicator ${type}. Known: ${INDICATORS.map((m) => m.type).join(', ')}`);
+        const keys = Object.keys(meta.defaults);
+        const params = { ...meta.defaults };
+        ps.forEach((v, i) => keys[i] && (params[keys[i]] = Number(v)));
+        const r = computeIndicator(type as IndicatorType, candles, params);
+        result[spec] = Object.fromEntries(Object.entries(r).map(([k, s]) => [k, s.slice(-limit).map((v) => round(v as number))]));
+      }
+      return out({ symbol, tf, times: candles.slice(-limit).map((c) => c.time), close: candles.slice(-limit).map((c) => c.close), indicators: result });
+    }
+
+    case 'structure': {
+      const [symbol, tf = '4h'] = pos;
+      if (!symbol) throw new Error('usage: structure <SYMBOL> <tf>');
+      flags.limit = flags.limit ?? '300';
+      const { candles } = await getCandles(symbol, tf);
+      const inst = resolveInstrument(symbol);
+      const piv = findPivots(candles, 3, 3);
+      const highs = piv.filter((p) => p.kind === 'high').slice(-6);
+      const lows = piv.filter((p) => p.kind === 'low').slice(-6);
+      const a = atr(candles, 14);
+      const last = candles[candles.length - 1] as Candle;
+      const cluster = (xs: number[]) => {
+        const tol = (a[a.length - 1] ?? 0) * 0.5;
+        const levels: { price: number; touches: number }[] = [];
+        for (const x of xs.sort((p, q) => p - q)) {
+          const l = levels.find((y) => Math.abs(y.price - x) <= tol);
+          if (l) {
+            l.price = (l.price * l.touches + x) / (l.touches + 1);
+            l.touches++;
+          } else levels.push({ price: x, touches: 1 });
+        }
+        return levels.filter((l) => l.touches >= 2).map((l) => ({ price: round(l.price, inst.pricePrecision), touches: l.touches }));
+      };
+      return out({
+        symbol: inst.symbol,
+        tf,
+        last: { time: last.time, timePKT: formatTime(last.time), close: last.close },
+        trend: marketStructure(candles),
+        atr14: round(a[a.length - 1], inst.pricePrecision + 1),
+        swingHighs: highs.map((p) => ({ time: p.time, timePKT: formatTime(p.time), price: p.price })),
+        swingLows: lows.map((p) => ({ time: p.time, timePKT: formatTime(p.time), price: p.price })),
+        levels: cluster(piv.map((p) => p.price)),
+        range: { high: Math.max(...candles.map((c) => c.high)), low: Math.min(...candles.map((c) => c.low)), bars: candles.length },
+      });
+    }
+
+    case 'snapshot': {
+      const symbol = pos[0] ? resolveInstrument(pos[0]).symbol : '';
+      const r = await http<{ file: string }>('POST', '/snapshot-request', { symbol, kind: 'coach' });
+      return out(r, () => console.log(r.file));
+    }
+
+    case 'lessons': {
+      openDb();
+      const progress = repo.allProgress();
+      const dir = path.join(CONTENT_DIR, 'lessons');
+      const lessons = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))) : [];
+      const rows = lessons
+        .sort((x: any, y: any) => x.track.localeCompare(y.track) || x.order - y.order)
+        .map((l: any) => {
+          const p = progress.find((x) => x.lessonId === l.id);
+          return { id: l.id, track: l.track, title: l.title, status: p?.status ?? '', completed: p?.completedAt ? formatTime(p.completedAt) : '' };
+        });
+      const missions = progress.filter((p) => !lessons.some((l: any) => l.id === p.lessonId));
+      return out({ lessons: rows, otherProgress: missions }, () => {
+        table(rows);
+        console.log(`\n${rows.filter((r) => r.status === 'completed').length}/${rows.length} lessons completed`);
+        if (missions.length) console.log(`Missions/other: ${missions.map((m) => `${m.lessonId}=${m.status}`).join(', ')}`);
+      });
+    }
+
+    case 'inbox': {
+      const results: { file: string; ok: boolean; error?: string }[] = [];
+      for (const kind of ['annotations', 'missions', 'feedback', 'messages']) {
+        const dir = path.join(INBOX_DIR, kind);
+        if (!fs.existsSync(dir)) continue;
+        for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json') && !x.startsWith('_'))) {
+          try {
+            const d = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+            const items = Array.isArray(d) ? d : [d];
+            for (const it of items) {
+              const need = kind === 'annotations' ? ['symbol', 'type', 'points'] : kind === 'missions' ? ['title', 'card', 'task', 'check'] : kind === 'feedback' ? ['tradeId', 'summary'] : ['body'];
+              const miss = need.filter((k) => it[k] === undefined);
+              if (miss.length) throw new Error(`missing ${miss.join(', ')}`);
+              if (kind === 'feedback') {
+                openDb();
+                if (!repo.getTrade(it.tradeId)) throw new Error(`unknown tradeId ${it.tradeId}`);
+              }
+            }
+            results.push({ file: `${kind}/${f}`, ok: true });
+          } catch (e) {
+            results.push({ file: `${kind}/${f}`, ok: false, error: (e as Error).message });
+          }
+        }
+      }
+      let serverErrors: unknown = 'server not running';
+      try {
+        serverErrors = ((await http<any>('GET', '/coach')) as any).errors;
+      } catch {
+        /* offline */
+      }
+      return out({ files: results, serverErrors });
+    }
+
+    default:
+      console.error(`unknown command "${cmd}"\n`);
+      console.log(HELP);
+      process.exitCode = 1;
+  }
+}
+
+main()
+  .catch((e) => {
+    console.error(`error: ${(e as Error).message}`);
+    process.exitCode = 1;
+  })
+  .finally(() => setTimeout(() => process.exit(), 50));

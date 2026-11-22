@@ -1,0 +1,26 @@
+{
+  "id": "ind-06-volume",
+  "track": "Indicators",
+  "order": 6,
+  "title": "Volume",
+  "card": "Volume is how much traded in each bar. It is the only common indicator not derived from price. Moves on rising volume have more participation behind them; moves on thin volume are easier to reverse.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><polyline points=\"10,60 30,58 50,62 70,57 90,60 110,56 130,40 150,30 170,26 190,24 210,28 230,25\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><line x1=\"10\" y1=\"54\" x2=\"120\" y2=\"54\" stroke=\"#ef5350\" stroke-dasharray=\"3 2\"/><rect x=\"4\" y=\"100\" width=\"12\" height=\"10\" fill=\"currentColor\" opacity=\"0.3\"/><rect x=\"24\" y=\"102\" width=\"12\" height=\"8\" fill=\"currentColor\" opacity=\"0.3\"/><rect x=\"44\" y=\"101\" width=\"12\" height=\"9\" fill=\"currentColor\" opacity=\"0.3\"/><rect x=\"64\" y=\"103\" width=\"12\" height=\"7\" fill=\"currentColor\" opacity=\"0.3\"/><rect x=\"84\" y=\"102\" width=\"12\" height=\"8\" fill=\"currentColor\" opacity=\"0.3\"/><rect x=\"104\" y=\"101\" width=\"12\" height=\"9\" fill=\"currentColor\" opacity=\"0.3\"/><rect x=\"124\" y=\"80\" width=\"12\" height=\"30\" fill=\"#26a69a\" opacity=\"0.8\"/><rect x=\"144\" y=\"86\" width=\"12\" height=\"24\" fill=\"#26a69a\" opacity=\"0.8\"/><rect x=\"164\" y=\"94\" width=\"12\" height=\"16\" fill=\"#26a69a\" opacity=\"0.8\"/><rect x=\"184\" y=\"100\" width=\"12\" height=\"10\" fill=\"currentColor\" opacity=\"0.3\"/><rect x=\"204\" y=\"102\" width=\"12\" height=\"8\" fill=\"currentColor\" opacity=\"0.3\"/><rect x=\"224\" y=\"103\" width=\"12\" height=\"7\" fill=\"currentColor\" opacity=\"0.3\"/><text x=\"228\" y=\"70\" text-anchor=\"end\" fill=\"#26a69a\">breakout on high volume</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1d"
+  },
+  "task": "Add the Volume indicator.",
+  "check": {
+    "type": "indicator_added",
+    "indicator": "volume"
+  },
+  "hint": "Indicators → Volume. It usually shows as bars at the bottom of the chart.",
+  "reveal": "Scroll to 12 March 2020 or 9 November 2022 (FTX): the volume bars tower over everything around them. Capitulation days have huge volume. Quiet drifts have little.",
+  "deeper": "### What to look for\n\n- **Breakouts**: a break of resistance on 2-3x average volume is more convincing than one on below-average volume.\n- **Climax**: a huge volume spike after a long move often marks exhaustion. Everyone who wanted to sell has sold (or bought, at tops).\n- **Pullbacks**: in a healthy uptrend, pullbacks usually come on lighter volume than the rallies.\n- **Divergence**: price makes new highs while volume shrinks. Fewer participants are pushing it.\n\n### Market differences\n\n- **Stocks**: exchange-reported volume is real and comparable day to day. Volume spikes at the open and close; earnings days are huge.\n- **Crypto**: each exchange reports its own volume. Binance volume is a large share of spot but not the whole market. Some smaller exchanges have historically inflated volume.\n- **Forex**: decentralised, so there is no true total volume. Charts show **tick volume** (number of price changes), which is a decent proxy for activity but not actual size traded.\n\n### Caveat\n\nVolume confirms; it does not predict. High volume tells you a lot of trading happened, not who won. A huge red volume day can be the start of a crash or the bottom of one.",
+  "minutes": 2,
+  "tags": [
+    "indicators",
+    "volume"
+  ],
+  "source": "builtin"
+}

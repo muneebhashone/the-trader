@@ -1,0 +1,34 @@
+{
+  "id": "pa-07-candlestick-patterns",
+  "track": "Price Action",
+  "order": 7,
+  "title": "Candlestick patterns",
+  "card": "A few patterns are worth knowing: the hammer/pin bar (long rejection wick), the engulfing candle (one body swallows the previous), and the doji (open ≈ close, indecision). On their own they are near coin-flips; at a key level, in context, they become useful timing signals.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><line x1=\"40\" y1=\"36\" x2=\"40\" y2=\"100\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><rect x=\"33\" y=\"38\" width=\"14\" height=\"12\" fill=\"#26a69a\"/><text x=\"40\" y=\"114\" text-anchor=\"middle\">hammer</text><line x1=\"105\" y1=\"44\" x2=\"105\" y2=\"76\" stroke=\"#ef5350\" stroke-width=\"1.5\"/><rect x=\"99\" y=\"50\" width=\"12\" height=\"20\" fill=\"#ef5350\"/><line x1=\"125\" y1=\"34\" x2=\"125\" y2=\"84\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><rect x=\"118\" y=\"40\" width=\"14\" height=\"38\" fill=\"#26a69a\"/><text x=\"115\" y=\"114\" text-anchor=\"middle\">bullish engulfing</text><line x1=\"200\" y1=\"35\" x2=\"200\" y2=\"85\" stroke=\"currentColor\" stroke-width=\"1.5\"/><line x1=\"192\" y1=\"60\" x2=\"208\" y2=\"60\" stroke=\"currentColor\" stroke-width=\"2\"/><text x=\"200\" y=\"114\" text-anchor=\"middle\">doji</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1d"
+  },
+  "task": "Find a hammer or engulfing candle on the chart, then answer.",
+  "check": {
+    "type": "quiz",
+    "question": "You see a perfect hammer. When is it most meaningful?",
+    "options": [
+      "Anywhere on the chart",
+      "At a tested support level after a pullback in an uptrend",
+      "In the middle of a range",
+      "Right after a big green rally"
+    ],
+    "answer": 1,
+    "explanation": "Patterns are context-dependent. A hammer at support in an uptrend shows buyers defending a level you already cared about. In the middle of nowhere it is just a candle shape."
+  },
+  "hint": "Think about where buyers have a reason to be waiting.",
+  "reveal": "Patterns are a trigger, not a setup. Setup = trend + level. Trigger = a candle that confirms the level is holding. Stop = beyond the wick.",
+  "deeper": "### The useful few\n\n- **Hammer / pin bar**: small body near the top, lower wick at least 2x the body. Sellers pushed down, buyers reclaimed it. The bearish mirror (long upper wick at the top of a move) is a **shooting star**.\n- **Engulfing**: the second candle's body completely covers the first's. Bullish engulfing at support, bearish engulfing at resistance.\n- **Doji**: open and close nearly equal. Indecision. After a long trend it can mark exhaustion; in a range it means nothing.\n- **Inside bar**: the whole candle sits inside the previous candle's range. Compression; the break of its high or low is a common trigger.\n\n### Honest stats\n\nStudies of classic candlestick patterns across many markets generally find that, in isolation, most have little or no reliable edge after costs. What gives them value is location: at a level the market already respects, in the direction of the higher-timeframe trend.\n\n### Practical use\n\nA hammer gives you a precise stop: just below its wick. If price trades below the low of the candle that \"proved\" buyers were defending, the idea is wrong. That clarity is the real value.\n\n### Timeframe\n\nA pattern on the daily chart summarises a full day of trading. The same shape on 1m is far less meaningful.",
+  "minutes": 2,
+  "tags": [
+    "candles",
+    "patterns"
+  ],
+  "source": "builtin"
+}

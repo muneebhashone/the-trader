@@ -1,0 +1,37 @@
+{
+  "id": "strat-03-breakout",
+  "track": "Strategy",
+  "order": 3,
+  "title": "Breakout strategy",
+  "card": "Buy when price breaks out of a well-defined level or range, aiming to catch the start of a big move. Expect a low win rate; the strategy works only if winners run far. Rules decide what counts as a breakout before it happens.",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1d",
+    "replay_from": "2024-10-25",
+    "indicators": [
+      {
+        "type": "volume"
+      }
+    ]
+  },
+  "task": "BTC is just under its March 2024 all-time high near 73,800. In replay, take one breakout trade with a stop, at most 1% risk and at least 2R target.",
+  "check": {
+    "type": "trades_with_rules",
+    "count": 1,
+    "symbol": "BTCUSDT",
+    "mode": "replay",
+    "require_stop": true,
+    "max_risk_pct": 1,
+    "min_rr": 2
+  },
+  "hint": "Place a buy stop slightly above the range high so you only enter if it breaks. Put the stop back inside the range, below the most recent swing low or under the breakout level with a buffer.",
+  "reveal": "BTC broke the high around the US election (5-6 November 2024) and ran to 100,000 by 5 December. Many earlier attempts at that same high (in March, June and late October) failed. The strategy is the same either way; only the outcome differs.",
+  "deeper": "### Rule set (daily)\n\n**Setup**\n- A level touched at least twice (range high, all-time high, multi-week resistance).\n- Price compresses near it: higher lows into the level, or a tight range.\n\n**Trigger**\n- Daily close above the level (stricter), or a buy stop a little above it (faster but more fake-outs).\n\n**Stop options**\n- Below the breakout candle's low.\n- Back inside the range, below the last higher low.\n\n**Target**\n- Measured move: range height added to the breakout point. A 53k-73k range = 20k height → 93k target.\n- Or trail under each new daily higher low and let it run.\n\n### Expected stats\n\nA large share of breakouts fail. Breakout systems often win 30-40% of trades, with average winners several times the average loser. That means long losing streaks. Size small.\n\n### Retest variant\n\nInstead of buying the break, wait for price to come back to the broken level and hold. Better price, tighter stop, higher R:R, but you miss the ones that never retest (BTC in November 2024 barely looked back).\n\n### Filter ideas\n\n- Volume above its 20-day average on the breakout day.\n- Higher-timeframe trend in the same direction.\n- No major scheduled event in the next 24 hours (or accept the event as the catalyst, consciously).",
+  "minutes": 3,
+  "tags": [
+    "strategy",
+    "breakout",
+    "replay"
+  ],
+  "source": "builtin"
+}

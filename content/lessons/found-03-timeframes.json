@@ -1,0 +1,26 @@
+{
+  "id": "found-03-timeframes",
+  "track": "Foundations",
+  "order": 3,
+  "title": "Timeframes",
+  "card": "A timeframe is how much time each candle covers. Four 1h candles merge into one 4h candle with the first open, the last close, and the extreme high and low. Same market, different zoom. Higher timeframes carry more weight and less noise.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><line x1=\"30\" y1=\"60\" x2=\"30\" y2=\"85\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><rect x=\"25\" y=\"65\" width=\"10\" height=\"15\" fill=\"#26a69a\"/><line x1=\"45\" y1=\"55\" x2=\"45\" y2=\"78\" stroke=\"#ef5350\" stroke-width=\"1.5\"/><rect x=\"40\" y=\"65\" width=\"10\" height=\"7\" fill=\"#ef5350\"/><line x1=\"60\" y1=\"40\" x2=\"60\" y2=\"75\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><rect x=\"55\" y=\"45\" width=\"10\" height=\"27\" fill=\"#26a69a\"/><line x1=\"75\" y1=\"35\" x2=\"75\" y2=\"55\" stroke=\"#ef5350\" stroke-width=\"1.5\"/><rect x=\"70\" y=\"45\" width=\"10\" height=\"5\" fill=\"#ef5350\"/><text x=\"52\" y=\"105\" text-anchor=\"middle\">4 × 1h</text><line x1=\"100\" y1=\"60\" x2=\"140\" y2=\"60\" stroke=\"currentColor\"/><polyline points=\"134,55 140,60 134,65\" fill=\"none\" stroke=\"currentColor\"/><line x1=\"180\" y1=\"35\" x2=\"180\" y2=\"85\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><rect x=\"169\" y=\"50\" width=\"22\" height=\"30\" fill=\"#26a69a\"/><text x=\"180\" y=\"105\" text-anchor=\"middle\">= 1 × 4h</text><text x=\"198\" y=\"38\" font-size=\"8\" opacity=\"0.7\">H</text><text x=\"198\" y=\"88\" font-size=\"8\" opacity=\"0.7\">L</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1h"
+  },
+  "task": "Switch the chart from 1h to 4h using the timeframe buttons at the top.",
+  "check": {
+    "type": "timeframe_is",
+    "tf": "4h"
+  },
+  "hint": "The timeframe selector is in the top toolbar next to the symbol name.",
+  "reveal": "Notice the 1h chop disappeared into a few clean 4h candles. A common habit: decide direction on a higher timeframe (1d/4h), time entries on a lower one (1h/15m).",
+  "deeper": "### Picking a timeframe\n\nThere is no correct timeframe, only one that fits how often you can look at the screen.\n\n| Style | Chart | Holding time |\n|---|---|---|\n| Scalping | 1m-5m | seconds to minutes |\n| Day trading | 5m-1h | hours, flat by end of day |\n| Swing trading | 4h-1d | days to weeks |\n| Position | 1d-1w | weeks to months |\n\nLower timeframes are not \"faster profits\". They are more noise, more trades, and more costs (spread and fees are a bigger share of a small move). A 0.1% spread is nothing on a 5% swing trade and a lot on a 0.3% scalp.\n\n### Multi-timeframe reading\n\nA downtrend on 15m can be a tiny pullback inside an uptrend on the daily. Always check one timeframe above the one you trade. If the daily is clearly up, shorts on the 15m are fighting the bigger flow.\n\n### Data note\n\nIn this app, crypto has history on every timeframe back to 2018. Forex, stocks and gold on 1h/4h go back about two years; their daily charts go back much further.",
+  "minutes": 2,
+  "tags": [
+    "basics",
+    "timeframes"
+  ],
+  "source": "builtin"
+}

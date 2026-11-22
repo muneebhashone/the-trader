@@ -1,0 +1,45 @@
+{
+  "id": "mkt-07-stock-gaps-earnings",
+  "track": "Markets",
+  "order": 7,
+  "title": "Stocks: gaps and earnings",
+  "card": "When news arrives while the market is closed, the next session opens at a new price with nothing traded in between: a gap. Earnings reports, released before the open or after the close, cause the biggest gaps. Stops do not protect you across a gap; they fill at the first available price.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><line x1=\"40\" y1=\"70\" x2=\"40\" y2=\"95\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><rect x=\"33\" y=\"75\" width=\"14\" height=\"15\" fill=\"#26a69a\"/><line x1=\"65\" y1=\"70\" x2=\"65\" y2=\"86\" stroke=\"#ef5350\" stroke-width=\"1.5\"/><rect x=\"58\" y=\"75\" width=\"14\" height=\"5\" fill=\"#ef5350\"/><line x1=\"90\" y1=\"64\" x2=\"90\" y2=\"84\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><rect x=\"83\" y=\"68\" width=\"14\" height=\"12\" fill=\"#26a69a\"/><rect x=\"100\" y=\"38\" width=\"40\" height=\"26\" fill=\"#f5a623\" opacity=\"0.2\"/><text x=\"120\" y=\"54\" text-anchor=\"middle\" fill=\"#f5a623\">gap</text><line x1=\"150\" y1=\"16\" x2=\"150\" y2=\"40\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><rect x=\"143\" y=\"22\" width=\"14\" height=\"14\" fill=\"#26a69a\"/><line x1=\"175\" y1=\"12\" x2=\"175\" y2=\"30\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><rect x=\"168\" y=\"18\" width=\"14\" height=\"6\" fill=\"#26a69a\"/><line x1=\"200\" y1=\"14\" x2=\"200\" y2=\"32\" stroke=\"#ef5350\" stroke-width=\"1.5\"/><rect x=\"193\" y=\"18\" width=\"14\" height=\"10\" fill=\"#ef5350\"/><text x=\"65\" y=\"112\" text-anchor=\"middle\" opacity=\"0.7\">before earnings</text><text x=\"175\" y=\"60\" text-anchor=\"middle\" opacity=\"0.7\">after</text></svg>",
+  "setup": {
+    "symbol": "META",
+    "tf": "1d",
+    "replay_from": "2024-01-25"
+  },
+  "task": "Replay forward at least 10 daily bars and find the earnings gap. Then answer.",
+  "check": {
+    "type": "all_of",
+    "checks": [
+      {
+        "type": "replay_bars_advanced",
+        "count": 10
+      },
+      {
+        "type": "quiz",
+        "question": "You are long a stock at $100 with a stop at $95. Earnings disappoint after the close and it opens at $85. What happens?",
+        "options": [
+          "The stop fills at $95",
+          "The stop fills near $85, the first available price",
+          "The stop is cancelled",
+          "Nothing until price returns to $95"
+        ],
+        "answer": 1,
+        "explanation": "A stop becomes a market order when triggered, and the first price available is the $85 open. Your planned -$5 loss becomes about -$15 per share: three times the risk you planned."
+      }
+    ]
+  },
+  "hint": "Look for a candle that opens far away from the previous close, around 2 February 2024.",
+  "reveal": "META reported after the close on 1 February 2024 and opened about 15-20% higher the next day, closing up around 20%: at the time, the largest one-day gain in market value for any US company. Shorts with stops above got filled far beyond them.",
+  "deeper": "### Earnings schedule\n\nUS companies report quarterly. Results come either before the open (around 07:00-08:00 New York) or after the close (16:00-16:30 New York, which is 02:00-02:30 PKT in winter). The stock moves in pre-market or after-hours and gaps at the next regular open.\n\nTypical post-earnings moves on large caps are several percent; on growth stocks 10-20% is not rare. NVDA rose about 24% the day after its 24 May 2023 report.\n\n### Rules many traders follow\n\n- **Know the date.** Check the earnings date before entering any swing trade in a stock.\n- **Reduce size or exit before earnings** unless the gamble on the report is the actual trade.\n- **Size for the gap, not the stop.** If a stock can gap 15%, a position sized for a 3% stop can lose five times its planned risk.\n\n### Gap types\n\n- **Breakaway gap**: out of a range on news, often the start of a trend. Tends not to fill quickly.\n- **Exhaustion gap**: late in a move, quickly reversed.\n- \"Gaps always fill\" is a saying, not a rule. Some fill in days, some never.\n\n### Forex and crypto\n\nForex gaps over weekends (Sunday open). Crypto rarely gaps since it never closes, but CME BTC futures do, and some traders watch those gaps.",
+  "minutes": 2,
+  "tags": [
+    "stocks",
+    "gaps",
+    "risk"
+  ],
+  "source": "builtin"
+}

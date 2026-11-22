@@ -1,0 +1,26 @@
+{
+  "id": "found-07-long-vs-short",
+  "track": "Foundations",
+  "order": 7,
+  "title": "Long vs short",
+  "card": "Long = buy first, sell later, profit if price rises. Short = sell first (borrowed), buy back later, profit if price falls. Upside on a long is unlimited and the loss is capped at zero price; a short is the mirror image, so a short can lose more than 100% of the move.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><text x=\"60\" y=\"14\" text-anchor=\"middle\" fill=\"#26a69a\">LONG</text><polyline points=\"20,95 45,80 60,85 85,50 100,35\" fill=\"none\" stroke=\"#26a69a\" stroke-width=\"2\"/><circle cx=\"20\" cy=\"95\" r=\"3\" fill=\"#2962ff\"/><text x=\"24\" y=\"108\">buy</text><circle cx=\"100\" cy=\"35\" r=\"3\" fill=\"#f5a623\"/><text x=\"86\" y=\"28\">sell</text><text x=\"180\" y=\"14\" text-anchor=\"middle\" fill=\"#ef5350\">SHORT</text><polyline points=\"140,35 165,50 180,45 205,80 220,95\" fill=\"none\" stroke=\"#ef5350\" stroke-width=\"2\"/><circle cx=\"140\" cy=\"35\" r=\"3\" fill=\"#2962ff\"/><text x=\"140\" y=\"28\">sell</text><circle cx=\"220\" cy=\"95\" r=\"3\" fill=\"#f5a623\"/><text x=\"196\" y=\"108\">buy back</text><line x1=\"120\" y1=\"20\" x2=\"120\" y2=\"110\" stroke=\"currentColor\" opacity=\"0.3\"/></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1h"
+  },
+  "task": "Open a small short position (Sell) on BTCUSDT.",
+  "check": {
+    "type": "position_opened",
+    "side": "short"
+  },
+  "hint": "Use a small size, choose Market and press Sell. Close it from the Positions tab afterwards.",
+  "reveal": "Your P&L is now green when the price goes down. In crypto, forex and CFDs shorting is one click; on real stock brokers you need a margin account and pay a borrow fee.",
+  "deeper": "### Why shorting matters\n\nMarkets fall faster than they rise (fear is faster than greed). Being able to short means you can trade both directions, or hedge.\n\n### Mechanics\n\n- **Crypto perpetuals**: shorting is symmetrical, you just open a sell position. You pay or receive the funding rate.\n- **Forex**: every trade is long one currency and short another. Selling EURUSD is long USD, short EUR.\n- **Stocks**: your broker lends you shares, you sell them, and you buy back later. You pay a borrow fee, and hard-to-borrow stocks (GME in 2021) can cost a lot.\n\n### The asymmetry\n\nLong from $100: worst case the price goes to $0, you lose $100 per share.\nShort from $100: price can go to $200, $400, $1,000. Your loss is open-ended. GME went from about $20 to an intraday high near $483 in January 2021 (pre-split prices). Short sellers were forced to buy back at any price, which pushed it higher still: a **short squeeze**.\n\nThat is why a short without a stop loss is the fastest way to destroy an account.\n\n### P&L math\n\nShort 0.1 BTC at 60,000, buy back at 57,000: (60,000 - 57,000) × 0.1 = **+$300**. Buy back at 63,000 instead: **-$300**.",
+  "minutes": 2,
+  "tags": [
+    "basics",
+    "orders"
+  ],
+  "source": "builtin"
+}
