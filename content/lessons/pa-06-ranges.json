@@ -1,0 +1,27 @@
+{
+  "id": "pa-06-ranges",
+  "track": "Price Action",
+  "order": 6,
+  "title": "Ranges",
+  "card": "A range is price bouncing between a ceiling and a floor with no trend. Inside, the edges are where trades make sense and the middle is noise. Ranges end with a breakout, and the longer the range, the bigger the eventual move tends to be.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><rect x=\"10\" y=\"28\" width=\"220\" height=\"64\" fill=\"#2962ff\" opacity=\"0.08\"/><line x1=\"10\" y1=\"28\" x2=\"230\" y2=\"28\" stroke=\"#ef5350\" stroke-width=\"1.5\"/><line x1=\"10\" y1=\"92\" x2=\"230\" y2=\"92\" stroke=\"#26a69a\" stroke-width=\"1.5\"/><line x1=\"10\" y1=\"60\" x2=\"230\" y2=\"60\" stroke=\"currentColor\" opacity=\"0.3\" stroke-dasharray=\"3 3\"/><polyline points=\"10,70 35,30 60,88 90,34 115,90 145,29 170,86 200,40 225,90\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><text x=\"14\" y=\"22\" fill=\"#ef5350\">sell zone</text><text x=\"14\" y=\"106\" fill=\"#26a69a\">buy zone</text><text x=\"226\" y=\"57\" text-anchor=\"end\" opacity=\"0.6\">no-trade middle</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1d",
+    "replay_from": "2024-09-15"
+  },
+  "task": "Draw a rectangle around the range BTC has been stuck in since March 2024 (roughly 53k to 73k).",
+  "check": {
+    "type": "drawing_exists",
+    "tool": "rect"
+  },
+  "hint": "Use the rectangle tool. Top edge near the March 2024 high, bottom near the August/September lows.",
+  "reveal": "BTC spent about seven months between roughly 53k and 73k after the March 2024 high (with one wick to about 49k on 5 August). Play forward: in November 2024 it broke out and ran past 100k by early December.",
+  "deeper": "### Recognising a range\n\n- At least two touches of the top and two of the bottom.\n- Moving averages flatten and price crosses them back and forth.\n- Breakouts from both sides keep failing.\n\n### Trading the range\n\nBuy near support with a stop just below it, target the top (or the middle if the range is tight). Short near resistance, mirror image. This is the **range fade**, covered in the Strategy track.\n\nThe risk: you are betting against the eventual breakout. Every range ends. Stops beyond the edges are not optional.\n\n### Ranges as fuel\n\nThe longer price compresses, the more stop orders accumulate above and below. When it finally breaks, those stops are triggered and add fuel. BTC's March-October 2024 range (about 53k-73k) resolved upward in November 2024, and price went from about 69k to over 100k in about a month.\n\n### Which side breaks?\n\nNobody knows in advance. Clues that tilt odds: the direction of the higher-timeframe trend, higher lows forming inside the range (pressure building against the top), or repeated failed breakdowns. Treat these as hints, not signals.",
+  "minutes": 2,
+  "tags": [
+    "range",
+    "levels"
+  ],
+  "source": "builtin"
+}

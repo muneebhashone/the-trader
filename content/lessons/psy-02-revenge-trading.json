@@ -1,0 +1,29 @@
+{
+  "id": "psy-02-revenge-trading",
+  "track": "Psychology",
+  "order": 2,
+  "title": "Revenge trading",
+  "card": "Revenge trading is jumping straight back in after a loss to win it back, usually bigger and without a setup. The previous trade is over; the market does not know you lost. A loss inside your rules is a cost of business, not a debt to collect.",
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "You just took two planned losses in a row (-2R total). What is the best response?",
+    "options": [
+      "Double size on the next trade to recover faster",
+      "Take the next valid setup at normal size, and stop for the day if you hit your daily loss limit",
+      "Switch to a different strategy immediately",
+      "Remove stops so the next trade cannot lose"
+    ],
+    "answer": 1,
+    "explanation": "Two losses is a normal streak for almost any strategy. Keep size and rules constant; a daily loss limit takes the decision out of your hands when emotions are high."
+  },
+  "hint": "Was anything actually wrong with those trades?",
+  "reveal": "Doubling after losses (martingale) turns ordinary losing streaks into account-ending ones. At 1% risk doubling each loss, 7 straight losses means the 8th trade risks 128%: more than the whole account.",
+  "deeper": "### Warning signs\n\n- Opening a trade within minutes of closing a loser.\n- Thinking in terms of \"getting back to even\" today.\n- Increasing size after losses.\n- Trading a market or setup you do not normally trade.\n- Physical signals: tense, hot, clicking fast.\n\n### Structural fixes (better than willpower)\n\n- **Daily loss limit**: at -2R or -3% for the day, you are done. No exceptions.\n- **Cooling-off rule**: after any loss, wait a full candle of your timeframe before entering again.\n- **Fixed risk**: the order panel's risk % field keeps size constant regardless of mood.\n- **Journal the emotion**: one line (\"angry, wanted it back\") after each loss. Patterns show up quickly.\n\n### The math of chasing losses\n\nSuppose you lose 3% and then risk 6% to win it back. If you are right, you are back to roughly even. If you are wrong (and nothing about being angry improves your odds), you are down 9% and the next \"recovery\" trade is even bigger. This is the most common path from a normal drawdown to a blown account.\n\n### Reframe\n\nEach trade is one sample from your strategy's distribution. Your job is to take good samples consistently. A loss does not change the next sample's odds.",
+  "minutes": 2,
+  "tags": [
+    "psychology",
+    "risk"
+  ],
+  "source": "builtin"
+}

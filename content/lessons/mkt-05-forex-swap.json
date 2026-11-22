@@ -1,0 +1,33 @@
+{
+  "id": "mkt-05-forex-swap",
+  "track": "Markets",
+  "order": 5,
+  "title": "Forex: swap",
+  "card": "Holding a forex position past the daily rollover charges or pays a swap, based on the interest-rate difference between the two currencies plus the broker's markup. Most retail swaps cost money in both directions. Wednesday's rollover is usually charged three times to cover the weekend.",
+  "setup": {
+    "symbol": "USDJPY",
+    "tf": "4h"
+  },
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "On which day's rollover do most forex brokers charge triple swap?",
+    "options": [
+      "Monday",
+      "Wednesday",
+      "Friday",
+      "Sunday"
+    ],
+    "answer": 1,
+    "explanation": "Spot forex settles two business days after the trade (T+2). A position held through Wednesday's rollover settles on Friday-to-Monday, so it covers three nights including the weekend."
+  },
+  "hint": "Think about settlement two business days later.",
+  "reveal": "Swaps matter for swing trades, not scalps. A long USDJPY position earned positive swap for much of 2023-2025 because US rates were far above Japan's: the \"carry trade\". When that unwound sharply in August 2024, USDJPY fell more than 10% in a few weeks.",
+  "deeper": "### Where swap comes from\n\nEach currency has an interest rate. Long a high-yield currency against a low-yield one and you theoretically earn the difference; the reverse costs you. Brokers subtract a markup in both directions, so often both long and short pay.\n\nExample (rough, illustrative): US rates around 4-5%, Japanese rates near 0-0.5%. Long USDJPY earns positive carry; short USDJPY pays it.\n\n### Size of the effect\n\nOn 1 standard lot of USDJPY, a swap of a few dollars per night is typical. Over a 3-week swing trade that adds up to tens of dollars, small compared to a 200-pip move but not zero. On high-leverage, long-hold positions it can dominate.\n\n### Islamic (swap-free) accounts\n\nMany brokers offering services in Pakistan provide swap-free accounts for religious reasons. They usually replace swap with a fixed admin fee or wider spreads after a few days. The cost does not disappear, it just changes form.\n\n### Stocks and crypto\n\n- **Stocks on margin**: you pay interest on the borrowed portion; shorts pay a borrow fee.\n- **Crypto perps**: funding rate every 8 hours instead of swap.\n\nThis app charges all of these so holding costs show up in your journal.",
+  "minutes": 2,
+  "tags": [
+    "forex",
+    "costs"
+  ],
+  "source": "builtin"
+}

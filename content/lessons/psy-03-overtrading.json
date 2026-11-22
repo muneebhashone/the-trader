@@ -1,0 +1,29 @@
+{
+  "id": "psy-03-overtrading",
+  "track": "Psychology",
+  "order": 3,
+  "title": "Overtrading",
+  "card": "Overtrading is taking more trades than your setups justify: out of boredom, to feel productive, or because the screen is open. Each extra trade adds costs and lowers average quality. Doing nothing is a position.",
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "Your strategy makes +0.3R per trade on A-setups but -0.2R on the marginal ones you also take. You take 10 A-setups and 15 marginal setups a month. What is the monthly result?",
+    "options": [
+      "+6.0R",
+      "+3.0R",
+      "0R",
+      "-3.0R"
+    ],
+    "answer": 2,
+    "explanation": "10 × 0.3 = +3R; 15 × -0.2 = -3R. Total 0R. Skipping the marginal trades takes the month from 0R to +3R: they were eating the entire profit."
+  },
+  "hint": "Multiply each group by its expectancy and add.",
+  "reveal": "Fewer, better trades almost always beat more trades. Check the Stats tab grouped by setup or by time of day: overtrading usually shows up as a cluster of small losers.",
+  "deeper": "### Symptoms\n\n- Trading in the middle of ranges, between levels.\n- Lowering your timeframe because the higher one has no setups.\n- Trades taken during quiet hours (Asian session on EURUSD, weekends on alt-coins).\n- High trade count, low average R.\n\n### Costs add up\n\nCrypto taker fees at 0.05% per side = 0.1% per round trip. On a trade with a 1% stop, that is 0.1R per trade before spread and slippage. 100 trades a month = 10R in costs. A strategy needs a large edge to pay that.\n\n### Fixes\n\n- **Max trades per day** (e.g. 3) in your plan.\n- **A-setup checklist**: if any box is unchecked, no trade.\n- **Scheduled sessions**: trade the London/NY overlap or the US open, not \"whenever I am awake\".\n- **Rate your setups** A/B/C in the journal. After 30 trades compare the expectancy of each grade. Many traders find their C trades are pure loss.\n\n### Activity is not progress\n\nAs a developer you know: more commits is not more value. In trading, sitting on your hands while waiting for a setup is the work.",
+  "minutes": 2,
+  "tags": [
+    "psychology",
+    "costs"
+  ],
+  "source": "builtin"
+}

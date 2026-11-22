@@ -1,0 +1,33 @@
+{
+  "id": "mkt-01-crypto-specifics",
+  "track": "Markets",
+  "order": 1,
+  "title": "Crypto: 24/7 and the UTC day",
+  "card": "Crypto never closes: no weekends, no overnight gaps, no circuit breakers. Daily candles close at 00:00 UTC (05:00 PKT). Weekends and late Asian hours are thinner, and thin markets move further on less.",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1d"
+  },
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "You are in Karachi. When does the BTCUSDT daily candle on Binance close?",
+    "options": [
+      "00:00 PKT (midnight)",
+      "05:00 PKT",
+      "19:30 PKT",
+      "It depends on daylight saving"
+    ],
+    "answer": 1,
+    "explanation": "Crypto exchanges use UTC days. 00:00 UTC = 05:00 PKT all year round, because neither UTC nor PKT has daylight saving."
+  },
+  "hint": "PKT is UTC+5.",
+  "reveal": "Things that matter in crypto and nowhere else: funding rates on perpetuals, exchange-specific prices (BTC can differ by a few dollars between exchanges), stablecoin risk (USDT is not USD), and liquidation cascades from extreme leverage.",
+  "deeper": "### Spot vs perpetuals\n\n- **Spot**: you actually own the coin. No leverage, no funding, cannot be liquidated.\n- **Perpetual futures (perps)**: a contract tracking the price, with leverage up to 125x on some exchanges, no expiry, and a **funding rate** paid between longs and shorts every 8 hours (on Binance at 00:00, 08:00 and 16:00 UTC = 05:00, 13:00 and 21:00 PKT).\n\nMost crypto trading volume is in perps, not spot.\n\n### Volatility\n\nBTC's typical daily move is several times that of EURUSD or SPY, and altcoins (SOL, DOGE) are wilder still. Your position sizes must be smaller in dollar terms for the same risk.\n\n### Weekend behaviour\n\nTraditional markets are shut on weekends, so crypto trades on thinner liquidity. Weekend moves can reverse when Monday volume arrives, and CME Bitcoin futures (which do close) leave \"CME gaps\" that some traders watch.\n\n### Correlation\n\nBTC often moves with the Nasdaq (QQQ) during macro events like CPI prints and Fed decisions. On those days crypto stops being \"24/7 independent\" and trades like a tech stock with leverage.\n\n### Costs in this app\n\nMaker 0.02%, taker 0.05% per side (typical of large exchanges), plus funding on leveraged positions.",
+  "minutes": 2,
+  "tags": [
+    "crypto",
+    "markets"
+  ],
+  "source": "builtin"
+}

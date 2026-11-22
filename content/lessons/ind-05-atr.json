@@ -1,0 +1,43 @@
+{
+  "id": "ind-05-atr",
+  "track": "Indicators",
+  "order": 5,
+  "title": "ATR: measuring volatility",
+  "card": "ATR (Average True Range, 14 periods) is the average size of a bar including gaps, in price units. It does not show direction, only how much the market moves. Its main job is sizing stops: a stop tighter than about 1 ATR is inside normal noise.",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "4h"
+  },
+  "task": "Add ATR to the chart, read its current value, then answer.",
+  "check": {
+    "type": "all_of",
+    "checks": [
+      {
+        "type": "indicator_added",
+        "indicator": "atr"
+      },
+      {
+        "type": "quiz",
+        "question": "BTC 4h ATR(14) is 1,200. You go long at 60,000 with a stop 1.5 ATR away. Where is the stop?",
+        "options": [
+          "59,800",
+          "58,800",
+          "58,200",
+          "56,400"
+        ],
+        "answer": 2,
+        "explanation": "1.5 × 1,200 = 1,800. 60,000 - 1,800 = 58,200. A stop sized from ATR adapts to conditions: wider when the market is wild, tighter when it is calm."
+      }
+    ]
+  },
+  "hint": "Indicators → ATR. Multiply, then subtract from the entry.",
+  "reveal": "Wider stop means smaller position for the same dollar risk. ATR stops and risk-based sizing go together: volatility decides the stop, your risk budget decides the size.",
+  "deeper": "### True range\n\nFor each bar, true range = the largest of:\n\n- high - low\n- |high - previous close|\n- |low - previous close|\n\nThe last two capture gaps. ATR is a smoothed average of true range (Wilder's method, 14 bars by default).\n\n### Uses\n\n- **Stop distance**: 1-2 ATR beyond your invalidation level is a common buffer. A stop 0.3 ATR away will get hit by ordinary wiggles.\n- **Targets**: if the daily ATR of EURUSD is 70 pips, a 200-pip target for today is unrealistic.\n- **Comparing markets**: ATR as % of price. BTC daily ATR of 2,500 on a 60,000 price ≈ 4.2%. EURUSD daily ATR of 0.0070 on 1.0800 ≈ 0.65%. BTC moves about 6x as much per day in percentage terms, so the same position size in dollars carries far more risk.\n- **Regime**: rising ATR = expanding volatility (often in sell-offs); falling ATR = quiet market, possible squeeze.\n\n### Example sizing\n\nAccount $10,000, risk 1% = $100. ETH 4h ATR = 40, stop 1.5 ATR = $60 away. Size = 100 / 60 ≈ 1.67 ETH. If ATR doubles to 80, the stop becomes $120 and size halves to 0.83 ETH. Same dollar risk.",
+  "minutes": 2,
+  "tags": [
+    "indicators",
+    "volatility",
+    "risk"
+  ],
+  "source": "builtin"
+}

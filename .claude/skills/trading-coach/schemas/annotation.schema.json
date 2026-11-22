@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Coach annotation (bridge/coach-inbox/annotations/*.json — object or array)",
+  "type": "object",
+  "required": ["symbol", "type", "points"],
+  "properties": {
+    "id": { "type": "string", "description": "unique; defaults to filename" },
+    "symbol": { "type": "string", "examples": ["EURUSD", "BTCUSDT", "AAPL", "XAUUSD"] },
+    "type": { "enum": ["hline", "hray", "vline", "trend", "ray", "extended", "zone", "rect", "channel", "fib", "fibext", "long", "short", "marker", "label", "text"] },
+    "points": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["t", "p"], "properties": { "t": { "type": "number", "description": "unix seconds (UTC)" }, "p": { "type": "number", "description": "price" } } } },
+    "text": { "type": "string", "maxLength": 60 },
+    "color": { "type": "string", "description": "optional CSS color; default coach purple" }
+  }
+}

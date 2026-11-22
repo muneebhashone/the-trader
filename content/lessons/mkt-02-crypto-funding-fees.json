@@ -1,0 +1,33 @@
+{
+  "id": "mkt-02-crypto-funding-fees",
+  "track": "Markets",
+  "order": 2,
+  "title": "Crypto: fees and funding",
+  "card": "Crypto exchanges charge a fee on every fill: maker (your limit order rested in the book) is cheaper than taker (you hit an existing order). Perpetual futures add a funding payment every 8 hours that keeps the contract near spot. When funding is positive, longs pay shorts.",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "4h"
+  },
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "You hold a $10,000 BTC perp long. Funding is +0.01% every 8 hours. What does holding cost you per day?",
+    "options": [
+      "About $1",
+      "About $3",
+      "About $10",
+      "Nothing, longs receive funding"
+    ],
+    "answer": 1,
+    "explanation": "0.01% of $10,000 = $1 per funding interval, 3 intervals per day = $3. That is about $1,095 a year, roughly 11% of the position. In euphoric markets funding can run several times higher."
+  },
+  "hint": "Funding is paid 3 times per day.",
+  "reveal": "Fees compound with frequency. A round trip at 0.05% taker each side is 0.1% of notional. Twenty round trips a day on a $10,000 position is $200 a day in fees alone.",
+  "deeper": "### Fee math\n\nTaker 0.05% + taker 0.05% = 0.1% per round trip on notional.\n\n- $10,000 position: $10 per round trip.\n- With 10x leverage on a $1,000 margin: still $10, because fees are charged on the full position. That is 1% of your margin per round trip.\n\nUse limit orders for entries and targets where it does not hurt your execution: maker fees are lower, and on some exchanges and VIP tiers close to zero.\n\n### Funding explained\n\nA perpetual contract has no expiry, so something must stop it drifting away from spot. If the perp trades above spot (lots of leveraged longs), funding turns positive and longs pay shorts. That makes holding longs expensive and pulls the perp back toward spot.\n\n- Funding of +0.01% per 8h is the common baseline.\n- In strong bull runs it can reach +0.05% to +0.1% per 8h or more. At +0.1% per 8h, holding a long costs 0.3% per day, about 110% annualised.\n- Deeply negative funding means the crowd is heavily short, which sometimes precedes a short squeeze.\n\n### Funding as sentiment\n\nExtreme positive funding = crowded longs = fuel for a liquidation cascade down. Traders watch it as a contrarian gauge, not as a signal by itself.",
+  "minutes": 2,
+  "tags": [
+    "crypto",
+    "costs"
+  ],
+  "source": "builtin"
+}

@@ -1,0 +1,46 @@
+{
+  "id": "strat-02-swing-pullback",
+  "track": "Strategy",
+  "order": 2,
+  "title": "Swing pullback strategy",
+  "card": "Trade with the trend, enter on the dip. Rule set: price above a rising 50 EMA (trend), pullback to the 20 EMA or a prior breakout level (location), a bullish candle closing off it (trigger), stop below the pullback low, target 2R or the prior high.",
+  "setup": {
+    "symbol": "ETHUSDT",
+    "tf": "4h",
+    "replay_from": "2023-11-10",
+    "indicators": [
+      {
+        "type": "ema",
+        "params": {
+          "period": 20
+        }
+      },
+      {
+        "type": "ema",
+        "params": {
+          "period": 50
+        }
+      }
+    ]
+  },
+  "task": "In replay, take one pullback trade that follows the rules: stop below the pullback low, risk at most 1%, and a target at least 2R away.",
+  "check": {
+    "type": "trades_with_rules",
+    "count": 1,
+    "symbol": "ETHUSDT",
+    "mode": "replay",
+    "require_stop": true,
+    "max_risk_pct": 1,
+    "min_rr": 2
+  },
+  "hint": "Step until price dips into the zone between the two EMAs while still above the 50. Wait for a green candle to close, then buy with a bracket order.",
+  "reveal": "From November 2023 to March 2024 ETH went from about 2,100 to about 4,000 with several clean pullbacks. In trends this setup looks easy; the test is whether you also skip it when the 50 EMA flattens and price starts crossing it.",
+  "deeper": "### The full rule set\n\n**Context**\n- 4h close above the 50 EMA, and the 50 EMA higher than 10 bars ago.\n\n**Setup**\n- Price pulls back to the 20 EMA (or between the 20 and 50), or to the most recent breakout level.\n- Pullback candles are smaller than the preceding rally candles.\n\n**Trigger**\n- A 4h candle closes green with its low in the pullback zone.\n\n**Orders**\n- Entry: market at the close, or a buy stop just above the trigger candle's high.\n- Stop: below the pullback low, minus about 0.3-0.5 ATR.\n- Target: 2R, or the previous swing high if that is further.\n- Size: 1% risk.\n\n**Skip if**\n- The 50 EMA is flat or price has crossed it in the last 10 bars.\n- The prior swing high is less than 2R away.\n\n### Expected behaviour\n\nIn a trending market, win rates around 40-55% with 2R targets are plausible. In ranges this setup bleeds: repeated small losses as price crosses the EMAs. The trend filter exists to keep you out of those, and it will not be perfect.\n\n### Management options\n\n- Move the stop to break-even only after price reaches +1R (not earlier, or noise will knock you out).\n- Take half off at 2R, trail the rest under each new higher low.",
+  "minutes": 3,
+  "tags": [
+    "strategy",
+    "trend",
+    "replay"
+  ],
+  "source": "builtin"
+}

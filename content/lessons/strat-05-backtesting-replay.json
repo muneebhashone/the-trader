@@ -1,0 +1,44 @@
+{
+  "id": "strat-05-backtesting-replay",
+  "track": "Strategy",
+  "order": 5,
+  "title": "Backtesting in replay",
+  "card": "A strategy is a hypothesis; replay is the test. Pick one rule set, one market, one timeframe, and take every valid setup, not just the ones you like. Five trades is a smoke test; 50+ starts to mean something.",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "4h",
+    "replay_from": "2023-01-01",
+    "indicators": [
+      {
+        "type": "ema",
+        "params": {
+          "period": 20
+        }
+      },
+      {
+        "type": "ema",
+        "params": {
+          "period": 50
+        }
+      }
+    ]
+  },
+  "task": "Run a mini backtest: take 5 replay trades using one strategy, each with a stop and at most 1% risk. Then review them in the Stats tab.",
+  "check": {
+    "type": "trades_with_rules",
+    "count": 5,
+    "mode": "replay",
+    "require_stop": true,
+    "max_risk_pct": 1
+  },
+  "hint": "Use the swing pullback rules from the previous lesson. Fast-forward through bars with no setup at 10x or more; slow down near your levels.",
+  "reveal": "Look at your 5 trades in R. Whatever the result, it is not significant yet: with 5 trades, luck dominates. The value right now is checking that you can follow the rules every time without improvising.",
+  "deeper": "### Manual backtest protocol\n\n1. **Write the rules first.** If you change them mid-test, restart the count.\n2. **Choose a period you do not remember.** Avoid famous moves you know the outcome of.\n3. **Take every valid setup.** Skipping ugly-looking ones is cherry-picking.\n4. **Record**: date, entry, stop, target, result in R, and a screenshot or note.\n5. **Test different regimes**: a trending period, a ranging period, a crash. A strategy that only works in one regime needs a filter for it.\n6. **Count costs.** Replay here includes spread, fees and slippage.\n\n### What to compute (Stats tab does it)\n\n- Number of trades, win rate.\n- Average win and loss in R.\n- Expectancy = average R per trade.\n- Max drawdown in R.\n- Longest losing streak.\n\n### Sample size\n\nWith a 40% win rate, getting between 25% and 55% winners in 40 trades happens often by pure chance. Treat results under ~50 trades as rough, and compare across different periods.\n\n### Biases to avoid\n\n- **Hindsight**: replay hides the future, but you may remember famous moves. Pick obscure dates.\n- **Overfitting**: tweaking parameters until the past looks great. More rules = better past, worse future.\n- **Survivorship**: testing only on BTC because it went up a lot. Try ETH, SOL, a forex pair.\n\nThe goal of backtesting is not to prove a strategy works. It is to find out quickly and cheaply that most do not.",
+  "minutes": 10,
+  "tags": [
+    "strategy",
+    "replay",
+    "backtest"
+  ],
+  "source": "builtin"
+}

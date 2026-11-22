@@ -1,0 +1,49 @@
+{
+  "id": "pa-04-breakouts-fakeouts",
+  "track": "Price Action",
+  "order": 4,
+  "title": "Breakouts and fake-outs",
+  "card": "A breakout is price leaving a level or range with conviction. A fake-out pokes through, triggers everyone's orders, then snaps back. Real breakouts tend to close beyond the level, often on rising volume, and hold on the retest.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><line x1=\"10\" y1=\"50\" x2=\"110\" y2=\"50\" stroke=\"#ef5350\" stroke-dasharray=\"4 3\"/><polyline points=\"10,90 30,55 50,80 70,52 90,30 110,20\" fill=\"none\" stroke=\"#26a69a\" stroke-width=\"2\"/><text x=\"60\" y=\"112\" text-anchor=\"middle\" fill=\"#26a69a\">breakout holds</text><line x1=\"130\" y1=\"50\" x2=\"230\" y2=\"50\" stroke=\"#ef5350\" stroke-dasharray=\"4 3\"/><polyline points=\"130,90 150,55 170,80 190,40 205,70 230,95\" fill=\"none\" stroke=\"#ef5350\" stroke-width=\"2\"/><text x=\"180\" y=\"112\" text-anchor=\"middle\" fill=\"#ef5350\">fake-out fails</text><line x1=\"120\" y1=\"10\" x2=\"120\" y2=\"100\" stroke=\"currentColor\" opacity=\"0.3\"/></svg>",
+  "setup": {
+    "symbol": "ETHUSDT",
+    "tf": "4h",
+    "replay_from": "2024-05-18",
+    "indicators": [
+      {
+        "type": "volume"
+      }
+    ]
+  },
+  "task": "Step the replay forward at least 30 bars and watch how price behaves at the recent highs, then answer.",
+  "check": {
+    "type": "all_of",
+    "checks": [
+      {
+        "type": "replay_bars_advanced",
+        "count": 30
+      },
+      {
+        "type": "quiz",
+        "question": "Which is the strongest sign a breakout is real?",
+        "options": [
+          "A single wick above resistance",
+          "A candle closes well above the level and the next pullback holds above it",
+          "Price touches the level for the fifth time",
+          "RSI is above 70"
+        ],
+        "answer": 1,
+        "explanation": "A close beyond the level shows acceptance, and a successful retest shows the old resistance is now support. Wicks are just probes, and RSI above 70 says nothing about the level."
+      }
+    ]
+  },
+  "hint": "Use the step button or play at a slow speed.",
+  "reveal": "On 20 May 2024 ETH jumped nearly 20% in a day on reports the SEC was moving toward approving spot ETH ETFs. Big news breakouts can run immediately with no retest; quieter ones usually retest first.",
+  "deeper": "### Why fake-outs happen\n\nAbove resistance sit buy stops: breakout traders' entries and short sellers' stop losses. Below support sit sell stops. Large players know this. A push through the level triggers that liquidity, they fill their big orders against it, and price reverses. This is sometimes called a **stop hunt** or **liquidity grab**.\n\n### Filtering breakouts\n\nNone of these are guarantees, but they shift the odds:\n\n- **Close, do not wick.** Wait for the candle to close beyond the level on your timeframe.\n- **Volume.** Real breakouts usually come with above-average volume.\n- **Context.** A breakout in the direction of the higher-timeframe trend is more likely to hold.\n- **Tight range before.** A long, tight consolidation (a squeeze) stores energy.\n- **Retest.** Entering on the pullback to the broken level gives a better price and a tight stop, at the cost of missing breakouts that never look back.\n\n### Numbers\n\nRough rule from experience: a large fraction of breakout attempts fail. Breakout strategies survive on the few that run far (3R, 5R, 10R), not on a high win rate. If you trade breakouts, expect to be stopped out often and size accordingly.",
+  "minutes": 2,
+  "tags": [
+    "breakout",
+    "levels"
+  ],
+  "source": "builtin"
+}

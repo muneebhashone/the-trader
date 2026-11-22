@@ -1,0 +1,26 @@
+{
+  "id": "ind-03-macd",
+  "track": "Indicators",
+  "order": 3,
+  "title": "MACD",
+  "card": "MACD is the 12 EMA minus the 26 EMA: positive means the short-term average is above the long-term one. A 9-period EMA of that line (the signal line) and the histogram (MACD minus signal) show whether momentum is accelerating or fading.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><line x1=\"10\" y1=\"60\" x2=\"230\" y2=\"60\" stroke=\"currentColor\" opacity=\"0.4\"/><rect x=\"12\" y=\"56\" width=\"7\" height=\"4\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"22\" y=\"51\" width=\"7\" height=\"9\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"32\" y=\"45\" width=\"7\" height=\"15\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"42\" y=\"40\" width=\"7\" height=\"20\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"52\" y=\"38\" width=\"7\" height=\"22\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"62\" y=\"42\" width=\"7\" height=\"18\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"72\" y=\"48\" width=\"7\" height=\"12\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"82\" y=\"54\" width=\"7\" height=\"6\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"92\" y=\"58\" width=\"7\" height=\"2\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"102\" y=\"60\" width=\"7\" height=\"3\" fill=\"#ef5350\" opacity=\"0.7\"/><rect x=\"112\" y=\"60\" width=\"7\" height=\"8\" fill=\"#ef5350\" opacity=\"0.7\"/><rect x=\"122\" y=\"60\" width=\"7\" height=\"14\" fill=\"#ef5350\" opacity=\"0.7\"/><rect x=\"132\" y=\"60\" width=\"7\" height=\"19\" fill=\"#ef5350\" opacity=\"0.7\"/><rect x=\"142\" y=\"60\" width=\"7\" height=\"21\" fill=\"#ef5350\" opacity=\"0.7\"/><rect x=\"152\" y=\"60\" width=\"7\" height=\"17\" fill=\"#ef5350\" opacity=\"0.7\"/><rect x=\"162\" y=\"60\" width=\"7\" height=\"12\" fill=\"#ef5350\" opacity=\"0.7\"/><rect x=\"172\" y=\"60\" width=\"7\" height=\"7\" fill=\"#ef5350\" opacity=\"0.7\"/><rect x=\"182\" y=\"60\" width=\"7\" height=\"3\" fill=\"#ef5350\" opacity=\"0.7\"/><rect x=\"192\" y=\"58\" width=\"7\" height=\"2\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"202\" y=\"54\" width=\"7\" height=\"6\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"212\" y=\"50\" width=\"7\" height=\"10\" fill=\"#26a69a\" opacity=\"0.7\"/><rect x=\"222\" y=\"46\" width=\"7\" height=\"14\" fill=\"#26a69a\" opacity=\"0.7\"/><path d=\"M10,58 C40,40 60,30 80,38 C110,55 130,85 160,80 C190,72 210,55 230,42\" fill=\"none\" stroke=\"#2962ff\" stroke-width=\"2\"/><path d=\"M10,60 C45,50 70,38 95,42 C120,55 145,78 170,76 C195,70 215,62 230,55\" fill=\"none\" stroke=\"#f5a623\" stroke-width=\"1.5\"/><text x=\"14\" y=\"18\" fill=\"#2962ff\">MACD</text><text x=\"50\" y=\"18\" fill=\"#f5a623\">signal</text><text x=\"90\" y=\"18\" opacity=\"0.7\">histogram</text></svg>",
+  "setup": {
+    "symbol": "ETHUSDT",
+    "tf": "4h"
+  },
+  "task": "Add MACD to the chart.",
+  "check": {
+    "type": "indicator_added",
+    "indicator": "macd"
+  },
+  "hint": "Indicators → MACD. Defaults (12, 26, 9) are standard.",
+  "reveal": "Look at where the histogram shrinks while price is still rising: momentum is fading before price turns. And notice how many signal-line crosses happen in sideways chop.",
+  "deeper": "### Reading it\n\n- **MACD line above zero**: the 12 EMA is above the 26 EMA. Short-term trend up.\n- **MACD crosses above signal**: momentum turning up. Classic buy signal.\n- **Histogram**: the gap between MACD and signal. Growing bars = accelerating. Shrinking bars = decelerating, even if price is still moving.\n\n### Example\n\nETH rallies from 3,000 to 3,500 over a week on the 4h. The MACD line rises to +60, histogram peaks, then the histogram starts shrinking while ETH grinds to 3,550. That is fading momentum. It does not say \"sell\"; it says the push is getting weaker.\n\n### Honest assessment\n\nMACD is two moving averages of price. It inherits all their lag. Signal-line crossovers in ranging markets produce a stream of small losses. On their own, MACD crosses are not a profitable system on liquid markets after costs.\n\nWhere it helps: confirming that a pullback in an uptrend is losing downside momentum (histogram shrinking toward zero from below) right as price reaches a level you already identified.\n\n### Settings\n\n12/26/9 dates back to Gerald Appel's work in the 1970s, when markets traded six days a week. There is nothing special about it; it just became the convention everyone uses, which is itself a reason to keep it.",
+  "minutes": 2,
+  "tags": [
+    "indicators",
+    "momentum"
+  ],
+  "source": "builtin"
+}

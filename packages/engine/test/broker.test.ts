@@ -1,0 +1,343 @@
+import { describe, expect, it } from 'vitest';
+import { Broker, DEFAULT_SETTINGS, OrderError, sizeForRisk, riskReward, liquidationPrice } from '../src/index.ts';
+import { resolveInstrument, type Account, type BrokerEvent, type Quote, zonedToUtc } from '@trader/shared';
+
+let n = 0;
+function makeBroker(opts: { balance?: number; mode?: 'live' | 'replay'; slippage?: 'off' | 'realistic' | 'harsh'; swaps?: boolean } = {}) {
+  const account: Account = {
+    id: 'acc1',
+    name: 'Test',
+    mode: opts.mode ?? 'replay',
+    startingBalance: opts.balance ?? 10000,
+    balance: opts.balance ?? 10000,
+    createdAt: 0,
+    settings: { ...DEFAULT_SETTINGS, slippage: opts.slippage ?? 'off', swaps: opts.swaps ?? true, defaultLeverage: { crypto: 1, forex: 100, stock: 1 } },
+  };
+  const events: BrokerEvent[] = [];
+  const b = new Broker({ account }, { instrument: resolveInstrument, rng: () => 0.5, idGen: (p) => `${p}${++n}` });
+  b.on((e) => events.push(e));
+  return { b, events };
+}
+
+// Tuesday 2025-03-04 14:00 UTC (all markets open)
+const T0 = Date.UTC(2025, 2, 4, 14, 0) / 1000;
+const q = (symbol: string, bid: number, ask: number, dt = 0, kind: Quote['kind'] = 'live'): Quote => ({ symbol, bid, ask, last: (bid + ask) / 2, time: T0 + dt, kind });
+
+describe('market orders & fees', () => {
+  it('buys at ask, pays taker fee, realizes PnL on close at bid', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    const o = b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1 });
+    expect(o.status).toBe('filled');
+    expect(o.avgFillPrice).toBe(50010);
+    const fee1 = 50010 * 0.1 * 0.0005;
+    expect(b.account.balance).toBeCloseTo(10000 - fee1, 6);
+    const pos = b.positions.get('BTCUSDT')!;
+    expect(pos.qty).toBeCloseTo(0.1);
+    b.onQuote(q('BTCUSDT', 51000, 51010, 60));
+    expect(b.summary().unrealizedPnl).toBeCloseTo((51000 - 50010) * 0.1, 6);
+    b.closePosition('BTCUSDT');
+    const fee2 = 51000 * 0.1 * 0.0005;
+    expect(b.account.balance).toBeCloseTo(10000 - fee1 - fee2 + 99, 6);
+    expect(b.positions.size).toBe(0);
+  });
+
+  it('applies slippage against the trader', () => {
+    const { b } = makeBroker({ slippage: 'realistic' });
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    const o = b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1 });
+    expect(o.avgFillPrice!).toBeGreaterThan(50010);
+    const s = b.placeOrder({ symbol: 'BTCUSDT', side: 'sell', type: 'market', qty: 0.1 });
+    expect(s.avgFillPrice!).toBeLessThan(50000);
+  });
+
+  it('rejects invalid input', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    expect(() => b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0 })).toThrow(OrderError);
+    expect(() => b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'limit', qty: 0.1 })).toThrow(/Limit price/);
+    expect(() => b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1, stopLoss: 51000 })).toThrow(/below/);
+  });
+
+  it('rejects orders that need more margin than available', () => {
+    const { b } = makeBroker({ balance: 1000 });
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    expect(() => b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1 })).toThrow(/Insufficient margin/);
+    const o = b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1, leverage: 10 });
+    expect(o.status).toBe('filled');
+    expect(b.summary().usedMargin).toBeCloseTo((50000 * 0.1) / 10, 0);
+  });
+});
+
+describe('limit and stop orders', () => {
+  it('fills a resting buy limit at the limit price as maker', () => {
+    const { b, events } = makeBroker();
+    b.onQuote(q('ETHUSDT', 3000, 3001));
+    const o = b.placeOrder({ symbol: 'ETHUSDT', side: 'buy', type: 'limit', price: 2950, qty: 1 });
+    expect(o.status).toBe('open');
+    b.onQuote(q('ETHUSDT', 2960, 2961, 10));
+    expect(b.orders.has(o.id)).toBe(true);
+    b.onQuote(q('ETHUSDT', 2940, 2941, 20));
+    const fill = events.find((e) => e.type === 'fill');
+    expect(fill && fill.type === 'fill' && fill.fill.price).toBe(2950);
+    expect(fill && fill.type === 'fill' && fill.fill.liquidity).toBe('maker');
+  });
+
+  it('marketable limit fills at the better ask as taker', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('ETHUSDT', 3000, 3001));
+    const o = b.placeOrder({ symbol: 'ETHUSDT', side: 'buy', type: 'limit', price: 3100, qty: 1 });
+    expect(o.status).toBe('filled');
+    expect(o.avgFillPrice).toBe(3001);
+  });
+
+  it('IOC limit that cannot fill is cancelled', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('ETHUSDT', 3000, 3001));
+    const o = b.placeOrder({ symbol: 'ETHUSDT', side: 'buy', type: 'limit', price: 2900, qty: 1, tif: 'IOC' });
+    expect(o.status).toBe('cancelled');
+  });
+
+  it('stop fills through a gap at the worse open price', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('AAPL', 200, 200.02));
+    b.placeOrder({ symbol: 'AAPL', side: 'buy', type: 'market', qty: 10 });
+    const sl = b.placeOrder({ symbol: 'AAPL', side: 'sell', type: 'stop', stopPrice: 195, qty: 10, reduceOnly: true, kind: 'sl' });
+    b.onQuote(q('AAPL', 185, 185.02, 86400, 'open')); // gap down overnight
+    expect(sl.status).toBe('filled');
+    expect(sl.avgFillPrice).toBe(185);
+  });
+
+  it('stop-limit triggers then rests as a limit', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('SOLUSDT', 100, 100.01));
+    const o = b.placeOrder({ symbol: 'SOLUSDT', side: 'buy', type: 'stop_limit', stopPrice: 105, price: 105.5, qty: 1 });
+    b.onQuote(q('SOLUSDT', 106, 106.01, 1));
+    expect(o.triggered).toBe(true);
+    expect(o.status).toBe('open');
+    b.onQuote(q('SOLUSDT', 105.2, 105.21, 2));
+    expect(o.status).toBe('filled');
+    expect(o.avgFillPrice).toBeCloseTo(105.21);
+  });
+
+  it('trailing stop follows price and triggers on pullback', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('SOLUSDT', 100, 100));
+    b.placeOrder({ symbol: 'SOLUSDT', side: 'buy', type: 'market', qty: 1 });
+    const ts = b.placeOrder({ symbol: 'SOLUSDT', side: 'sell', type: 'trailing_stop', trailAmount: 5, qty: 1, reduceOnly: true });
+    b.onQuote(q('SOLUSDT', 120, 120, 1));
+    expect(ts.stopPrice).toBe(115);
+    b.onQuote(q('SOLUSDT', 116, 116, 2));
+    expect(ts.status).toBe('open');
+    b.onQuote(q('SOLUSDT', 114.9, 114.9, 3));
+    expect(ts.status).toBe('filled');
+    expect(b.positions.size).toBe(0);
+  });
+
+  it('OCO: one fills, the other is cancelled', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('BTCUSDT', 50000, 50000));
+    const a = b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'stop', stopPrice: 51000, qty: 0.01, ocoGroup: 'g1' });
+    const c = b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'limit', price: 49000, qty: 0.01, ocoGroup: 'g1' });
+    b.onQuote(q('BTCUSDT', 51000, 51001, 1));
+    expect(a.status).toBe('filled');
+    expect(c.status).toBe('cancelled');
+  });
+
+  it('DAY orders expire at the session end', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('AAPL', 200, 200.02));
+    const o = b.placeOrder({ symbol: 'AAPL', side: 'buy', type: 'limit', price: 150, qty: 1, tif: 'DAY' });
+    b.onQuote(q('AAPL', 201, 201.02, 8 * 3600)); // past 16:00 NY (21:00 UTC)
+    expect(o.status).toBe('expired');
+  });
+});
+
+describe('brackets, R-multiples and journal flags', () => {
+  it('stop loss hit => R = -1 (no fees/slippage), TP cancelled', () => {
+    const { b, events } = makeBroker();
+    b.onQuote(q('ETHUSDT', 3000, 3000));
+    // fee-free comparison: use forex-like zero fee instrument? ETH has fees; compute expectation including fees
+    b.placeOrder({ symbol: 'ETHUSDT', side: 'buy', type: 'market', qty: 1, stopLoss: 2900, takeProfit: 3200 });
+    const protective = [...b.orders.values()];
+    expect(protective.map((o) => o.kind).sort()).toEqual(['sl', 'tp']);
+    b.onQuote(q('ETHUSDT', 2899, 2899, 60));
+    const closed = events.find((e) => e.type === 'trade_closed');
+    expect(closed?.type).toBe('trade_closed');
+    if (closed?.type === 'trade_closed') {
+      expect(closed.trade.exitReason).toBe('sl');
+      expect(closed.trade.initialRisk).toBeCloseTo(100);
+      expect(closed.trade.rMultiple!).toBeCloseTo((-101 - 3000 * 0.0005 - 2899 * 0.0005) / 100, 4); // live tick fills at the market (2899)
+    }
+    expect(b.orders.size).toBe(0);
+  });
+
+  it('take profit hit on EUR/USD gives +2R with zero commission', () => {
+    const { b, events } = makeBroker();
+    b.onQuote(q('EURUSD', 1.1, 1.1));
+    b.placeOrder({ symbol: 'EURUSD', side: 'buy', type: 'market', qty: 10000, stopLoss: 1.095, takeProfit: 1.11 });
+    b.onQuote(q('EURUSD', 1.1101, 1.1101, 60));
+    const closed = events.find((e) => e.type === 'trade_closed');
+    if (closed?.type !== 'trade_closed') throw new Error('not closed');
+    expect(closed.trade.exitReason).toBe('tp');
+    expect(closed.trade.pnl).toBeCloseTo(100, 6);
+    expect(closed.trade.rMultiple).toBeCloseTo(2, 6);
+  });
+
+  it('flags: no stop, stop moved away, risk over 2%, revenge size', () => {
+    const { b, events } = makeBroker();
+    b.onQuote(q('EURUSD', 1.1, 1.1));
+    b.placeOrder({ symbol: 'EURUSD', side: 'buy', type: 'market', qty: 10000 });
+    b.onQuote(q('EURUSD', 1.09, 1.09, 60));
+    b.closePosition('EURUSD');
+    const t1 = events.filter((e) => e.type === 'trade_closed')[0];
+    if (t1?.type !== 'trade_closed') throw new Error();
+    expect(t1.trade.flags).toContain('no_stop');
+    expect(t1.trade.pnl).toBeLessThan(0);
+
+    b.placeOrder({ symbol: 'EURUSD', side: 'buy', type: 'market', qty: 300000, stopLoss: 1.08 });
+    const tr = [...b.trades.values()][0];
+    expect(tr.flags).toContain('revenge_size');
+    expect(tr.flags).toContain('risk_over_2pct'); // 0.01 * 300000 = 3000 USD risk
+    const sl = [...b.orders.values()].find((o) => o.kind === 'sl')!;
+    b.modifyOrder(sl.id, { stopPrice: 1.07 });
+    expect(tr.flags).toContain('stop_moved_away');
+  });
+
+  it('partial close shrinks protective orders', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('EURUSD', 1.1, 1.1));
+    b.placeOrder({ symbol: 'EURUSD', side: 'buy', type: 'market', qty: 20000, stopLoss: 1.09 });
+    b.closePosition('EURUSD', 10000);
+    const sl = [...b.orders.values()].find((o) => o.kind === 'sl')!;
+    expect(sl.qty).toBe(10000);
+    expect(b.positions.get('EURUSD')!.qty).toBe(10000);
+  });
+
+  it('flips from long to short in one order', () => {
+    const { b, events } = makeBroker();
+    b.onQuote(q('EURUSD', 1.1, 1.1));
+    b.placeOrder({ symbol: 'EURUSD', side: 'buy', type: 'market', qty: 10000 });
+    b.placeOrder({ symbol: 'EURUSD', side: 'sell', type: 'market', qty: 30000 });
+    expect(b.positions.get('EURUSD')!.qty).toBe(-20000);
+    expect(events.filter((e) => e.type === 'trade_closed').length).toBe(1);
+    expect(events.filter((e) => e.type === 'trade_opened').length).toBe(2);
+  });
+});
+
+describe('currency conversion', () => {
+  it('converts USD/JPY PnL to USD', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('USDJPY', 150, 150));
+    b.placeOrder({ symbol: 'USDJPY', side: 'buy', type: 'market', qty: 100000 });
+    b.onQuote(q('USDJPY', 151, 151, 60));
+    // 1 yen * 100000 = 100000 JPY = 662.25 USD at 151
+    expect(b.summary().unrealizedPnl).toBeCloseTo(100000 / 151, 2);
+  });
+
+  it('position sizing for 1% risk', () => {
+    const eur = resolveInstrument('EURUSD');
+    const units = sizeForRisk(eur, 1.1, 1.095, 100);
+    expect(units).toBe(20000);
+    const btc = resolveInstrument('BTCUSDT');
+    expect(sizeForRisk(btc, 50000, 49000, 100)).toBe(0.1);
+    expect(riskReward('buy', 100, 95, 110)).toBe(2);
+    expect(liquidationPrice('long', 100, 10, 0.5)).toBeCloseTo(95);
+  });
+});
+
+describe('leverage and liquidation', () => {
+  it('stop-out liquidates the losing position', () => {
+    const { b, events } = makeBroker({ balance: 1000 });
+    b.onQuote(q('BTCUSDT', 50000, 50000));
+    b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 1, leverage: 100 });
+    // margin = 500; equity 1000-25 fee. Drop 600 -> equity ~375 -> level ~ 0.76; drop 800 -> ~0.36 => liquidation
+    b.onQuote(q('BTCUSDT', 49400, 49400, 1));
+    expect(events.some((e) => e.type === 'margin_call')).toBe(true);
+    expect(b.positions.size).toBe(1);
+    b.onQuote(q('BTCUSDT', 49200, 49200, 2));
+    expect(b.positions.size).toBe(0);
+    const closed = events.find((e) => e.type === 'trade_closed');
+    if (closed?.type !== 'trade_closed') throw new Error();
+    expect(closed.trade.exitReason).toBe('liquidation');
+    expect(closed.trade.flags).toContain('liquidated');
+    expect(closed.trade.flags).toContain('high_leverage');
+  });
+});
+
+describe('financing', () => {
+  it('charges forex swap at 17:00 New York, triple on Wednesday', () => {
+    const { b } = makeBroker();
+    const tue = zonedToUtc(2025, 3, 4, 12, 0, 'America/New_York');
+    b.onQuote({ symbol: 'EURUSD', bid: 1.1, ask: 1.1, last: 1.1, time: tue });
+    b.placeOrder({ symbol: 'EURUSD', side: 'buy', type: 'market', qty: 100000 });
+    const bal0 = b.account.balance;
+    b.onQuote({ symbol: 'EURUSD', bid: 1.1, ask: 1.1, last: 1.1, time: tue + 6 * 3600 }); // Tue 18:00 NY
+    const daily = 110000 * (-0.035 / 365);
+    expect(b.account.balance - bal0).toBeCloseTo(daily, 6);
+    b.onQuote({ symbol: 'EURUSD', bid: 1.1, ask: 1.1, last: 1.1, time: tue + 30 * 3600 }); // Wed 18:00 NY
+    expect(b.account.balance - bal0).toBeCloseTo(daily * 4, 6);
+  });
+
+  it('charges crypto funding only on leveraged positions', () => {
+    const { b } = makeBroker();
+    const t = Date.UTC(2025, 2, 4, 7, 0) / 1000;
+    b.onQuote({ symbol: 'BTCUSDT', bid: 50000, ask: 50000, last: 50000, time: t });
+    b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1, leverage: 5 });
+    const bal = b.account.balance;
+    b.onQuote({ symbol: 'BTCUSDT', bid: 50000, ask: 50000, last: 50000, time: t + 3601 });
+    expect(b.account.balance - bal).toBeCloseTo(-5000 * 0.0001, 6);
+  });
+});
+
+describe('replay bars', () => {
+  it('bullish bar path hits the stop (low) before the target (high)', () => {
+    const { b, events } = makeBroker();
+    b.onQuote(q('EURUSD', 1.1, 1.1));
+    b.placeOrder({ symbol: 'EURUSD', side: 'buy', type: 'market', qty: 10000, stopLoss: 1.098, takeProfit: 1.103 });
+    b.onBar('EURUSD', { time: T0 + 3600, open: 1.1, high: 1.104, low: 1.097, close: 1.103, volume: 0 }, 3600, 0);
+    const closed = events.find((e) => e.type === 'trade_closed');
+    if (closed?.type !== 'trade_closed') throw new Error();
+    expect(closed.trade.exitReason).toBe('sl');
+    expect(closed.trade.exitPrice).toBeCloseTo(1.098, 6);
+  });
+
+  it('flatten closes everything for replay end', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('EURUSD', 1.1, 1.1));
+    b.placeOrder({ symbol: 'EURUSD', side: 'buy', type: 'market', qty: 10000, stopLoss: 1.09 });
+    b.flatten('replay_end');
+    expect(b.positions.size).toBe(0);
+    expect(b.orders.size).toBe(0);
+  });
+});
+
+describe('market hours (live accounts)', () => {
+  it('queues a stock market order while the market is closed', () => {
+    const sat = Date.UTC(2025, 2, 8, 15, 0) / 1000;
+    const account: Account = { id: 'a', name: 'L', mode: 'live', startingBalance: 10000, balance: 10000, createdAt: 0, settings: { ...DEFAULT_SETTINGS, slippage: 'off' } };
+    let now = sat;
+    const b = new Broker({ account }, { instrument: resolveInstrument, now: () => now });
+    b.onQuote({ symbol: 'AAPL', bid: 200, ask: 200.02, last: 200, time: sat });
+    const o = b.placeOrder({ symbol: 'AAPL', side: 'buy', type: 'market', qty: 1 });
+    expect(o.status).toBe('open');
+    now = Date.UTC(2025, 2, 10, 14, 31) / 1000; // Monday open
+    b.onQuote({ symbol: 'AAPL', bid: 205, ask: 205.02, last: 205, time: now, kind: 'open' });
+    expect(o.status).toBe('filled');
+    expect(o.avgFillPrice).toBe(205.02);
+  });
+});
+
+describe('serialization', () => {
+  it('round-trips state', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('EURUSD', 1.1, 1.1));
+    b.placeOrder({ symbol: 'EURUSD', side: 'buy', type: 'market', qty: 10000, stopLoss: 1.09, takeProfit: 1.12 });
+    const s = JSON.parse(JSON.stringify(b.serialize()));
+    const b2 = new Broker(s, { instrument: resolveInstrument });
+    expect(b2.positions.get('EURUSD')!.qty).toBe(10000);
+    expect(b2.orders.size).toBe(2);
+    b2.onQuote(q('EURUSD', 1.121, 1.121, 10));
+    expect(b2.positions.size).toBe(0);
+  });
+});

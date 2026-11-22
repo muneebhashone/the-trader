@@ -1,0 +1,25 @@
+{
+  "id": "found-08-bar-replay",
+  "track": "Foundations",
+  "order": 8,
+  "title": "Bar replay",
+  "card": "Replay hides everything after a chosen date and plays history back one bar at a time. It is the only honest way to practice: on a normal chart you already know what happened next, and your brain cheats. Replay trades are tagged separately from live paper trades.",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "1d",
+    "replay_from": "2020-03-01"
+  },
+  "task": "In replay mode, step forward at least 20 bars. Before each step, guess: up or down?",
+  "check": {
+    "type": "replay_bars_advanced",
+    "count": 20
+  },
+  "hint": "Use the step button (or the right arrow key) in the replay toolbar. Play/pause and speed are next to it.",
+  "reveal": "You just lived through the COVID crash: BTC fell from about $7,900 to under $4,000 in roughly 36 hours (March 12-13, 2020). Most of the lessons here use replay so you practice decisions without hindsight.",
+  "deeper": "### How to use replay well\n\n1. **Pick a start date, not an outcome.** Choose a date and stop yourself from scrolling right first.\n2. **Decide before you step.** Write down \"I expect X because Y\", then advance. Being wrong is the data.\n3. **Trade it like it is real.** Same risk rules, same stops. Replay uses the same engine as live: spread, slippage, fees, gaps.\n4. **Use speed for boring parts.** Fast-forward through chop at 10-50x, slow down near your levels.\n\n### What replay cannot do\n\n- It cannot simulate your emotions with real money on the line.\n- It cannot show you the order book or news you would have seen at the time.\n- Fills are modelled, not real. In a true crash, liquidity vanishes worse than any model.\n\nStill, 100 replay trades with a clear rule set will teach you more than 6 months of watching YouTube.\n\n### Scenarios\n\nThe Scenario library has curated moments (COVID crash, FTX collapse, CHF de-peg, GME squeeze...). Each one loads the right symbol, timeframe and start date for you.",
+  "minutes": 2,
+  "tags": [
+    "replay"
+  ],
+  "source": "builtin"
+}

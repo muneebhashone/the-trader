@@ -1,0 +1,46 @@
+{
+  "id": "pa-03-support-resistance",
+  "track": "Price Action",
+  "order": 3,
+  "title": "Support and resistance",
+  "card": "Support is a price where buyers have stepped in before; resistance is where sellers have. They work because traders remember those prices and place orders there. Once broken, old resistance often becomes new support (role reversal).",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><line x1=\"10\" y1=\"90\" x2=\"230\" y2=\"90\" stroke=\"#26a69a\" stroke-width=\"2\"/><text x=\"228\" y=\"104\" text-anchor=\"end\" fill=\"#26a69a\">support</text><line x1=\"10\" y1=\"28\" x2=\"230\" y2=\"28\" stroke=\"#ef5350\" stroke-width=\"2\"/><text x=\"228\" y=\"22\" text-anchor=\"end\" fill=\"#ef5350\">resistance</text><polyline points=\"10,60 40,88 70,32 100,89 130,30 160,88 195,45 215,29\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><circle cx=\"40\" cy=\"88\" r=\"3\" fill=\"#26a69a\"/><circle cx=\"100\" cy=\"89\" r=\"3\" fill=\"#26a69a\"/><circle cx=\"160\" cy=\"88\" r=\"3\" fill=\"#26a69a\"/><circle cx=\"70\" cy=\"32\" r=\"3\" fill=\"#ef5350\"/><circle cx=\"130\" cy=\"30\" r=\"3\" fill=\"#ef5350\"/></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "4h",
+    "replay_from": "2024-03-01"
+  },
+  "task": "Draw one horizontal line at the most recent swing high (resistance) and one at the most recent swing low (support).",
+  "check": {
+    "type": "all_of",
+    "checks": [
+      {
+        "type": "drawing_near_level",
+        "tool": [
+          "hline",
+          "hray"
+        ],
+        "level": "auto:last_swing_high",
+        "tolerance_pct": 0.75
+      },
+      {
+        "type": "drawing_near_level",
+        "tool": [
+          "hline",
+          "hray"
+        ],
+        "level": "auto:last_swing_low",
+        "tolerance_pct": 0.75
+      }
+    ]
+  },
+  "hint": "Horizontal line tool is Alt+H. A swing high is a peak with lower highs on both sides. Look at the last few days on the right edge.",
+  "reveal": "Now step the replay forward 30 bars and watch how price behaves near your lines: stall, wick, bounce or break. Levels are where decisions happen, not guaranteed reversals.",
+  "deeper": "### Why levels work (when they do)\n\nA level is a memory. If BTC was rejected at 69,000 in 2021 and again in March 2024, a lot of people have sell orders, take-profits, or regret anchored there. Enough orders at one price create a real reaction.\n\n### Zones, not lines\n\nPrice rarely turns at exactly the same tick. Think of a level as a zone, roughly the width of the wicks around it. On BTC 4h that might be 0.5-1% wide.\n\n### Strength\n\nA level is stronger when:\n\n- It has been touched several times.\n- It is visible on a higher timeframe.\n- Price reacted sharply from it (long wicks, big moves away).\n- It is a round number (60,000; 1.1000; $100).\n\nAnd weaker each time it is tested: every touch absorbs some of the orders sitting there.\n\n### Role reversal\n\nWhen resistance breaks and price comes back to it from above, it often acts as support. Example: a stock rejected at $100 three times finally breaks to $108, pulls back to $101 and bounces. $100 has flipped from resistance to support.\n\n### What to do with a level\n\nLevels are where you **plan**: entries (buy near support), stops (just beyond the level), and targets (just before the next level). They are not signals on their own.",
+  "minutes": 2,
+  "tags": [
+    "levels",
+    "drawing"
+  ],
+  "source": "builtin"
+}

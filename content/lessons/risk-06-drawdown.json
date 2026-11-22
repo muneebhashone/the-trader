@@ -1,0 +1,30 @@
+{
+  "id": "risk-06-drawdown",
+  "track": "Risk",
+  "order": 6,
+  "title": "Drawdown",
+  "card": "Drawdown is the drop from your account's peak to its lowest point after. Losses and recoveries are not symmetric: a 50% drawdown needs a 100% gain to get back. That asymmetry is why small, controlled losses beat everything.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><polyline points=\"10,80 40,65 70,50 90,25 110,40 130,55 150,75 175,60 200,50 230,40\" fill=\"none\" stroke=\"#2962ff\" stroke-width=\"2\"/><line x1=\"90\" y1=\"25\" x2=\"160\" y2=\"25\" stroke=\"currentColor\" stroke-dasharray=\"3 2\" opacity=\"0.5\"/><line x1=\"150\" y1=\"27\" x2=\"150\" y2=\"73\" stroke=\"#ef5350\" stroke-width=\"1.5\"/><text x=\"156\" y=\"52\" fill=\"#ef5350\">drawdown</text><text x=\"90\" y=\"18\" text-anchor=\"middle\">peak</text><text x=\"10\" y=\"102\" font-size=\"8\">−10% needs +11%</text><text x=\"90\" y=\"102\" font-size=\"8\">−20% needs +25%</text><text x=\"170\" y=\"102\" font-size=\"8\">−50% needs +100%</text><text x=\"10\" y=\"114\" font-size=\"8\">−30% needs +43%</text><text x=\"90\" y=\"114\" font-size=\"8\">−40% needs +67%</text><text x=\"170\" y=\"114\" font-size=\"8\">−80% needs +400%</text></svg>",
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "Your $10,000 account drops to $6,000. What gain do you need to get back to $10,000?",
+    "options": [
+      "40%",
+      "50%",
+      "67%",
+      "100%"
+    ],
+    "answer": 2,
+    "explanation": "You need +$4,000 on a $6,000 base: 4,000 / 6,000 ≈ 66.7%. Required gain = DD / (1 - DD) = 0.4 / 0.6."
+  },
+  "hint": "Divide the amount you lost by what you have left.",
+  "reveal": "Deep drawdowns also break people psychologically: they start taking bigger risks to \"get back to even\", which is how a 40% drawdown becomes a blown account. Many prop firms cap max drawdown at around 10% for this reason.",
+  "deeper": "### Max drawdown\n\nMax drawdown (MDD) is the largest peak-to-trough drop over a period. It is the number that tells you what a strategy will put you through.\n\nA strategy that returns 30% a year with a 60% MDD is unusable for most humans: almost nobody sits through losing more than half the account without abandoning the plan.\n\n### Expected drawdowns\n\nEven a positive-expectancy strategy has drawdowns. With 1% risk per trade and a 40% win rate at 1:2, streaks of 8-10 losses will show up over a few hundred trades, so a 10% drawdown is normal operating weather, not a sign the strategy is broken.\n\n### Rules that cap drawdown\n\n- **Fixed fractional risk**: risk 1% of current equity. After losses, your dollar risk shrinks automatically, so drawdowns decelerate.\n- **Daily loss limit**: stop trading for the day at -2% or -3%.\n- **Drawdown circuit breaker**: at -10% from peak, cut risk to 0.5% until you recover half of it. At -20%, stop and review everything.\n\n### Recovery formula\n\nRequired gain = d / (1 - d), where d is the drawdown as a fraction.\nd = 0.25 → 0.25 / 0.75 = 33.3%.",
+  "minutes": 2,
+  "tags": [
+    "risk",
+    "metrics"
+  ],
+  "source": "builtin"
+}

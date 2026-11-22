@@ -1,0 +1,25 @@
+{
+  "id": "found-01-what-is-a-market",
+  "track": "Foundations",
+  "order": 1,
+  "title": "What a market is",
+  "card": "A market is an order book: a queue of people willing to buy (bids) and sell (asks) at specific prices. The price you see is just the last trade where a buyer and seller agreed. Price moves when one side runs out of patience and crosses the gap.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><text x=\"60\" y=\"14\" text-anchor=\"middle\" fill=\"#26a69a\">Bids (buyers)</text><text x=\"180\" y=\"14\" text-anchor=\"middle\" fill=\"#ef5350\">Asks (sellers)</text><rect x=\"70\" y=\"24\" width=\"40\" height=\"12\" fill=\"#26a69a\" opacity=\"0.5\"/><text x=\"64\" y=\"33\" text-anchor=\"end\">99.9</text><rect x=\"50\" y=\"40\" width=\"60\" height=\"12\" fill=\"#26a69a\" opacity=\"0.5\"/><text x=\"44\" y=\"49\" text-anchor=\"end\">99.8</text><rect x=\"30\" y=\"56\" width=\"80\" height=\"12\" fill=\"#26a69a\" opacity=\"0.5\"/><text x=\"24\" y=\"65\" text-anchor=\"end\">99.7</text><rect x=\"130\" y=\"24\" width=\"30\" height=\"12\" fill=\"#ef5350\" opacity=\"0.5\"/><text x=\"166\" y=\"33\">100.0</text><rect x=\"130\" y=\"40\" width=\"55\" height=\"12\" fill=\"#ef5350\" opacity=\"0.5\"/><text x=\"191\" y=\"49\">100.1</text><rect x=\"130\" y=\"56\" width=\"75\" height=\"12\" fill=\"#ef5350\" opacity=\"0.5\"/><text x=\"211\" y=\"65\">100.2</text><line x1=\"120\" y1=\"20\" x2=\"120\" y2=\"72\" stroke=\"#f5a623\" stroke-dasharray=\"3 2\"/><text x=\"120\" y=\"90\" text-anchor=\"middle\">Last price = where buyer and seller last met</text><text x=\"120\" y=\"104\" text-anchor=\"middle\" opacity=\"0.7\">A market buy eats the asks: price ticks up</text></svg>",
+  "setup": {
+    "symbol": "AAPL",
+    "tf": "1d"
+  },
+  "task": "Open any stock chart (the setup loads AAPL, or pick another stock from the watchlist).",
+  "check": {
+    "type": "market_is",
+    "market": "stock"
+  },
+  "hint": "Use the symbol search at the top left, or click a stock like SPY or NVDA in the watchlist.",
+  "reveal": "Every chart in this app (crypto, forex, stocks) is the same thing underneath: a history of trades between bids and asks. The rules change per market (hours, costs, leverage), not the mechanics.",
+  "deeper": "### Three markets, one mechanism\n\n- **Crypto** (BTCUSDT, ETHUSDT...): trades 24/7 on exchanges like Binance. You trade coins against a stablecoin (USDT).\n- **Forex** (EURUSD, USDJPY...): currencies traded in pairs, over-the-counter through brokers, 24 hours on weekdays.\n- **Stocks** (AAPL, SPY...): shares in companies, traded on exchanges during set hours (US regular session 09:30-16:00 New York time).\n\nIn all three, someone is always on the other side of your trade. When you buy, someone sold to you, usually a market maker or another trader who thinks the price is about to fall.\n\n### Why price moves\n\nPicture the book above. The best bid is 99.9, the best ask is 100.0. If a large buyer sends a market order for more than the 30 units sitting at 100.0, they consume that level, then 100.1, then 100.2. The last trade prints at 100.2. Price moved up 0.2% because buyers were more urgent than sellers, not because of any rule.\n\nThis is why news moves price: it changes how urgently people want in or out.\n\n### What paper trading here means\n\nThis app uses **real market data** but **fake money**. Fills are simulated against real bid/ask quotes, with spread, slippage and fees, so the costs feel like a real broker. Your $10,000 is pretend; the lessons are not.",
+  "minutes": 2,
+  "tags": [
+    "basics"
+  ],
+  "source": "builtin"
+}

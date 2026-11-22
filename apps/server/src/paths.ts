@@ -1,0 +1,20 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+export const ROOT = process.env.TRADER_ROOT ?? path.resolve(here, '../../..');
+export const DATA_DIR = path.join(ROOT, 'data');
+export const DB_PATH = process.env.TRADER_DB ?? path.join(DATA_DIR, 'trader.db');
+export const BRIDGE_DIR = path.join(ROOT, 'bridge');
+export const SNAPSHOT_DIR = path.join(BRIDGE_DIR, 'snapshots');
+export const INBOX_DIR = path.join(BRIDGE_DIR, 'coach-inbox');
+export const STATE_FILE = path.join(BRIDGE_DIR, 'state.json');
+export const CONTENT_DIR = path.join(ROOT, 'content');
+export const WEB_DIST = path.join(ROOT, 'apps', 'web', 'dist');
+
+export function ensureDirs() {
+  for (const d of [DATA_DIR, SNAPSHOT_DIR, ...['annotations', 'missions', 'feedback', 'messages'].map((s) => path.join(INBOX_DIR, s))]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+}

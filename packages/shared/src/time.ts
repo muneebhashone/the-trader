@@ -1,0 +1,172 @@
+import type { SessionKind } from './types.ts';
+
+export const DEFAULT_TZ = 'Asia/Karachi';
+
+const fmtCache = new Map<string, Intl.DateTimeFormat>();
+function fmt(tz: string): Intl.DateTimeFormat {
+  let f = fmtCache.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      weekday: 'short',
+    });
+    fmtCache.set(tz, f);
+  }
+  return f;
+}
+
+const WD: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+export interface ZonedParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  weekday: number; // 0 = Sunday
+}
+
+export function zonedParts(tSec: number, tz: string): ZonedParts {
+  const parts = fmt(tz).formatToParts(new Date(Math.floor(tSec) * 1000));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '0';
+  return {
+    year: Number(get('year')),
+    month: Number(get('month')),
+    day: Number(get('day')),
+    hour: Number(get('hour')) % 24,
+    minute: Number(get('minute')),
+    second: Number(get('second')),
+    weekday: WD[get('weekday')] ?? 0,
+  };
+}
+
+/** Offset of tz from UTC in seconds at instant t (e.g. Karachi = +18000). */
+export function tzOffset(tSec: number, tz: string): number {
+  const p = zonedParts(tSec, tz);
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 1000;
+  return asUtc - Math.floor(tSec);
+}
+
+/** Convert a wall-clock time in tz to a UTC unix timestamp. */
+export function zonedToUtc(year: number, month: number, day: number, hour: number, minute: number, tz: string): number {
+  const naive = Date.UTC(year, month - 1, day, hour, minute) / 1000;
+  let guess = naive - tzOffset(naive, tz);
+  guess = naive - tzOffset(guess, tz);
+  return guess;
+}
+
+const NY = 'America/New_York';
+
+// NYSE full-day holidays (2024–2027)
+const US_HOLIDAYS = new Set([
+  '2024-01-01', '2024-01-15', '2024-02-19', '2024-03-29', '2024-05-27', '2024-06-19', '2024-07-04', '2024-09-02', '2024-11-28', '2024-12-25',
+  '2025-01-01', '2025-01-09', '2025-01-20', '2025-02-17', '2025-04-18', '2025-05-26', '2025-06-19', '2025-07-04', '2025-09-01', '2025-11-27', '2025-12-25',
+  '2026-01-01', '2026-01-19', '2026-02-16', '2026-04-03', '2026-05-25', '2026-06-19', '2026-07-03', '2026-09-07', '2026-11-26', '2026-12-25',
+  '2027-01-01', '2027-01-18', '2027-02-15', '2027-03-26', '2027-05-31', '2027-06-18', '2027-07-05', '2027-09-06', '2027-11-25', '2027-12-24',
+]);
+
+function ymd(p: ZonedParts) {
+  return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+}
+
+export type MarketPhase = 'open' | 'pre' | 'post' | 'closed';
+
+export function marketPhase(session: SessionKind, tSec: number): MarketPhase {
+  if (session === 'crypto') return 'open';
+  const p = zonedParts(tSec, NY);
+  const mins = p.hour * 60 + p.minute;
+  if (session === 'forex') {
+    // closed Fri 17:00 NY -> Sun 17:00 NY
+    if (p.weekday === 6) return 'closed';
+    if (p.weekday === 5 && mins >= 17 * 60) return 'closed';
+    if (p.weekday === 0 && mins < 17 * 60) return 'closed';
+    return 'open';
+  }
+  // us equity
+  if (p.weekday === 0 || p.weekday === 6 || US_HOLIDAYS.has(ymd(p))) return 'closed';
+  if (mins >= 9 * 60 + 30 && mins < 16 * 60) return 'open';
+  if (mins >= 4 * 60 && mins < 9 * 60 + 30) return 'pre';
+  if (mins >= 16 * 60 && mins < 20 * 60) return 'post';
+  return 'closed';
+}
+
+export function isMarketOpen(session: SessionKind, tSec: number): boolean {
+  return marketPhase(session, tSec) === 'open';
+}
+
+function nextDaily(tSec: number, hour: number, minute: number, tz: string, allowedWeekdays?: number[]): number {
+  const p = zonedParts(tSec, tz);
+  for (let i = 0; i < 10; i++) {
+    const d = new Date(Date.UTC(p.year, p.month - 1, p.day + i));
+    const cand = zonedToUtc(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), hour, minute, tz);
+    if (cand <= tSec) continue;
+    if (allowedWeekdays && !allowedWeekdays.includes(zonedParts(cand, tz).weekday)) continue;
+    return cand;
+  }
+  return tSec + 86400;
+}
+
+/** Forex rollover: 17:00 New York, Mon–Fri. Wednesday counts triple. */
+export function nextForexRollover(tSec: number): number {
+  return nextDaily(tSec, 17, 0, NY, [1, 2, 3, 4, 5]);
+}
+export function rolloverDays(rolloverTime: number): number {
+  return zonedParts(rolloverTime, NY).weekday === 3 ? 3 : 1;
+}
+
+/** Stock margin interest / borrow accrues at 16:00 NY on trading days. */
+export function nextStockRollover(tSec: number): number {
+  return nextDaily(tSec, 16, 0, NY, [1, 2, 3, 4, 5]);
+}
+
+/** Crypto perp funding every 8h: 00:00, 08:00, 16:00 UTC */
+export function nextFunding(tSec: number): number {
+  return Math.floor(tSec / 28800) * 28800 + 28800;
+}
+
+/** When a DAY order expires. */
+export function dayOrderExpiry(session: SessionKind, tSec: number): number {
+  if (session === 'crypto') return Math.floor(tSec / 86400) * 86400 + 86400;
+  if (session === 'forex') return nextForexRollover(tSec);
+  const p = zonedParts(tSec, NY);
+  const close = zonedToUtc(p.year, p.month, p.day, 16, 0, NY);
+  return close > tSec ? close : nextDaily(tSec, 16, 0, NY, [1, 2, 3, 4, 5]);
+}
+
+export interface FxSessionFlags {
+  sydney: boolean;
+  tokyo: boolean;
+  london: boolean;
+  newyork: boolean;
+}
+
+function within(tSec: number, tz: string, startH: number, endH: number) {
+  const p = zonedParts(tSec, tz);
+  if (p.weekday === 0 || p.weekday === 6) return false;
+  const h = p.hour + p.minute / 60;
+  return h >= startH && h < endH;
+}
+
+export function fxSessions(tSec: number): FxSessionFlags {
+  return {
+    sydney: within(tSec, 'Australia/Sydney', 7, 16),
+    tokyo: within(tSec, 'Asia/Tokyo', 9, 18),
+    london: within(tSec, 'Europe/London', 8, 17),
+    newyork: within(tSec, NY, 8, 17),
+  };
+}
+
+export function formatTime(tSec: number, tz = DEFAULT_TZ, withDate = true): string {
+  const p = zonedParts(tSec, tz);
+  const hm = `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
+  if (!withDate) return hm;
+  return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')} ${hm}`;
+}

@@ -1,0 +1,33 @@
+{
+  "id": "psy-01-fomo",
+  "track": "Psychology",
+  "order": 1,
+  "title": "FOMO",
+  "card": "Fear of missing out is chasing a move because it is already moving. You buy late, far from any level, with a stop that is either huge or meaningless. The trade you missed was not yours; the next setup will come.",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><polyline points=\"10,95 40,92 70,90 100,85 120,70 140,45 155,25 165,18 175,30 195,60 215,80 230,85\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><circle cx=\"100\" cy=\"85\" r=\"4\" fill=\"#26a69a\"/><text x=\"96\" y=\"104\" text-anchor=\"middle\" fill=\"#26a69a\">planned entry</text><circle cx=\"163\" cy=\"19\" r=\"4\" fill=\"#ef5350\"/><text x=\"170\" y=\"14\" fill=\"#ef5350\">FOMO buy</text><line x1=\"165\" y1=\"22\" x2=\"205\" y2=\"70\" stroke=\"#ef5350\" stroke-dasharray=\"3 2\"/></svg>",
+  "setup": {
+    "symbol": "DOGEUSDT",
+    "tf": "1d"
+  },
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "A coin is up 40% today and everyone is posting about it. Your plan has no setup on it. What is the disciplined action?",
+    "options": [
+      "Buy a small amount so you are not left out",
+      "Buy with high leverage to catch up",
+      "Do nothing; optionally mark levels and wait for a pullback setup that fits the plan",
+      "Short it because it must come down"
+    ],
+    "answer": 2,
+    "explanation": "No setup, no trade. A small \"FOMO position\" still trains the habit of trading without a plan, and shorting a vertical move is FOMO in the other direction."
+  },
+  "hint": "What does your plan say?",
+  "reveal": "Late buyers in vertical moves are often the exit liquidity for early buyers. DOGE in early May 2021 is a classic: a huge run-up before the 8 May Saturday Night Live appearance, then a slide of more than 30% within days.",
+  "deeper": "### How FOMO shows up\n\n- Entering without a level, because \"it is going\".\n- Moving from your plan's market to whatever is trending on social media.\n- Using bigger size to make up for a late entry.\n- Buying a breakout after it is already up 3 ATR from the level.\n\n### Why it feels so strong\n\nA fast move triggers the feeling that the opportunity is rare and closing. In reality, liquid markets produce setups every week. Missing one has a cost of zero; chasing one has a real, negative expectancy.\n\n### Concrete counters\n\n- **Distance rule**: if price is more than 1-2 ATR from your entry level, the trade is gone. Write this into the plan.\n- **Wait one candle**: on your timeframe, wait for the current candle to close before acting. Most FOMO evaporates in 4 hours.\n- **Alerts, not staring**: set price alerts at your levels and close the chart. Watching every tick feeds the urge.\n- **Missed-trade log**: write down trades you missed and what happened. You will find many of them reversed. The ones that ran are not evidence you should have chased; they are evidence your setups work.\n\n### Replay drill\n\nIn replay, find a vertical move and ask: where would a rule-based entry have been? Usually it was before the move became obvious, or on the first pullback after.",
+  "minutes": 2,
+  "tags": [
+    "psychology"
+  ],
+  "source": "builtin"
+}

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+data/*.db
+data/*.db-*
+.env
+bridge/state.json
+bridge/snapshots/*
+!bridge/snapshots/.gitkeep
+bridge/coach-inbox/**/*.json
+!bridge/coach-inbox/**/.gitkeep
+*.log
+.verify/
+.claude/settings.local.json
+*.tsbuildinfo

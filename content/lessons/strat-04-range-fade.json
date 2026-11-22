@@ -1,0 +1,32 @@
+{
+  "id": "strat-04-range-fade",
+  "track": "Strategy",
+  "order": 4,
+  "title": "Range fade strategy",
+  "card": "In a clear range, sell near the top and buy near the bottom, targeting the opposite side or the middle. Higher win rate than breakouts, smaller winners, and one big danger: the breakout that does not come back. The stop just beyond the range edge is what keeps that from becoming a disaster.",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "4h",
+    "replay_from": "2024-09-01"
+  },
+  "task": "Mark the range edges, then in replay take one fade trade near an edge with a stop beyond it, at most 1% risk and at least 1.5R target.",
+  "check": {
+    "type": "trades_with_rules",
+    "count": 1,
+    "symbol": "BTCUSDT",
+    "mode": "replay",
+    "require_stop": true,
+    "max_risk_pct": 1,
+    "min_rr": 1.5
+  },
+  "hint": "August 2024 gave a low near 49k and a high near 65k. Draw both, then wait for price to approach one edge. Use a limit order with a bracket.",
+  "reveal": "BTC dipped to about 52.5k on 6 September 2024 and rallied to about 66k by late September: a clean fade from the lower half of the range. Then in November the range broke for good. Range faders who did not respect their stops gave back months of gains.",
+  "deeper": "### Rule set\n\n**Range qualifies when**\n- At least 2 touches of the top and 2 of the bottom.\n- The range is wide enough: at least 3x your stop distance, or the trade will not reach 1.5R after costs.\n- Moving averages are flat.\n\n**Entry**\n- Limit order inside the edge zone (the band where previous touches reversed), or wait for a rejection candle at the edge.\n\n**Stop**\n- Beyond the range extreme plus a buffer. Wicks beyond the edge are common; stops right at the edge get hunted.\n\n**Target**\n- The middle of the range (higher win rate) or the opposite edge (higher R:R).\n\n**Stop trading the range when**\n- A candle closes decisively beyond an edge.\n- Tests of one side come more and more often (pressure building).\n\n### Expected behaviour\n\nWin rates of 50-60% with 1-2R are plausible while the range lasts. The losses cluster at the end of the range, when the breakout happens, sometimes several in a row as you fade a move that keeps going.\n\n### Contrast with breakout\n\nBreakout and range fade are opposite bets on the same chart. Neither is \"right\". Your plan should say which one you take and under what conditions; switching between them on gut feeling is how traders get chopped from both sides.",
+  "minutes": 3,
+  "tags": [
+    "strategy",
+    "range",
+    "replay"
+  ],
+  "source": "builtin"
+}

@@ -1,0 +1,42 @@
+{
+  "id": "mkt-06-stock-hours",
+  "track": "Markets",
+  "order": 6,
+  "title": "Stocks: trading hours",
+  "card": "US stocks trade 09:30-16:00 New York time: 19:30-02:00 PKT in winter, 18:30-01:00 PKT in summer. Pre-market and after-hours exist but are thin, with wide spreads. The first and last 30 minutes of the regular session carry the most volume.",
+  "setup": {
+    "symbol": "SPY",
+    "tf": "1h"
+  },
+  "task": "Look at the SPY 1h chart (note the session breaks between days), then answer.",
+  "check": {
+    "type": "all_of",
+    "checks": [
+      {
+        "type": "market_is",
+        "market": "stock"
+      },
+      {
+        "type": "quiz",
+        "question": "It is late November. At what time in Pakistan does the US regular stock session open?",
+        "options": [
+          "17:30 PKT",
+          "18:30 PKT",
+          "19:30 PKT",
+          "21:00 PKT"
+        ],
+        "answer": 2,
+        "explanation": "US daylight saving ended in early November, so New York is UTC-5. 09:30 New York = 14:30 UTC = 19:30 PKT. From mid-March to early November it is 18:30 PKT."
+      }
+    ]
+  },
+  "hint": "PKT is UTC+5. New York is UTC-5 in winter, UTC-4 in summer.",
+  "reveal": "Each 1h candle on SPY covers one regular-session hour. The overnight hours are missing from the chart, but news still happens in them, which is why stock charts gap.",
+  "deeper": "### Session map (PKT)\n\n| | Winter (Nov-Mar) | Summer (Mar-Nov) |\n|---|---|---|\n| Pre-market (04:00 NY) | 14:00 | 13:00 |\n| Regular open (09:30 NY) | 19:30 | 18:30 |\n| Regular close (16:00 NY) | 02:00 | 01:00 |\n| After-hours end (20:00 NY) | 06:00 | 05:00 |\n\nThe US and Pakistan have different DST rules (Pakistan has none), so these shift twice a year, and for a few weeks in March and November when the US and UK change on different dates, the gap between London and New York changes too.\n\n### Why the open is wild\n\nOvernight news, earnings, and pre-market orders all hit at 09:30. Spreads are wider for the first few minutes and price can swing 1% in seconds. Many experienced traders wait 15-30 minutes before acting.\n\n### Holidays and half days\n\nUS markets close on about ten holidays a year (Thanksgiving, Christmas, July 4...) and close early at 13:00 New York on some days around them. The day after US Thanksgiving is a half day.\n\n### Fractional shares\n\nThis app allows fractional shares (0.001), so position sizing by risk works even on expensive stocks.",
+  "minutes": 2,
+  "tags": [
+    "stocks",
+    "sessions"
+  ],
+  "source": "builtin"
+}

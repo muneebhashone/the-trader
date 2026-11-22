@@ -1,0 +1,33 @@
+{
+  "id": "risk-03-r-multiples",
+  "track": "Risk",
+  "order": 3,
+  "title": "R-multiples",
+  "card": "R is the amount you risked on a trade. Express every result as a multiple of R: lose the full stop = -1R, make twice your risk = +2R. R makes trades comparable across markets and account sizes, and it is how you judge a strategy instead of dollars.",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "4h"
+  },
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "You risked $80 (entry to stop). The trade closed with +$200 profit. What was the result in R?",
+    "options": [
+      "+2R",
+      "+2.5R",
+      "+1.6R",
+      "+200R"
+    ],
+    "answer": 1,
+    "explanation": "200 / 80 = 2.5. The trade made 2.5 times what it risked. A -$40 loss on the same setup would be -0.5R (you exited before the stop)."
+  },
+  "hint": "Result divided by initial risk.",
+  "reveal": "Your journal shows R for every trade. After 30+ trades, the average R per trade is the single best number for whether your approach is working.",
+  "deeper": "### Why R beats dollars\n\n- A $50 win on a trade that risked $500 is +0.1R: you took a big risk for a small gain.\n- A $50 win that risked $10 is +5R.\n- The dollar amounts are the same. The quality is completely different.\n\nR also normalises across markets: a +2R on EURUSD and a +2R on BTC are equal achievements, even though the dollar sizes and price moves differ.\n\n### Requirements\n\nR only works if every trade has a defined stop at entry. No stop = no R = you cannot measure your trading. This is one of the reasons stops are non-negotiable here.\n\n### Typical distributions\n\n- **Trend-following**: many -1R losses, a few +5R to +10R winners. Win rate 30-40%.\n- **Mean reversion**: more winners, mostly +0.8R to +1.5R, with occasional larger losses if stops slip.\n\n### Example journal\n\n| Trade | Result | Risk | R |\n|---|---|---|---|\n| 1 | -$100 | $100 | -1.0 |\n| 2 | +$260 | $100 | +2.6 |\n| 3 | -$45 | $90 | -0.5 |\n| 4 | +$120 | $60 | +2.0 |\n\nTotal = +3.1R over 4 trades, or +0.78R per trade.",
+  "minutes": 2,
+  "tags": [
+    "risk",
+    "metrics"
+  ],
+  "source": "builtin"
+}

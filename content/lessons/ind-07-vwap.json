@@ -1,0 +1,34 @@
+{
+  "id": "ind-07-vwap",
+  "track": "Indicators",
+  "order": 7,
+  "title": "VWAP",
+  "card": "VWAP (Volume-Weighted Average Price) is the average price paid today, weighted by volume, reset each session. Institutions benchmark execution against it, so intraday traders watch it as a fair-value line: above VWAP, buyers are in control for the day.",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "15m"
+  },
+  "task": "Add VWAP to a 15-minute chart.",
+  "check": {
+    "type": "all_of",
+    "checks": [
+      {
+        "type": "indicator_added",
+        "indicator": "vwap"
+      },
+      {
+        "type": "timeframe_is",
+        "tf": "15m"
+      }
+    ]
+  },
+  "hint": "Indicators → VWAP. Make sure the timeframe is 15m.",
+  "reveal": "Notice how VWAP resets each day and starts tracking price closely, then becomes steadier as volume accumulates. For crypto the day resets at 00:00 UTC, which is 05:00 PKT.",
+  "deeper": "### The formula\n\nVWAP = Σ(typical price × volume) / Σ(volume), summed from the session start. Typical price = (high + low + close) / 3.\n\nIf 100 BTC traded at 60,000 and 300 BTC at 60,400 so far today, VWAP = (100 × 60,000 + 300 × 60,400) / 400 = 60,300.\n\n### Why it works as a level\n\nA fund that needs to buy $50M of SPY today is often measured on whether it beat VWAP. Algorithms buy more when price is below VWAP and less above it. That flow makes VWAP a real magnet and a real level intraday.\n\n### How intraday traders use it\n\n- **Bias**: price holding above VWAP = buyers in control; below = sellers.\n- **Pullback entries**: in a trending day, the first pullback to VWAP is a common entry.\n- **Mean reversion**: price stretched far from VWAP on low volume often drifts back.\n\n### Limits\n\n- It is an intraday tool. On a daily chart a session VWAP is meaningless.\n- Early in the session it is based on very little volume and jumps around.\n- In stocks, the session is clear (09:30-16:00 New York, 19:30-02:00 PKT in winter). In 24/7 crypto, the \"session\" is an arbitrary UTC day.",
+  "minutes": 2,
+  "tags": [
+    "indicators",
+    "intraday"
+  ],
+  "source": "builtin"
+}

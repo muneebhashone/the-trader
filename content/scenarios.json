@@ -1,0 +1,122 @@
+[
+  {
+    "id": "covid-crash-2020",
+    "title": "COVID crash",
+    "symbol": "SPY",
+    "tf": "1d",
+    "from": "2020-02-10",
+    "market": "stock",
+    "description": "SPY peaked on 19 February 2020 and fell about 34% to its low on 23 March as the pandemic shut economies down. Market-wide circuit breakers halted US trading four times in March. Then the Fed and Congress stepped in and the recovery began almost as fast as the fall.",
+    "lesson": "Crashes are fast and gap through stops: daily ranges of 5-10% were normal for weeks. Watch how volatility (ATR) explodes, and notice that the bottom came on the worst-looking news, not after it improved."
+  },
+  {
+    "id": "btc-top-nov-2021",
+    "title": "BTC top, November 2021",
+    "symbol": "BTCUSDT",
+    "tf": "1d",
+    "from": "2021-09-01",
+    "market": "crypto",
+    "description": "Bitcoin set an all-time high near $69,000 on 10 November 2021, a lower-momentum retest of the April 2021 high around $64,000. By late January 2022 it was near $33,000, and the 2022 bear market followed.",
+    "lesson": "Tops form slowly and look bullish while they happen. Look for momentum divergence (RSI lower highs while price makes a higher high) and the first lower low on the daily structure. Euphoria is not a signal to add size."
+  },
+  {
+    "id": "ftx-collapse-btc",
+    "title": "FTX collapse (BTC)",
+    "symbol": "BTCUSDT",
+    "tf": "1h",
+    "from": "2022-11-05",
+    "market": "crypto",
+    "description": "After reports on Alameda Research's balance sheet, Binance announced on 6 November 2022 it would sell its FTT holdings. A run on FTX followed, a Binance rescue deal was announced on 8 November and abandoned on 9 November, and FTX filed for bankruptcy on 11 November. BTC fell from about $21,000 to under $16,000.",
+    "lesson": "Counterparty risk is real: money on an exchange is only as safe as the exchange. On the chart, notice how support levels that held for months broke in hours, and how each headline triggered a new leg down."
+  },
+  {
+    "id": "ftx-collapse-sol",
+    "title": "FTX collapse (SOL)",
+    "symbol": "SOLUSDT",
+    "tf": "1h",
+    "from": "2022-11-05",
+    "market": "crypto",
+    "description": "Solana was closely tied to FTX and Alameda, which held large SOL positions. As FTX collapsed, SOL dropped from above $30 to the low teens within about a week, a much bigger fall than BTC.",
+    "lesson": "Assets most exposed to a crisis fall hardest, and altcoins amplify BTC moves in both directions. Compare SOL and BTC over the same days: the same news, very different percentage moves, which is why position size must adapt to volatility."
+  },
+  {
+    "id": "chf-depeg-2015",
+    "title": "Swiss franc de-peg",
+    "symbol": "USDCHF",
+    "tf": "1d",
+    "from": "2014-12-15",
+    "market": "forex",
+    "description": "On 15 January 2015 the Swiss National Bank abandoned its 1.20 floor on EURCHF without warning. The franc surged: USDCHF fell from around 1.02 to well below 0.80 within minutes before partly recovering. Several retail brokers went insolvent and many clients ended with negative balances.",
+    "lesson": "Stops are not guarantees. In a gap like this, there was effectively no liquidity, and stops filled hundreds of pips beyond their levels. A pegged or \"safe\" market can hide tail risk; size so that a gap cannot wipe out the account."
+  },
+  {
+    "id": "gme-squeeze-2021",
+    "title": "GameStop short squeeze",
+    "symbol": "GME",
+    "tf": "1d",
+    "from": "2020-12-15",
+    "market": "stock",
+    "description": "Heavily shorted GameStop ran from under $20 in mid-December 2020 to an intraday high near $483 on 28 January 2021 (pre-split prices; the chart is likely adjusted for the 4-for-1 split in July 2022, so roughly $4-5 to $120). Retail buying and call options forced short sellers to cover. On 28 January several brokers restricted buying and the stock collapsed.",
+    "lesson": "Shorts have unlimited risk, and crowded positions can be forced out at any price. Also notice the daily ranges of 50-100%: in a squeeze, normal position sizing and stop logic stop working, and the safest trade is often none."
+  },
+  {
+    "id": "nvda-ai-run-2023",
+    "title": "Nvidia AI run",
+    "symbol": "NVDA",
+    "tf": "1d",
+    "from": "2023-04-15",
+    "market": "stock",
+    "description": "On 24 May 2023 Nvidia reported earnings and gave revenue guidance far above expectations on AI chip demand. The stock gapped up about 24% the next day and crossed a $1 trillion market value days later. Prices on the chart are adjusted for the 10-for-1 split in June 2024.",
+    "lesson": "A breakaway gap on fundamental news can start a long trend; \"gaps always fill\" is a myth. Notice how the post-earnings gap area acted as support for months afterward, and how the trend offered pullback entries for those who missed the gap."
+  },
+  {
+    "id": "eth-merge-2022",
+    "title": "Ethereum Merge",
+    "symbol": "ETHUSDT",
+    "tf": "4h",
+    "from": "2022-08-20",
+    "market": "crypto",
+    "description": "Ethereum switched from proof-of-work to proof-of-stake on 15 September 2022. ETH had more than doubled from its June low into mid-August on anticipation, then slid from around $1,700 before the event to near $1,300 within a week after it.",
+    "lesson": "Buy the rumour, sell the news. When a known event is widely anticipated, the move often happens before it, and the event itself becomes the exit. Scheduled catalysts are not secret information."
+  },
+  {
+    "id": "btc-etf-approval-2024",
+    "title": "Spot Bitcoin ETF approval",
+    "symbol": "BTCUSDT",
+    "tf": "1d",
+    "from": "2023-12-15",
+    "market": "crypto",
+    "description": "The SEC approved US spot Bitcoin ETFs on 10 January 2024 and they began trading on 11 January. BTC spiked to about $49,000, then fell roughly 20% to under $39,000 by 23 January, before ETF inflows drove it to a new all-time high near $73,800 on 14 March.",
+    "lesson": "The initial reaction to big news is often a sell-the-news flush, and the real trend comes later as flows arrive. Do not judge a catalyst by its first day; judge it by structure over the following weeks."
+  },
+  {
+    "id": "gold-rally-2024",
+    "title": "Gold rally 2024-25",
+    "symbol": "XAUUSD",
+    "tf": "1d",
+    "from": "2024-02-01",
+    "market": "forex",
+    "description": "Gold broke out above the roughly $2,075 ceiling that had capped it since 2020 in early March 2024, driven by central bank buying and rate-cut expectations. It passed $2,500 in August 2024, $3,000 in March 2025 and $4,000 in October 2025.",
+    "lesson": "A multi-year resistance level, once broken, can launch a trend that runs far longer than seems reasonable. Fading a strong trend because it is \"too high\" is a reliable way to lose. Practice trailing stops and pullback entries here."
+  },
+  {
+    "id": "yen-carry-unwind-2024",
+    "title": "Yen carry trade unwind",
+    "symbol": "USDJPY",
+    "tf": "1d",
+    "from": "2024-07-01",
+    "market": "forex",
+    "description": "USDJPY hit about 161.9 in early July 2024, the highest since 1986, as traders borrowed cheap yen to buy higher-yielding assets. The Bank of Japan raised rates on 31 July, weak US jobs data followed on 2 August, and on 5 August the Nikkei fell about 12% in a day while USDJPY dropped to around 142.",
+    "lesson": "Crowded carry trades earn small, steady swap income and then unwind violently. Positive swap is not free money: it is compensation for tail risk. Notice how fast a months-long trend reversed once positioning flipped."
+  },
+  {
+    "id": "luna-collapse-2022",
+    "title": "Terra/LUNA collapse",
+    "symbol": "BTCUSDT",
+    "tf": "1h",
+    "from": "2022-05-05",
+    "market": "crypto",
+    "description": "In May 2022 the algorithmic stablecoin UST lost its dollar peg and its sister token LUNA went to nearly zero within days. The Luna Foundation Guard had bought billions of dollars of BTC as reserves, and fears of forced selling hit the whole market: BTC fell from about $40,000 to under $27,000 by 12 May.",
+    "lesson": "Contagion spreads through hidden connections. A failure in one corner of the market can force selling in the largest asset. Watch how each support level gave way and how volatility stayed elevated for weeks."
+  }
+]

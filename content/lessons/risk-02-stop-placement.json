@@ -1,0 +1,39 @@
+{
+  "id": "risk-02-stop-placement",
+  "track": "Risk",
+  "order": 2,
+  "title": "Where to put the stop",
+  "card": "A stop belongs where your trade idea is proven wrong, not at a random dollar amount. For a long, that is usually just beyond the last swing low or the level you are trading, plus a buffer for noise (spread, wicks, ~0.5-1 ATR).",
+  "visual": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"100%\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"currentColor\"><polyline points=\"10,30 40,50 70,45 110,85 135,70 160,55 200,40 230,25\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><circle cx=\"110\" cy=\"85\" r=\"3\" fill=\"currentColor\"/><text x=\"114\" y=\"90\" font-size=\"8\">swing low</text><circle cx=\"160\" cy=\"55\" r=\"4\" fill=\"#26a69a\"/><text x=\"164\" y=\"58\" fill=\"#26a69a\">entry</text><line x1=\"60\" y1=\"74\" x2=\"230\" y2=\"74\" stroke=\"#f5a623\" stroke-dasharray=\"3 2\"/><text x=\"228\" y=\"70\" text-anchor=\"end\" fill=\"#f5a623\">too tight: noise hits it</text><line x1=\"60\" y1=\"96\" x2=\"230\" y2=\"96\" stroke=\"#ef5350\" stroke-width=\"2\"/><text x=\"228\" y=\"108\" text-anchor=\"end\" fill=\"#ef5350\">stop: below swing low + buffer</text></svg>",
+  "setup": {
+    "symbol": "BTCUSDT",
+    "tf": "4h"
+  },
+  "task": "Mark the most recent swing low with a horizontal line, then place a long with its stop just below that line.",
+  "check": {
+    "type": "all_of",
+    "checks": [
+      {
+        "type": "drawing_near_level",
+        "tool": [
+          "hline",
+          "hray"
+        ],
+        "level": "auto:last_swing_low",
+        "tolerance_pct": 1
+      },
+      {
+        "type": "order_has_stop"
+      }
+    ]
+  },
+  "hint": "Alt+H for a horizontal line at the last dip on the right side of the chart. Then drag the order's stop line slightly below it.",
+  "reveal": "The level defines the stop, the stop defines the size. If the logical stop is too far away for your risk budget, the answer is a smaller position or no trade, never a tighter stop.",
+  "deeper": "### Bad stop placement\n\n- **Fixed dollar or pip amount** (\"always 20 pips\"): ignores the chart. Sometimes 20 pips is inside the noise, sometimes it is miles away.\n- **Exactly at the level**: everyone's stops cluster at the obvious swing low. A wick through it fills them all before price reverses. Add a buffer.\n- **Based on what you can afford to lose**: that decides size, not location.\n- **No stop \"because I'll watch it\"**: you won't, or you'll freeze.\n\n### Good stop placement\n\n1. Ask: \"what price would prove me wrong?\"\n2. Put the stop beyond that price plus a buffer (spread + some fraction of ATR).\n3. Compute size from that distance.\n4. Check the target: is there room for at least 2x the stop distance before the next obstacle? If not, skip the trade.\n\n### Example\n\nBTC 4h, last swing low 58,400, ATR 900. You buy at 60,000.\nStop = 58,400 - 0.5 × 900 = 57,950. Risk per BTC = 2,050.\nWith $100 risk: size = 100 / 2,050 ≈ 0.049 BTC.\n\n### Stops can slip\n\nA stop is a market order once triggered. Weekend gaps in forex and stocks, or a crypto liquidation cascade, can fill you well beyond the level. Your planned 1% can become 1.5%. That is another reason not to risk more than you can afford per trade.",
+  "minutes": 2,
+  "tags": [
+    "risk",
+    "stops"
+  ],
+  "source": "builtin"
+}

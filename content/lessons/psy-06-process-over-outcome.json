@@ -1,0 +1,29 @@
+{
+  "id": "psy-06-process-over-outcome",
+  "track": "Psychology",
+  "order": 6,
+  "title": "Process over outcome",
+  "card": "Most people who try day trading lose money; the studies are consistent on this. The few who last focus on what they control: risk per trade, following rules, and reviewing. Judge yourself on process over many trades, not on today's P&L.",
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "A large study of Brazilian futures day traders (Chague, De-Losso, Giovannetti) followed people who day traded for 300+ days. Roughly what share lost money?",
+    "options": [
+      "About 30%",
+      "About 50%",
+      "About 75%",
+      "About 97%"
+    ],
+    "answer": 3,
+    "explanation": "About 97% of those persistent day traders lost money, and only around 1% earned more than the Brazilian minimum wage. Other studies (Taiwan, EU broker disclosures for CFDs) point the same way: the majority of retail traders lose."
+  },
+  "hint": "It is grim.",
+  "reveal": "This is not meant to discourage you, it is meant to set the goal correctly. Paper trading here costs nothing, so use it to find out whether you can follow rules and achieve positive expectancy before any real money is involved. Plenty of smart people discover they cannot, and that is a valuable, cheap result.",
+  "deeper": "### Why most lose\n\n- **Costs**: spreads, fees and slippage are a guaranteed drag on every trade.\n- **Competition**: the other side of retail trades is often a professional or an algorithm with better data, speed and discipline.\n- **Behaviour**: overtrading, oversized risk, moving stops, revenge trading. These alone are enough to turn a small edge negative.\n- **Leverage**: high leverage converts normal volatility into liquidations.\n\n### What you control\n\n| You control | You do not control |\n|---|---|\n| Risk per trade | Whether this trade wins |\n| Whether you follow the plan | News, gaps, volatility |\n| Which setups you take | Other traders |\n| Review and adjustment | Short-term P&L |\n\n### Process metrics to track\n\n- % of trades with a stop at entry (target 100%).\n- % of trades within the risk limit (target 100%).\n- Execution grade average.\n- Number of rule breaks per week.\n\nIf these are perfect and the strategy still loses over 100+ trades, the problem is the strategy, which is solvable with testing. If these are poor, no strategy will save you.\n\n### Realistic expectations\n\nProfessional traders count a 1-3% monthly return as very good. Courses promising 10% a week are selling courses, not trading.",
+  "minutes": 2,
+  "tags": [
+    "psychology",
+    "mindset"
+  ],
+  "source": "builtin"
+}

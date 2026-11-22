@@ -1,0 +1,29 @@
+{
+  "id": "psy-05-journaling",
+  "track": "Psychology",
+  "order": 5,
+  "title": "Journaling habits",
+  "card": "A journal turns trades into data. Record the setup, the plan, the result in R, and one honest line about execution and emotion. Review weekly. Without it you remember wins, forget losses, and repeat mistakes indefinitely.",
+  "task": "Answer the question.",
+  "check": {
+    "type": "quiz",
+    "question": "Which journal entry is most useful for improving?",
+    "options": [
+      "\"Lost $120 on BTC. Bad luck.\"",
+      "\"Pullback long, 4h. Entered before the trigger candle closed (broke rule 4). Stopped out -1R. Felt impatient after missing yesterday's move.\"",
+      "\"Great trade, made money!\"",
+      "\"Market was manipulated today.\""
+    ],
+    "answer": 1,
+    "explanation": "It names the setup, the rule broken, the result in R and the emotional cause. You can count how often \"entered early\" happens and what it costs. The others contain no information you can act on."
+  },
+  "hint": "Which one could you analyse across 50 trades?",
+  "reveal": "The app's journal fills in the numbers automatically (entry, exit, R, costs, duration). Your job is the two things it cannot know: why you took the trade and how well you followed the plan.",
+  "deeper": "### Minimum viable journal\n\nPer trade:\n- **Setup** name (from your plan).\n- **Screenshot or chart link** at entry.\n- **Planned**: entry, stop, target, R:R.\n- **Actual**: exit, result in R.\n- **Execution grade** A-F: did you follow the plan?\n- **One line**: what you felt or noticed.\n\n### Weekly review (30 minutes)\n\n1. Total R, win rate, expectancy this week.\n2. Split by execution grade: how much did rule breaks cost? Often the A-graded trades are profitable and the D/F trades account for the whole loss.\n3. Split by setup and by time of day.\n4. Pick **one** thing to improve next week. Only one.\n\n### Separate the two questions\n\n- \"Was it a good trade?\" means: did you follow a positive-expectancy plan?\n- \"Was it a winning trade?\" is just the outcome.\n\nA rule-following loss is a good trade. A rule-breaking win is a bad trade that rewarded a bad habit, the most dangerous kind.\n\n### Coach\n\nThe coach can read your journal and give feedback per trade. It works better with your notes than without: give it the \"why\".",
+  "minutes": 2,
+  "tags": [
+    "psychology",
+    "journal"
+  ],
+  "source": "builtin"
+}
