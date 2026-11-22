@@ -822,5 +822,40 @@
     "term": "Overtrading",
     "short": "Taking more trades than your setups justify.",
     "long": "Increases costs and dilutes expectancy with low-quality trades."
+  },
+  {
+    "term": "Commodity",
+    "short": "A raw material traded in bulk: oil, gas, metals, crops.",
+    "long": "Usually traded as futures contracts. Here you trade CFD-style prices taken from the front-month future, in lots of one contract."
+  },
+  {
+    "term": "Futures contract",
+    "short": "An agreement to buy or sell a set quantity of something at a future date.",
+    "long": "Commodity prices mostly come from futures. Each contract has a fixed size (oil: 1,000 barrels) and an expiry, after which traders roll to the next month."
+  },
+  {
+    "term": "Contract size",
+    "short": "How much of the underlying one lot or contract represents.",
+    "long": "Oil is 1,000 barrels, natural gas 10,000 MMBtu, corn 5,000 bushels, gold 100 oz. Multiply the price move by the contract size to get dollars per lot."
+  },
+  {
+    "term": "Contango",
+    "short": "Futures for later months cost more than nearer months.",
+    "long": "This is common in oil when supply is plentiful. Holding long positions costs money over time as contracts roll, which shows up as negative swap."
+  },
+  {
+    "term": "Backwardation",
+    "short": "Futures for later months cost less than nearer months.",
+    "long": "It signals tight supply right now. Longs can earn on the roll."
+  },
+  {
+    "term": "WTI vs Brent",
+    "short": "The two crude oil benchmarks: US (WTI) and North Sea / global (Brent).",
+    "long": "Brent usually trades a few dollars above WTI. Both react to OPEC+ and to inventory data."
+  },
+  {
+    "term": "Cents quote (USX)",
+    "short": "Some commodities are priced in US cents, not dollars.",
+    "long": "Corn at 450.00 means $4.50 per bushel. A 10-cent move on 1 lot (5,000 bushels) is $500."
   }
 ]

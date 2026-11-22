@@ -64,6 +64,7 @@ export function zonedToUtc(year: number, month: number, day: number, hour: numbe
 }
 
 const NY = 'America/New_York';
+const CHI = 'America/Chicago';
 
 // NYSE full-day holidays (2024–2027)
 const US_HOLIDAYS = new Set([
@@ -89,6 +90,30 @@ export function marketPhase(session: SessionKind, tSec: number): MarketPhase {
     if (p.weekday === 5 && mins >= 17 * 60) return 'closed';
     if (p.weekday === 0 && mins < 17 * 60) return 'closed';
     return 'open';
+  }
+  if (session === 'cme') {
+    // CME Globex energy & metals: Sun 18:00 -> Fri 17:00 NY, daily maintenance break 17:00-18:00
+    if (US_HOLIDAYS.has(ymd(p))) return 'closed';
+    if (p.weekday === 6) return 'closed';
+    if (p.weekday === 5 && mins >= 17 * 60) return 'closed';
+    if (p.weekday === 0 && mins < 18 * 60) return 'closed';
+    if (mins >= 17 * 60 && mins < 18 * 60) return 'closed';
+    return 'open';
+  }
+  if (session === 'cbot_grains') {
+    // CBOT grains (Chicago): Sun-Thu 19:00 -> 07:45 next day, and Mon-Fri 08:30-13:20
+    const c = zonedParts(tSec, CHI);
+    const m = c.hour * 60 + c.minute;
+    if (US_HOLIDAYS.has(ymd(c))) return 'closed';
+    const weekday = c.weekday >= 1 && c.weekday <= 5;
+    if (weekday && (m < 7 * 60 + 45 || (m >= 8 * 60 + 30 && m < 13 * 60 + 20))) return 'open';
+    if (c.weekday >= 0 && c.weekday <= 4 && m >= 19 * 60) return 'open';
+    return 'closed';
+  }
+  if (session === 'ice_softs') {
+    // ICE US softs (coffee/cocoa/sugar): roughly 04:15-13:30 New York, Mon-Fri
+    if (p.weekday === 0 || p.weekday === 6 || US_HOLIDAYS.has(ymd(p))) return 'closed';
+    return mins >= 4 * 60 + 15 && mins < 13 * 60 + 30 ? 'open' : 'closed';
   }
   // us equity
   if (p.weekday === 0 || p.weekday === 6 || US_HOLIDAYS.has(ymd(p))) return 'closed';
@@ -118,6 +143,10 @@ function nextDaily(tSec: number, hour: number, minute: number, tz: string, allow
 export function nextForexRollover(tSec: number): number {
   return nextDaily(tSec, 17, 0, NY, [1, 2, 3, 4, 5]);
 }
+/** Commodity CFD financing: charged at 17:00 New York; Friday counts triple (covers the weekend). */
+export function commodityRolloverDays(rolloverTime: number): number {
+  return zonedParts(rolloverTime, NY).weekday === 5 ? 3 : 1;
+}
 export function rolloverDays(rolloverTime: number): number {
   return zonedParts(rolloverTime, NY).weekday === 3 ? 3 : 1;
 }
@@ -135,7 +164,9 @@ export function nextFunding(tSec: number): number {
 /** When a DAY order expires. */
 export function dayOrderExpiry(session: SessionKind, tSec: number): number {
   if (session === 'crypto') return Math.floor(tSec / 86400) * 86400 + 86400;
-  if (session === 'forex') return nextForexRollover(tSec);
+  if (session === 'forex' || session === 'cme') return nextForexRollover(tSec);
+  if (session === 'cbot_grains') return nextDaily(tSec, 13, 20, CHI, [1, 2, 3, 4, 5]);
+  if (session === 'ice_softs') return nextDaily(tSec, 13, 30, NY, [1, 2, 3, 4, 5]);
   const p = zonedParts(tSec, NY);
   const close = zonedToUtc(p.year, p.month, p.day, 16, 0, NY);
   return close > tSec ? close : nextDaily(tSec, 16, 0, NY, [1, 2, 3, 4, 5]);

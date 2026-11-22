@@ -57,7 +57,7 @@ export function OrderBook() {
   const spread = book.asks[0] && book.bids[0] ? book.asks[0].price - book.bids[0].price : 0;
   const row = (l: { price: number; qty: number }, side: 'a' | 'b') => (
     <div key={side + l.price} className="relative grid grid-cols-2 px-2 py-[1px] text-[11px]">
-      <div className="absolute inset-y-0 right-0" style={{ width: `${(l.qty / max) * 100}%`, background: side === 'a' ? 'rgba(239,83,80,0.15)' : 'rgba(38,166,154,0.15)' }} />
+      <div className="absolute inset-y-0 right-0" style={{ width: `${(l.qty / max) * 100}%`, background: side === 'a' ? 'rgba(242,84,91,0.15)' : 'rgba(43,196,138,0.15)' }} />
       <span className={`num relative ${side === 'a' ? 'down' : 'up'}`}>{l.price.toFixed(p)}</span>
       <span className="num relative text-right">{l.qty.toFixed(4)}</span>
     </div>

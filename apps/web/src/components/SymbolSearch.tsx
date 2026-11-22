@@ -71,9 +71,9 @@ export function SymbolSearch({ onClose, initial = '' }: { onClose: () => void; i
         }}
       />
       <div className="mb-2 flex gap-1">
-        {(['all', 'crypto', 'forex', 'stock'] as const).map((m) => (
+        {(['all', 'crypto', 'forex', 'commodity', 'stock'] as const).map((m) => (
           <button key={m} className={`tab ${market === m ? 'active' : ''}`} onClick={() => setMarket(m)}>
-            {m === 'all' ? 'All' : m === 'stock' ? 'Stocks' : m[0].toUpperCase() + m.slice(1)}
+            {m === 'all' ? 'All' : m === 'stock' ? 'Stocks' : m === 'commodity' ? 'Commodities' : m[0].toUpperCase() + m.slice(1)}
           </button>
         ))}
         {loading && <span className="muted ml-auto self-center text-[11px]">searching…</span>}

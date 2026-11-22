@@ -9,11 +9,7 @@ export function PositionsTab() {
   if (!acc) return <div className="muted p-3">Connecting…</div>;
   const close = (symbol: string, qty?: number) => post('/positions/close', { accountId: acc.accountId, symbol, qty }).catch((e) => toast(e.message, 'error'));
   if (!acc.positions.length)
-    return (
-      <div className="muted p-3">
-        No open positions in <b>{acc.account.name}</b>. Use the Trade panel on the right, or the Long/Short tool (Alt+L / Alt+S) to plan one on the chart.
-      </div>
-    );
+    return <Empty title={`No open positions in ${acc.account.name}`} hint="Use the ticket on the right, or plan one on the chart with the Long/Short tool (Alt+L / Alt+S) and press “Use in ticket”." />;
   return (
     <table className="tbl">
       <thead>
@@ -90,7 +86,7 @@ export function PositionsTab() {
 export function OrdersTab() {
   const acc = useStore((s) => s.accounts[effectiveAccountId(s)]);
   if (!acc) return null;
-  if (!acc.orders.length) return <div className="muted p-3">No working orders. Limit, stop and protective (SL/TP) orders show here until they fill or are cancelled.</div>;
+  if (!acc.orders.length) return <Empty title="No working orders" hint="Limit, stop and protective stop-loss / take-profit orders wait here until they fill or you cancel them." />;
   return (
     <table className="tbl">
       <thead>
@@ -137,5 +133,17 @@ export function OrdersTab() {
         })}
       </tbody>
     </table>
+  );
+}
+
+export function Empty({ title, hint }: { title: string; hint?: string }) {
+  return (
+    <div className="flex h-full min-h-[120px] flex-col items-center justify-center gap-1.5 px-6 text-center">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--faint)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 19h16M6 15l4-5 3 3 5-7" />
+      </svg>
+      <div className="text-[12.5px] font-medium" style={{ color: 'var(--text2)' }}>{title}</div>
+      {hint && <div className="faint max-w-[460px] text-[11.5px] leading-relaxed">{hint}</div>}
+    </div>
   );
 }

@@ -1,5 +1,6 @@
-export type Market = 'crypto' | 'forex' | 'stock';
-export type SessionKind = 'crypto' | 'forex' | 'us_equity';
+export type Market = 'crypto' | 'forex' | 'stock' | 'commodity';
+/** cme = energy/metals futures (Globex), cbot_grains = corn/wheat/soy, ice_softs = coffee/sugar/cocoa */
+export type SessionKind = 'crypto' | 'forex' | 'us_equity' | 'cme' | 'cbot_grains' | 'ice_softs';
 export type Side = 'buy' | 'sell';
 export type OrderType = 'market' | 'limit' | 'stop' | 'stop_limit' | 'trailing_stop';
 export type TimeInForce = 'GTC' | 'DAY' | 'IOC' | 'FOK';

@@ -223,7 +223,7 @@ export class BrokerManager {
     }
     for (const sym of [...s]) {
       const inst = resolveInstrument(sym);
-      if (!['USD', 'USDT', 'USDC'].includes(inst.quote)) {
+      if (!['USD', 'USDT', 'USDC', 'USX'].includes(inst.quote)) {
         if (['EUR', 'GBP', 'AUD', 'NZD'].includes(inst.quote)) s.add(`${inst.quote}USD`);
         else s.add(`USD${inst.quote}`);
       }

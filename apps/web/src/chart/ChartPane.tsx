@@ -48,12 +48,12 @@ export interface ChartHandle {
 }
 export const chartRegistry = new Map<string, ChartHandle>();
 
-const INDICATOR_COLORS = ['#f5a623', '#2962ff', '#e91e63', '#00bcd4', '#8bc34a', '#ff5722', '#9c27b0'];
+const INDICATOR_COLORS = ['#f5b83d', '#5b8cff', '#ec6fa8', '#39c5d8', '#9bd15a', '#ff8a4c', '#b08cff'];
 
 function themeColors() {
   const cs = getComputedStyle(document.documentElement);
   const v = (n: string) => cs.getPropertyValue(n).trim();
-  return { bg: v('--bg'), text: v('--muted'), grid: v('--border'), border: v('--border2') };
+  return { bg: v('--panel'), text: v('--muted'), grid: v('--grid'), border: v('--border'), up: v('--up'), down: v('--down'), accent: v('--accent') };
 }
 
 function fmtTick(t: number, type: number, tz: string) {
@@ -109,11 +109,11 @@ export function ChartPane({ index }: { index: number }) {
     const c = themeColors();
     const chart = createChart(el, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: c.bg }, textColor: c.text, fontSize: 11, panes: { separatorColor: c.border } },
+      layout: { background: { type: ColorType.Solid, color: c.bg }, textColor: c.text, fontSize: 11, fontFamily: "Inter, -apple-system, 'Segoe UI', sans-serif", attributionLogo: false, panes: { separatorColor: c.border, separatorHoverColor: c.grid } },
       grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
-      crosshair: { mode: CrosshairMode.Normal },
-      rightPriceScale: { borderColor: c.border },
-      timeScale: { borderColor: c.border, timeVisible: true, secondsVisible: false, rightOffset: 8 },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: c.text, width: 1, style: LineStyle.Dashed, labelBackgroundColor: '#3a404c' }, horzLine: { color: c.text, width: 1, style: LineStyle.Dashed, labelBackgroundColor: '#3a404c' } },
+      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.12, bottom: 0.12 } },
+      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 8 },
     });
     chartRef.current = chart;
     chart.subscribeClick(() => {
@@ -147,8 +147,8 @@ export function ChartPane({ index }: { index: number }) {
     chart.applyOptions({
       layout: { background: { type: ColorType.Solid, color: c.bg }, textColor: c.text, panes: { separatorColor: c.border } },
       grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
-      rightPriceScale: { borderColor: c.border },
-      timeScale: { borderColor: c.border, tickMarkFormatter: (t: Time, type: number) => fmtTick(t as number, type, tz) },
+      rightPriceScale: { borderVisible: false },
+      timeScale: { borderVisible: false, tickMarkFormatter: (t: Time, type: number) => fmtTick(t as number, type, tz) },
       localization: {
         timeFormatter: (t: Time) => {
           const p = zonedParts(t as number, tz);
@@ -158,6 +158,9 @@ export function ChartPane({ index }: { index: number }) {
         priceFormatter: (p: number) => p.toFixed(inst.pricePrecision),
       },
     });
+    const sr = seriesRef.current;
+    if (sr && (cfg.chartType === 'candles' || cfg.chartType === 'heikin')) sr.applyOptions({ upColor: c.up, downColor: c.down, wickUpColor: c.up, wickDownColor: c.down } as any);
+    else if (sr && cfg.chartType === 'bars') sr.applyOptions({ upColor: c.up, downColor: c.down } as any);
     setTick((x) => x + 1);
   }, [theme, tz, tfSec, inst.pricePrecision]);
 
@@ -168,20 +171,21 @@ export function ChartPane({ index }: { index: number }) {
       markersRef.current?.detach();
       chart.removeSeries(seriesRef.current);
     }
-    const opts = { priceFormat: { type: 'price' as const, precision: inst.pricePrecision, minMove: inst.tickSize } };
+    const opts = { priceFormat: { type: 'price' as const, precision: inst.pricePrecision, minMove: inst.tickSize }, priceLineStyle: LineStyle.Dotted };
+    const tc = themeColors();
     let s: ISeriesApi<SeriesType>;
     switch (cfg.chartType) {
       case 'bars':
-        s = chart.addSeries(BarSeries, { ...opts, upColor: '#26a69a', downColor: '#ef5350' });
+        s = chart.addSeries(BarSeries, { ...opts, upColor: tc.up, downColor: tc.down, thinBars: false });
         break;
       case 'line':
-        s = chart.addSeries(LineSeries, { ...opts, color: '#2962ff', lineWidth: 2 });
+        s = chart.addSeries(LineSeries, { ...opts, color: tc.accent, lineWidth: 2 });
         break;
       case 'area':
-        s = chart.addSeries(AreaSeries, { ...opts, lineColor: '#2962ff', topColor: 'rgba(41,98,255,0.35)', bottomColor: 'rgba(41,98,255,0.02)' });
+        s = chart.addSeries(AreaSeries, { ...opts, lineColor: tc.accent, lineWidth: 2, topColor: 'rgba(91,140,255,0.28)', bottomColor: 'rgba(91,140,255,0)' });
         break;
       default:
-        s = chart.addSeries(CandlestickSeries, { ...opts, upColor: '#26a69a', downColor: '#ef5350', borderVisible: false, wickUpColor: '#26a69a', wickDownColor: '#ef5350' });
+        s = chart.addSeries(CandlestickSeries, { ...opts, upColor: tc.up, downColor: tc.down, borderVisible: false, wickUpColor: tc.up, wickDownColor: tc.down });
     }
     seriesRef.current = s;
     markersRef.current = createSeriesMarkers(s, []);
@@ -358,7 +362,7 @@ export function ChartPane({ index }: { index: number }) {
         const p = pane++;
         for (const out of meta.outputs) {
           if (out === 'histogram') list.push(chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, p));
-          else list.push(chart.addSeries(LineSeries, { ...lineOpts, color: out === 'signal' || out === 'd' ? '#ef5350' : color }, p));
+          else list.push(chart.addSeries(LineSeries, { ...lineOpts, color: out === 'signal' || out === 'd' ? '#f2545b' : color }, p));
         }
         if (ind.type === 'rsi' || ind.type === 'stoch') {
           list[0].createPriceLine({ price: ind.type === 'rsi' ? 70 : 80, color: '#787b86', lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: false, title: '' });
@@ -386,9 +390,9 @@ export function ChartPane({ index }: { index: number }) {
         if (!s) return;
         const vals = out[name];
         if (ind.type === 'volume') {
-          s.setData(bars.map((b) => ({ time: b.time as UTCTimestamp, value: b.volume, color: b.close >= b.open ? 'rgba(38,166,154,0.45)' : 'rgba(239,83,80,0.45)' })) as any);
+          s.setData(bars.map((b) => ({ time: b.time as UTCTimestamp, value: b.volume, color: b.close >= b.open ? 'rgba(43,196,138,0.35)' : 'rgba(242,84,91,0.35)' })) as any);
         } else if (name === 'histogram') {
-          s.setData(bars.map((b, j) => (vals[j] === null ? { time: b.time as UTCTimestamp } : { time: b.time as UTCTimestamp, value: vals[j], color: (vals[j] as number) >= 0 ? 'rgba(38,166,154,0.6)' : 'rgba(239,83,80,0.6)' })) as any);
+          s.setData(bars.map((b, j) => (vals[j] === null ? { time: b.time as UTCTimestamp } : { time: b.time as UTCTimestamp, value: vals[j], color: (vals[j] as number) >= 0 ? 'rgba(43,196,138,0.6)' : 'rgba(242,84,91,0.6)' })) as any);
         } else {
           s.setData(bars.map((b, j) => (vals[j] === null ? { time: b.time as UTCTimestamp } : { time: b.time as UTCTimestamp, value: vals[j] as number })) as any);
         }
@@ -425,10 +429,10 @@ export function ChartPane({ index }: { index: number }) {
         for (const t of trades) {
           const bt = bucketStart(Math.floor(t.openedAt), tfSec);
           if (bt >= first && bt <= lastT)
-            ms.push({ time: bt as UTCTimestamp, position: t.side === 'long' ? 'belowBar' : 'aboveBar', shape: t.side === 'long' ? 'arrowUp' : 'arrowDown', color: t.side === 'long' ? '#26a69a' : '#ef5350', text: t.side === 'long' ? 'B' : 'S' });
+            ms.push({ time: bt as UTCTimestamp, position: t.side === 'long' ? 'belowBar' : 'aboveBar', shape: t.side === 'long' ? 'arrowUp' : 'arrowDown', color: t.side === 'long' ? '#2bc48a' : '#f2545b', text: t.side === 'long' ? 'B' : 'S' });
           if (t.closedAt) {
             const ct = bucketStart(Math.floor(t.closedAt), tfSec);
-            if (ct >= first && ct <= lastT) ms.push({ time: ct as UTCTimestamp, position: t.side === 'long' ? 'aboveBar' : 'belowBar', shape: 'circle', color: t.pnl >= 0 ? '#26a69a' : '#ef5350', text: `${t.pnl >= 0 ? '+' : ''}${t.pnl.toFixed(0)}` });
+            if (ct >= first && ct <= lastT) ms.push({ time: ct as UTCTimestamp, position: t.side === 'long' ? 'aboveBar' : 'belowBar', shape: 'circle', color: t.pnl >= 0 ? '#2bc48a' : '#f2545b', text: `${t.pnl >= 0 ? '+' : ''}${t.pnl.toFixed(0)}` });
           }
         }
         ms.sort((a, b) => a.time - b.time);
@@ -503,46 +507,81 @@ export function ChartPane({ index }: { index: number }) {
   return (
     <div
       className="relative h-full w-full"
-      style={{ outline: active && layout > 1 ? '1px solid var(--accent)' : undefined, outlineOffset: -1 }}
+      style={{ boxShadow: active && layout > 1 ? 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent)' : undefined }}
       onPointerDownCapture={() => {
         if (S().activeChart !== index) S().set({ activeChart: index });
       }}
     >
       <div ref={wrapRef} className="absolute inset-0" />
       <Overlay geo={geo} width={size.w} height={size.h} tick={tick} inst={inst} tfSec={tfSec} drawings={drawings} account={account} svgRef={svgRef} />
-      <div className="pointer-events-none absolute left-2 top-1 z-10 flex flex-wrap items-center gap-x-3 text-[12px]">
-        <span className="font-semibold" style={{ color: 'var(--text)' }}>
-          {inst.display} · {tf.toUpperCase()}
-        </span>
-        <span className="muted">{inst.name}</span>
-        {isReplay && <span className="chip chip-warn">REPLAY</span>}
-        {!isReplay && inst.market !== 'crypto' && phase !== 'open' && <span className="chip">{phase === 'closed' ? 'Market closed' : phase === 'pre' ? 'Pre-market' : 'After hours'}</span>}
-        {quote?.synthSpread && !isReplay && <span className="chip" title="This feed has no bid/ask; a typical spread is simulated">synthetic spread</span>}
-        {shown && (
-          <span className="num muted">
-            O <span style={{ color: 'var(--text)' }}>{shown.open.toFixed(inst.pricePrecision)}</span> H <span style={{ color: 'var(--text)' }}>{shown.high.toFixed(inst.pricePrecision)}</span> L{' '}
-            <span style={{ color: 'var(--text)' }}>{shown.low.toFixed(inst.pricePrecision)}</span> C <span style={{ color: 'var(--text)' }}>{shown.close.toFixed(inst.pricePrecision)}</span>{' '}
-            {change !== null && <span className={change >= 0 ? 'up' : 'down'}>{fmtPct(change, 2, true)}</span>}
+      <div className="pointer-events-none absolute left-3 top-2.5 z-10 flex flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[13px] font-semibold tracking-tight" style={{ color: 'var(--text)' }}>
+            {inst.display}
           </span>
+          <span className="chip">{tf.toUpperCase()}</span>
+          <span className="faint text-[12px]">{inst.name}</span>
+          {isReplay && <span className="chip chip-warn">Replay</span>}
+          {!isReplay && inst.market !== 'crypto' && phase !== 'open' && (
+            <span className="chip">
+              <span className="dot" style={{ background: 'var(--faint)' }} />
+              {phase === 'closed' ? 'Market closed' : phase === 'pre' ? 'Pre-market' : 'After hours'}
+            </span>
+          )}
+          {!isReplay && (inst.market === 'crypto' || phase === 'open') && (
+            <span className="chip chip-up">
+              <span className="dot live" style={{ background: 'var(--up)', color: 'var(--up)' }} />
+              Live
+            </span>
+          )}
+          {quote?.synthSpread && !isReplay && (
+            <span className="chip" title="This feed has no bid/ask; a typical spread is simulated around the real price">
+              sim. spread
+            </span>
+          )}
+        </div>
+        {shown && (
+          <div className="num flex items-center gap-2.5 text-[11.5px]">
+            {(
+              [
+                ['O', shown.open],
+                ['H', shown.high],
+                ['L', shown.low],
+                ['C', shown.close],
+              ] as const
+            ).map(([k, v]) => (
+              <span key={k}>
+                <span className="faint mr-1">{k}</span>
+                <span style={{ color: 'var(--text2)' }}>{v.toFixed(inst.pricePrecision)}</span>
+              </span>
+            ))}
+            {change !== null && <span className={change >= 0 ? 'up' : 'down'}>{fmtPct(change, 2, true)}</span>}
+          </div>
+        )}
+        {cfg.indicators.length > 0 && (
+          <div className="pointer-events-auto flex flex-col gap-0.5 text-[11px]">
+            {cfg.indicators.map((i, k) => (
+              <span key={i.id} className="muted group flex items-center gap-1.5">
+                <span className="dot" style={{ background: i.type === 'volume' ? 'var(--faint)' : (i.color ?? INDICATOR_COLORS[k % INDICATOR_COLORS.length]) }} />
+                {INDICATORS.find((m) => m.type === i.type)?.name.split(' (')[0]} <span className="faint">{Object.values(i.params).join(' · ')}</span>
+                <button
+                  className="icon-btn invisible px-1 py-0 text-[10px] group-hover:visible"
+                  title="Remove indicator"
+                  onClick={() => updateChart(index, { indicators: cfg.indicators.filter((x) => x.id !== i.id) })}
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+          </div>
         )}
       </div>
-      {cfg.indicators.length > 0 && (
-        <div className="absolute left-2 top-6 z-10 flex flex-col gap-0.5 text-[11px]">
-          {cfg.indicators.map((i) => (
-            <span key={i.id} className="muted group flex items-center gap-1">
-              {INDICATORS.find((m) => m.type === i.type)?.name.split(' (')[0]} {Object.values(i.params).join(', ')}
-              <button
-                className="icon-btn hidden px-1 py-0 group-hover:inline"
-                title="Remove indicator"
-                onClick={() => updateChart(index, { indicators: cfg.indicators.filter((x) => x.id !== i.id) })}
-              >
-                ✕
-              </button>
-            </span>
-          ))}
+      {loading && (
+        <div className="muted absolute left-1/2 top-1/2 z-10 flex -translate-x-1/2 items-center gap-2">
+          <span className="dot live animate-pulse" style={{ background: 'var(--accent)', color: 'var(--accent)' }} />
+          Loading {inst.display}
         </div>
       )}
-      {loading && <div className="muted absolute left-1/2 top-1/2 z-10 -translate-x-1/2">Loading {inst.display}…</div>}
       {error && (
         <div className="absolute left-1/2 top-1/2 z-10 -translate-x-1/2 text-center">
           <div className="down">{error}</div>
@@ -550,15 +589,17 @@ export function ChartPane({ index }: { index: number }) {
         </div>
       )}
       <button
-        className="btn absolute bottom-8 right-16 z-10 text-[11px]"
-        style={{ background: 'var(--panel)' }}
-        title="Scroll to the latest bar"
+        className="icon-btn absolute bottom-9 right-[72px] z-10"
+        style={{ background: 'var(--panel2)', boxShadow: 'var(--shadow)' }}
+        title="Jump to the latest bar"
         onClick={() => {
           chartRef.current?.timeScale().scrollToRealTime();
           toastOnce();
         }}
       >
-        ⇥
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <path d="M5 12h12M13 6l6 6-6 6M21 4v16" />
+        </svg>
       </button>
     </div>
   );

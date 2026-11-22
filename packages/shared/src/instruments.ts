@@ -132,6 +132,76 @@ export function stockInstrument(symbol: string, name?: string, spread = 0.01): I
   };
 }
 
+/**
+ * Commodity CFDs priced from the front-month future on Yahoo.
+ * 1 lot = one standard exchange contract; min 0.01 lot.
+ * quote 'USX' = US cents (grains, coffee, sugar are quoted in cents per unit).
+ */
+interface CommoditySpec {
+  symbol: string;
+  name: string;
+  yahoo: string;
+  unit: string; // what one unit of quantity is (barrel, oz, bushel...)
+  lot: number; // units per lot
+  quote: 'USD' | 'USX';
+  precision: number;
+  tick: number; // "pip" used for distance labels
+  spread: number;
+  session: 'cme' | 'cbot_grains' | 'ice_softs';
+  maxLeverage: number;
+  swap: [number, number];
+}
+
+export const COMMODITY_SPECS: CommoditySpec[] = [
+  { symbol: 'USOIL', name: 'Crude Oil WTI', yahoo: 'CL=F', unit: 'barrel', lot: 1000, quote: 'USD', precision: 2, tick: 0.01, spread: 0.03, session: 'cme', maxLeverage: 100, swap: [-0.06, -0.02] },
+  { symbol: 'UKOIL', name: 'Crude Oil Brent', yahoo: 'BZ=F', unit: 'barrel', lot: 1000, quote: 'USD', precision: 2, tick: 0.01, spread: 0.04, session: 'cme', maxLeverage: 100, swap: [-0.06, -0.02] },
+  { symbol: 'NATGAS', name: 'Natural Gas', yahoo: 'NG=F', unit: 'MMBtu', lot: 10000, quote: 'USD', precision: 3, tick: 0.001, spread: 0.005, session: 'cme', maxLeverage: 50, swap: [-0.1, -0.03] },
+  { symbol: 'COPPER', name: 'Copper', yahoo: 'HG=F', unit: 'lb', lot: 25000, quote: 'USD', precision: 4, tick: 0.0005, spread: 0.002, session: 'cme', maxLeverage: 50, swap: [-0.05, -0.02] },
+  { symbol: 'XPTUSD', name: 'Platinum', yahoo: 'PL=F', unit: 'oz', lot: 50, quote: 'USD', precision: 2, tick: 0.1, spread: 1.5, session: 'cme', maxLeverage: 100, swap: [-0.05, -0.01] },
+  { symbol: 'XPDUSD', name: 'Palladium', yahoo: 'PA=F', unit: 'oz', lot: 100, quote: 'USD', precision: 2, tick: 0.1, spread: 3, session: 'cme', maxLeverage: 50, swap: [-0.05, -0.01] },
+  { symbol: 'CORN', name: 'Corn', yahoo: 'ZC=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.5, session: 'cbot_grains', maxLeverage: 20, swap: [-0.06, -0.02] },
+  { symbol: 'WHEAT', name: 'Wheat', yahoo: 'ZW=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.75, session: 'cbot_grains', maxLeverage: 20, swap: [-0.06, -0.02] },
+  { symbol: 'SOYBEAN', name: 'Soybeans', yahoo: 'ZS=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.75, session: 'cbot_grains', maxLeverage: 20, swap: [-0.06, -0.02] },
+  { symbol: 'COFFEE', name: 'Coffee (Arabica)', yahoo: 'KC=F', unit: 'lb', lot: 37500, quote: 'USX', precision: 2, tick: 0.05, spread: 0.3, session: 'ice_softs', maxLeverage: 20, swap: [-0.06, -0.02] },
+  { symbol: 'SUGAR', name: 'Sugar #11', yahoo: 'SB=F', unit: 'lb', lot: 112000, quote: 'USX', precision: 2, tick: 0.01, spread: 0.03, session: 'ice_softs', maxLeverage: 20, swap: [-0.06, -0.02] },
+  { symbol: 'COCOA', name: 'Cocoa', yahoo: 'CC=F', unit: 'tonne', lot: 10, quote: 'USD', precision: 0, tick: 1, spread: 10, session: 'ice_softs', maxLeverage: 20, swap: [-0.06, -0.02] },
+];
+
+export function commodityInstrument(spec: CommoditySpec): Instrument {
+  return {
+    symbol: spec.symbol,
+    display: spec.symbol,
+    name: spec.name,
+    market: 'commodity',
+    base: spec.unit,
+    quote: spec.quote,
+    pricePrecision: spec.precision,
+    tickSize: 10 ** -spec.precision,
+    qtyStep: spec.lot / 100,
+    minQty: spec.lot / 100,
+    lotSize: spec.lot,
+    pipSize: spec.tick,
+    maxLeverage: spec.maxLeverage,
+    defaultSpread: spec.spread,
+    makerFee: 0,
+    takerFee: 0,
+    swapLong: spec.swap[0],
+    swapShort: spec.swap[1],
+    session: spec.session,
+    sources: { yahoo: spec.yahoo },
+  };
+}
+
+/** USD value of one unit of a fixed (non-FX) quote currency, e.g. US cents. */
+export function fixedQuoteUsd(quote: string): number | undefined {
+  return quote === 'USX' ? 0.01 : undefined;
+}
+
+/** Instruments traded in lots (forex, metals, commodities) vs raw units (crypto, shares). */
+export function isLotBased(inst: Instrument): boolean {
+  return inst.market === 'forex' || inst.market === 'commodity';
+}
+
 export const CATALOG: Instrument[] = [
   cryptoInstrument('BTC', 'USDT', 'Bitcoin'),
   cryptoInstrument('ETH', 'USDT', 'Ethereum'),
@@ -152,6 +222,7 @@ export const CATALOG: Instrument[] = [
   forexInstrument('GBP', 'JPY', 'British Pound / Japanese Yen'),
   forexInstrument('XAU', 'USD', 'Gold'),
   forexInstrument('XAG', 'USD', 'Silver'),
+  ...COMMODITY_SPECS.map(commodityInstrument),
   stockInstrument('SPY', 'S&P 500 ETF'),
   stockInstrument('QQQ', 'Nasdaq 100 ETF'),
   stockInstrument('AAPL', 'Apple'),
@@ -166,7 +237,8 @@ export const CATALOG: Instrument[] = [
 
 export const DEFAULT_WATCHLIST = [
   'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'BNBUSDT',
-  'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'XAUUSD',
+  'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
+  'XAUUSD', 'XAGUSD', 'USOIL', 'NATGAS', 'COPPER', 'WHEAT',
   'SPY', 'QQQ', 'AAPL', 'NVDA', 'TSLA', 'MSFT',
 ];
 
@@ -177,6 +249,12 @@ export function resolveInstrument(raw: string): Instrument {
   const symbol = raw.toUpperCase().replace(/[^A-Z0-9.]/g, '');
   const known = bySymbol.get(symbol);
   if (known) return known;
+  // Yahoo futures tickers (CL=F, GC=F, ...) map onto the catalog
+  const fut = raw.toUpperCase().trim();
+  if (fut.endsWith('=F')) {
+    const hit = CATALOG.find((i) => i.sources.yahoo === fut);
+    if (hit) return hit;
+  }
   for (const q of ['USDT', 'USDC', 'FDUSD']) {
     if (symbol.endsWith(q) && symbol.length > q.length + 1) {
       const inst = cryptoInstrument(symbol.slice(0, -q.length), q);
@@ -199,17 +277,17 @@ export function registerInstrument(inst: Instrument) {
 }
 
 export function unitLabel(market: Market, inst: Instrument): string {
-  if (market === 'forex') return 'lots';
+  if (market === 'forex' || market === 'commodity') return 'lots';
   if (market === 'stock') return 'shares';
   return inst.base;
 }
 
 /** forex quantities are entered as lots; others as units */
 export function toUnits(inst: Instrument, displayQty: number): number {
-  return inst.market === 'forex' ? displayQty * inst.lotSize : displayQty;
+  return isLotBased(inst) ? displayQty * inst.lotSize : displayQty;
 }
 export function fromUnits(inst: Instrument, units: number): number {
-  return inst.market === 'forex' ? units / inst.lotSize : units;
+  return isLotBased(inst) ? units / inst.lotSize : units;
 }
 
 export function roundStep(value: number, step: number): number {

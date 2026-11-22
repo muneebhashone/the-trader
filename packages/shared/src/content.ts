@@ -11,7 +11,7 @@ export type Check =
   | { type: 'timeframe_is'; tf: string }
   | { type: 'chart_type_is'; chart: ChartType }
   | { type: 'symbol_is'; symbol: string }
-  | { type: 'market_is'; market: 'crypto' | 'forex' | 'stock' }
+  | { type: 'market_is'; market: 'crypto' | 'forex' | 'stock' | 'commodity' }
   | { type: 'order_placed'; order_type?: OrderType | OrderType[]; side?: Side; with_stop?: boolean; with_tp?: boolean }
   | { type: 'order_has_stop' }
   | { type: 'risk_below_pct'; pct: number }
@@ -96,7 +96,7 @@ export interface Scenario {
   from: string;
   description: string;
   lesson: string;
-  market: 'crypto' | 'forex' | 'stock';
+  market: 'crypto' | 'forex' | 'stock' | 'commodity';
 }
 
 export interface GlossaryEntry {
