@@ -19,9 +19,10 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 
 **Markets**
 - Crypto: live Binance prices and order book, with Bybit/OKX as fallbacks.
-- Forex and US stocks/ETFs from Yahoo.
-- Metals and commodities from Yahoo futures: gold, silver, platinum, palladium, WTI and Brent oil, natural gas, copper, corn, wheat, soybeans, coffee, sugar and cocoa. They trade in lots of one exchange contract, with real exchange hours.
-- Optional free OANDA / Alpaca keys in `.env` (see `.env.example`).
+- Forex, metals and US stocks/ETFs stream in real time from TradingView with a real bid/ask, with no keys needed. Yahoo is the fallback.
+- Commodities stream in real time from TradingView spot CFDs: gold, silver, platinum, palladium, WTI and Brent oil, natural gas, copper, corn, wheat, soybeans, coffee, sugar and cocoa. They trade in lots of one exchange contract, with real exchange hours. OKX perps and Yahoo futures are the fallbacks.
+- Optional free OANDA / Alpaca keys in `.env` (see `.env.example`) take priority over TradingView when set. Optional TradingView account cookies unlock what your plan allows (Pine indicators, longer intraday history).
+- The feed reconnects by itself. When TradingView can't serve a request (older intraday history, an outage), the next feed does, so charts never go blank.
 
 **Charts**
 - Candles, Heikin Ashi, bars, line and area.
@@ -106,6 +107,7 @@ npm run -s trader -- stats
 
 ## Notes
 
-- Forex, commodity and stock prices come from a free feed without a real bid/ask, so the spread is simulated around the real price (labelled "synthetic spread"). Crypto bid/ask is real.
-- Free intraday history for forex and stocks reaches about 2 years back (1h/4h) or about 60 days (30m and below). Daily goes back decades. Crypto history goes back to 2017–2018 on any timeframe.
+- Bid/ask is real on TradingView, OANDA and crypto feeds. A few gauges (indices such as DXY) and the Yahoo fallback have no bid/ask, so the spread is simulated around the real price (labelled "synthetic spread").
+- History without a TradingView account: about 10 days of 1m bars and roughly 5 000 bars on other intraday timeframes (about 3 weeks of 5m, 11 months of 1h). Older intraday ranges are filled from Yahoo, which covers about 2 years back (1h/4h) or about 60 days (30m and below). Daily goes back decades. Crypto history goes back to 2017–2018 on any timeframe.
+- TradingView data comes through the community `@mathieuc/tradingview` client, which is unofficial. Set `TRADER_NO_TRADINGVIEW=1` to turn it off.
 - Everything runs locally and only binds to 127.0.0.1.

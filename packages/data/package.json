@@ -1,1 +1,1 @@
-{ "name": "@trader/data", "version": "0.1.0", "private": true, "type": "module", "exports": { ".": "./src/index.ts" }, "dependencies": { "@trader/shared": "*", "ws": "^8.18.0" }, "devDependencies": { "@types/ws": "^8.5.13" } }
+{"name":"@trader/data","version":"0.1.0","private":true,"type":"module","exports":{".":"./src/index.ts"},"dependencies":{"@mathieuc/tradingview":"4.1.2","@trader/shared":"*","ws":"^8.18.0"},"devDependencies":{"@types/ws":"^8.5.13"}}
