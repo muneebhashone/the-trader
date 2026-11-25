@@ -43,6 +43,8 @@ export interface InstrumentSources {
   yahoo?: string;
   oanda?: string;
   alpaca?: string;
+  /** TradingView symbol (EXCHANGE:TICKER). Stocks resolve from the bare ticker; see packages/data/src/tradingview.ts */
+  tradingview?: string;
 }
 
 export interface Instrument {

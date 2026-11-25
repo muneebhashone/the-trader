@@ -1,5 +1,5 @@
 /**
- * Load optional feed credentials (OANDA_TOKEN, ALPACA_*) from Infisical when they are not already in the
+ * Load optional feed credentials (OANDA_TOKEN, ALPACA_*, TV_SESSION/TV_SIGNATURE) from Infisical when they are not already in the
  * environment (.env or `infisical run`). Secrets stay in memory only; nothing is written to disk or logged.
  * Project comes from .infisical.json at the repo root; env from INFISICAL_ENV (default: dev).
  */
@@ -8,9 +8,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './paths.ts';
 
-const KEYS = ['OANDA_TOKEN', 'OANDA_ENV', 'ALPACA_KEY_ID', 'ALPACA_SECRET'];
+const KEYS = ['OANDA_TOKEN', 'OANDA_ENV', 'ALPACA_KEY_ID', 'ALPACA_SECRET', 'TV_SESSION', 'TV_SIGNATURE'];
 /** accepted alternative names in Infisical → the name the app reads */
-const ALIASES: Record<string, string> = { ALPACA_KEY: 'ALPACA_KEY_ID', APCA_API_KEY_ID: 'ALPACA_KEY_ID', APCA_API_SECRET_KEY: 'ALPACA_SECRET' };
+const ALIASES: Record<string, string> = {
+  ALPACA_KEY: 'ALPACA_KEY_ID',
+  APCA_API_KEY_ID: 'ALPACA_KEY_ID',
+  APCA_API_SECRET_KEY: 'ALPACA_SECRET',
+  TRADINGVIEW_SESSION: 'TV_SESSION',
+  TRADINGVIEW_SIGNATURE: 'TV_SIGNATURE',
+};
+
+/** TradingView account cookies from the environment, if set (anonymous access works without them). */
+export function tradingViewCredentials(): { session: string; signature?: string } | undefined {
+  const session = process.env.TV_SESSION?.trim();
+  return session ? { session, signature: process.env.TV_SIGNATURE?.trim() || undefined } : undefined;
+}
 
 export function loadInfisicalSecrets(log: (m: string) => void = () => {}): string[] {
   if (process.env.TRADER_NO_INFISICAL) return [];

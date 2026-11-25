@@ -13,7 +13,8 @@ import {
 import { BinanceProvider } from './binance.ts';
 import { BybitProvider, OkxTradfiProvider, OkxProvider } from './bybit-okx.ts';
 import { AlpacaProvider, OandaProvider } from './oanda-alpaca.ts';
-import type { MarketDataProvider, OrderBook, SearchResult } from './provider.ts';
+import { type MarketDataProvider, type OrderBook, ProviderError, type SearchResult } from './provider.ts';
+import { type TvCredentials, TradingViewProvider } from './tradingview.ts';
 import { YahooProvider } from './yahoo.ts';
 
 export interface CandleCache {
@@ -26,6 +27,10 @@ export interface HubOptions {
   oandaEnv?: string;
   alpacaKey?: string;
   alpacaSecret?: string;
+  /** TradingView account cookies (optional; anonymous access already streams real-time FX, metals, stocks, CFDs) */
+  tradingview?: TvCredentials;
+  /** leave TradingView out entirely */
+  noTradingView?: boolean;
   cache?: CandleCache;
   log?: (msg: string) => void;
   /** disable network streaming (tests / CLI) */
@@ -61,6 +66,9 @@ export class MarketHub {
   private bookSubs = new Map<string, { listeners: Set<(b: OrderBook) => void>; stop: () => void }>();
   private lastBooks = new Map<string, OrderBook>();
   private binance: BinanceProvider;
+  /** real-time quotes and bars for forex, metals, stocks and commodities without API keys */
+  readonly tv: TradingViewProvider | null;
+  private tvDownSince = 0;
   private cryptoStreamProvider: string | null = null;
   private log: (m: string) => void;
 
@@ -68,15 +76,24 @@ export class MarketHub {
     this.log = opts.log ?? (() => {});
     this.binance = new BinanceProvider();
     const yahoo = new YahooProvider();
+    const tv = opts.noTradingView ? null : new TradingViewProvider({ credentials: opts.tradingview, log: this.log });
+    this.tv = tv;
+    const tvList = tv ? [tv] : [];
+    // Order = preference. Keyed official feeds first, then TradingView (real-time, no keys), then the
+    // no-signup fallbacks. When TradingView cannot serve a request (history limit, outage) the next one does.
     const forex: MarketDataProvider[] = [];
     if (opts.oandaToken) forex.push(new OandaProvider(opts.oandaToken, opts.oandaEnv));
     const tradfi = new OkxTradfiProvider();
-    forex.push(tradfi);
-    forex.push(yahoo);
+    forex.push(...tvList, tradfi, yahoo);
     const stock: MarketDataProvider[] = [];
     if (opts.alpacaKey && opts.alpacaSecret) stock.push(new AlpacaProvider(opts.alpacaKey, opts.alpacaSecret));
-    stock.push(yahoo);
-    this.providers = { crypto: [this.binance, new BybitProvider(), new OkxProvider()], forex, stock, commodity: [tradfi, yahoo] };
+    stock.push(...tvList, yahoo);
+    this.providers = {
+      crypto: [this.binance, new BybitProvider(), new OkxProvider(), ...tvList],
+      forex,
+      stock,
+      commodity: [...tvList, tradfi, yahoo],
+    };
     for (const list of Object.values(this.providers)) for (const p of list) this.health.set(p.id, { ok: true });
   }
 
@@ -94,6 +111,7 @@ export class MarketHub {
       if (s.resync) clearInterval(s.resync);
     }
     this.binance.close();
+    this.tv?.close();
   }
 
   // ------------------------------------------------------------ provider choice
@@ -134,27 +152,44 @@ export class MarketHub {
     const tfSec = tfSeconds(tf);
     const limit = Math.min(range.limit ?? 500, 20000);
     let lastErr: unknown;
+    // best incomplete answer so far (a provider that is up but hit a history/access limit)
+    let partial: { candles: Candle[]; source: string } | undefined;
+    const finish = (raw: Candle[], base: number) => {
+      const k = tfSec / base;
+      if (base >= 86400 || k > 1) raw = raw.map((c) => ({ ...c, time: base >= 86400 ? bucketStart(c.time, 86400) : c.time }));
+      const candles = k > 1 || base >= 86400 ? resample(raw, tfSec) : raw;
+      return range.from !== undefined ? candles.slice(0, limit) : candles.slice(-limit);
+    };
+    const done = (r: { candles: Candle[]; source: string }) => {
+      if (r.candles.length) this.opts.cache?.put(inst.symbol, tf, r.source, r.candles);
+      return r;
+    };
     for (const p of this.candidates(inst)) {
       const base = pickBaseTf(tfSec, p.nativeTfs);
       if (!base) continue;
       const k = tfSec / base;
       try {
-        let raw = await p.fetchCandles(inst, base, {
+        const raw = await p.fetchCandles(inst, base, {
           from: range.from !== undefined ? bucketStart(range.from, tfSec) : undefined,
           to: range.to,
           limit: Math.min(limit * k + k, 50000),
         });
-        if (base >= 86400 || k > 1) raw = raw.map((c) => ({ ...c, time: base >= 86400 ? bucketStart(c.time, 86400) : c.time }));
-        let candles = k > 1 || base >= 86400 ? resample(raw, tfSec) : raw;
-        candles = range.from !== undefined ? candles.slice(0, limit) : candles.slice(-limit);
+        const candles = finish(raw, base);
         this.markOk(p);
-        if (candles.length) this.opts.cache?.put(inst.symbol, tf, p.id, candles);
-        return { candles, source: p.id };
+        // a fallback that returns less than the partial answer we already have does not win
+        if (partial && partial.candles.length > candles.length) return done(partial);
+        return done({ candles, source: p.id });
       } catch (e) {
         lastErr = e;
+        if (e instanceof ProviderError && e.partial) {
+          const candles = finish(e.partial, base);
+          if (candles.length > (partial?.candles.length ?? 0)) partial = { candles, source: p.id };
+          continue; // the provider is up; do not mark it down
+        }
         this.markDown(p, e);
       }
     }
+    if (partial) return done(partial);
     const cached = this.opts.cache?.get(inst.symbol, tf, { ...range, limit });
     if (cached?.length) return { candles: cached, source: 'cache' };
     throw lastErr ?? new Error(`No data provider for ${symbol} ${tf}`);
@@ -196,6 +231,7 @@ export class MarketHub {
     this.wanted = next;
     if (!changed || this.opts.noStreams) return;
     this.restartCryptoStream();
+    this.restartTvStream();
     this.pollNonStreaming(true).catch(() => {});
   }
 
@@ -229,6 +265,22 @@ export class MarketHub {
     }
   }
 
+  /**
+   * One TradingView stream for every wanted non-crypto instrument it can serve, even where a keyed feed ranks
+   * higher, so failover is instant. Ticks are only forwarded while TradingView is that instrument's top healthy
+   * provider (no mixing of sources on one chart).
+   */
+  private restartTvStream() {
+    if (!this.tv) return;
+    const tv = this.tv;
+    const insts = this.wantedInsts().filter((i) => i.market !== 'crypto');
+    tv.streamQuotes(insts, (q) => {
+      this.markOk(tv);
+      if (this.providerFor(resolveInstrument(q.symbol))?.id !== tv.id) return;
+      this.emitQuote(q);
+    });
+  }
+
   private polling = false;
   private lastPoll = new Map<string, number>();
 
@@ -241,6 +293,7 @@ export class MarketHub {
         if (inst.market === 'crypto' && this.cryptoStreamProvider === 'binance' && this.healthy(this.binance)) continue;
         const p = this.candidates(inst).find((x) => x.id !== 'binance' || inst.market !== 'crypto') ?? this.providerFor(inst);
         if (!p) continue;
+        if (p === this.tv && this.tv.isStreaming(inst.symbol) && !force) continue; // pushed by the stream
         if (!groups.has(p)) groups.set(p, []);
         groups.get(p)!.push(inst);
       }
@@ -268,6 +321,7 @@ export class MarketHub {
   }
 
   private watchdog() {
+    this.tvWatchdog();
     // if binance stream went silent for crypto, fail over to REST polling of the backups
     const crypto = this.wantedInsts('crypto');
     if (!crypto.length) return;
@@ -281,6 +335,20 @@ export class MarketHub {
     } else if (this.healthy(this.binance)) {
       this.restartCryptoStream();
     }
+  }
+
+  /** TradingView reconnects on its own; while it is down, route its instruments to the fallback feeds. */
+  private tvWatchdog() {
+    const tv = this.tv;
+    if (!tv) return;
+    tv.maintain();
+    const needed = this.wantedInsts().some((i) => i.market !== 'crypto' && tv.canServe(i));
+    if (!needed || tv.connected) {
+      this.tvDownSince = 0;
+      return;
+    }
+    this.tvDownSince ||= Date.now();
+    if (Date.now() - this.tvDownSince > 15000 && this.healthy(tv)) this.markDown(tv, new Error(`stream disconnected (${tv.lastError || 'reconnecting'})`), 30000);
   }
 
   private async refreshCryptoDayStats() {
@@ -408,6 +476,7 @@ export class MarketHub {
     }));
     const remote = await Promise.all([
       this.binance.search(q).catch(() => [] as SearchResult[]),
+      this.tv ? this.tv.search(query).catch(() => [] as SearchResult[]) : Promise.resolve([] as SearchResult[]),
       new YahooProvider().search(query).catch(() => [] as SearchResult[]),
     ]);
     const seen = new Set<string>();
@@ -424,6 +493,6 @@ export class MarketHub {
       }
       void market;
     }
-    return { providers: out, cryptoStream: this.cryptoStreamProvider, binanceWs: this.binance.wsConnected };
+    return { providers: out, cryptoStream: this.cryptoStreamProvider, binanceWs: this.binance.wsConnected, tradingview: this.tv?.status() };
   }
 }

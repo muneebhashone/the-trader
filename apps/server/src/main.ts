@@ -11,7 +11,11 @@ const { createServer } = await import('./index.ts');
 const port = Number(process.env.PORT ?? 4317);
 const srv = await createServer({ port });
 console.log(`[the-trader] server listening on http://127.0.0.1:${port}`);
-console.log(`[the-trader] feeds: crypto=Binance(+Bybit/OKX fallback), metals=${process.env.OANDA_TOKEN ? 'OANDA' : 'OKX perp'}, forex=${process.env.OANDA_TOKEN ? 'OANDA' : 'Yahoo'}, stocks=${process.env.ALPACA_KEY_ID ? 'Alpaca' : 'Yahoo'}`);
+const tv = process.env.TRADER_NO_TRADINGVIEW ? null : process.env.TV_SESSION ? 'TradingView (account)' : 'TradingView';
+const first = (keyed: string | undefined, name: string) => [keyed && name, tv].filter(Boolean).join(' → ') || 'Yahoo';
+console.log(
+  `[the-trader] feeds: crypto=Binance(+Bybit/OKX fallback), forex & metals=${first(process.env.OANDA_TOKEN, 'OANDA')}, stocks=${first(process.env.ALPACA_KEY_ID, 'Alpaca')}, commodities=${tv ?? 'OKX perp/Yahoo'}; fallbacks: OKX, Yahoo`,
+);
 
 const shutdown = async () => {
   await srv.close();
