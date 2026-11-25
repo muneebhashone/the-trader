@@ -1,4 +1,4 @@
-import type { Candle, Instrument, Quote } from '@trader/shared';
+import { type Candle, type Instrument, type Quote, isMarketOpen } from '@trader/shared';
 import { getJson, num } from './http.ts';
 import { type CandleRange, type MarketDataProvider, ProviderError } from './provider.ts';
 
@@ -105,4 +105,66 @@ export class OkxProvider implements MarketDataProvider {
     );
     return res.filter((q): q is Quote => !!q);
   }
+}
+
+/**
+ * Real-time "TradFi" perps on OKX (USDT-margined): metals (XAU, XAG, XPT, XPD, XCU) and energy (CL, BZ, NG).
+ * Real bid/ask, real traded volume, live funding, no API key. Bars outside the underlying market's session
+ * (the perps trade 24/7) are dropped so structure matches the real market. Yahoo stays as fallback and serves
+ * daily history from before each perp listed.
+ */
+export class OkxTradfiProvider extends OkxProvider {
+  // @ts-expect-error distinct id for health tracking
+  readonly id = 'okx-tradfi';
+  // @ts-expect-error serves non-crypto markets
+  readonly markets = ['forex' as const, 'commodity' as const];
+  private listed = new Map<string, number>();
+
+  canServe(inst: Instrument) {
+    return (inst.market === 'forex' || inst.market === 'commodity') && !!inst.sources.okx;
+  }
+
+  private async listTime(instId: string): Promise<number> {
+    const hit = this.listed.get(instId);
+    if (hit !== undefined) return hit;
+    const j = await getJson<any>(`https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId=${instId}`);
+    const t = Math.floor(num(j.data?.[0]?.listTime ?? 0) / 1000);
+    this.listed.set(instId, t);
+    return t;
+  }
+
+  async fetchCandles(inst: Instrument, tfSec: number, range: CandleRange): Promise<Candle[]> {
+    const listed = await this.listTime(inst.sources.okx!);
+    if ((range.to ?? Infinity) < listed + 30 * 86400) throw new ProviderError('okx-tradfi: range is before the perp listed');
+    if (range.from !== undefined && range.from < listed) {
+      if (tfSec >= 86400) throw new ProviderError('okx-tradfi: daily history before listing -> fallback');
+      range = { ...range, from: listed };
+    }
+    return (await super.fetchCandles(inst, tfSec, range)).filter((c) => inSession(inst, c.time, tfSec));
+  }
+
+  async fetchQuotes(insts: Instrument[]): Promise<Quote[]> {
+    const now = Date.now() / 1000;
+    return super.fetchQuotes(insts.filter((i) => isMarketOpen(i.session, now)));
+  }
+
+  /** live funding for the perp: rate per period and next funding time */
+  async fundingRate(inst: Instrument): Promise<{ rate: number; nextTime: number; intervalSec: number } | null> {
+    const j = await getJson<any>(`https://www.okx.com/api/v5/public/funding-rate?instId=${inst.sources.okx}`);
+    const d = j.data?.[0];
+    if (!d) return null;
+    const t = Math.floor(num(d.fundingTime) / 1000);
+    const n = Math.floor(num(d.nextFundingTime) / 1000);
+    return { rate: num(d.fundingRate), nextTime: t, intervalSec: n > t ? n - t : 8 * 3600 };
+  }
+}
+
+/** keep a bar if the underlying market is open at its start (daily bars: drop weekends) */
+function inSession(inst: Instrument, t: number, tfSec: number): boolean {
+  if (tfSec >= 86400) {
+    const day = new Date(t * 1000).getUTCDay();
+    return day !== 0 && day !== 6;
+  }
+  // an intraday bar counts if the market is open at any point inside it (check start, middle, end)
+  return [0, 0.5, 0.999].some((f) => isMarketOpen(inst.session, t + f * tfSec));
 }

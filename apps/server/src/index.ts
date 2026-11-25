@@ -20,6 +20,7 @@ import { openDb } from './db.ts';
 import { BRIDGE_DIR, SNAPSHOT_DIR, WEB_DIST, ensureDirs } from './paths.ts';
 import * as repo from './repo.ts';
 import { Bus } from './bus.ts';
+import { FinancingService } from './financing.ts';
 import { BrokerManager } from './brokers.ts';
 import { ReplayManager } from './replay.ts';
 import { Bridge } from './bridge.ts';
@@ -64,8 +65,22 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     noStreams: opts.noStreams,
     log: (m) => console.log(m),
   });
-  const brokers = new BrokerManager(hub, bus);
+  // live financing (OANDA swap, OKX funding); brokers resolve instruments through it
+  let brokersRef: BrokerManager | undefined;
+  const financing = new FinancingService(
+    hub,
+    () => [...repo.kvGet<string[]>('watchlist', DEFAULT_WATCHLIST), ...(brokersRef?.positionSymbols() ?? []), 'XAUUSD', 'XAGUSD', 'USOIL', 'UKOIL', 'NATGAS', 'COPPER', 'XPTUSD', 'XPDUSD'],
+    (m) => console.log(m),
+  );
+  const brokers = new BrokerManager(hub, bus, financing.resolve);
+  brokersRef = brokers;
   brokers.init();
+  if (!opts.noStreams) {
+    financing.start();
+    const bookTimer = setInterval(() => brokers.syncBooks(), 5000);
+    bookTimer.unref?.();
+    setTimeout(() => brokers.syncBooks(), 1500);
+  }
   const replay = new ReplayManager(hub, brokers, bus);
   const bridge = new Bridge(bus, brokers, replay, hub);
 
@@ -112,7 +127,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
 
   // instruments & data
   app.get('/api/instruments', async () => CATALOG);
-  app.get('/api/instrument/:symbol', async (req: any) => resolveInstrument(req.params.symbol));
+  app.get('/api/instrument/:symbol', async (req: any) => financing.resolve(req.params.symbol));
+  app.get('/api/financing', async () => ({ live: financing.snapshot(), lastError: financing.lastError }));
   app.get('/api/search', async (req: any) => hub.search(String(req.query.q ?? '')));
   app.get('/api/candles', async (req: any) => {
     const { symbol, tf = '1h' } = req.query;
@@ -416,6 +432,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       clearInterval(pushTimer);
       replay.pause();
       hub.stop();
+      financing.stop();
       bridge.stop();
       await app.close();
     },

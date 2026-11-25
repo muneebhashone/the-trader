@@ -9,6 +9,7 @@ import {
   computeStats,
   isMarketOpen,
   resolveInstrument,
+  type Instrument,
   uid,
 } from '@trader/shared';
 import * as repo from './repo.ts';
@@ -48,7 +49,32 @@ export class BrokerManager {
   constructor(
     private hub: MarketHub,
     private bus: Bus,
+    /** instrument resolver with live financing (FinancingService.resolve); falls back to the static catalog */
+    private instrument: (symbol: string) => Instrument = resolveInstrument,
   ) {}
+
+  /** keep real depth streaming for crypto symbols that are watched, held or have working orders */
+  private bookStops = new Map<string, () => void>();
+  syncBooks() {
+    const want = new Set<string>();
+    const add = (sym: string) => {
+      const i = resolveInstrument(sym);
+      if (i.market === 'crypto') want.add(i.symbol);
+    };
+    for (const s of this.hub.wantedSymbols()) add(s);
+    for (const b of this.brokers.values()) {
+      if (b.account.mode !== 'live') continue;
+      for (const s of b.positions.keys()) add(s);
+      for (const o of b.orders.values()) add(o.symbol);
+    }
+    for (const s of want) if (!this.bookStops.has(s)) this.bookStops.set(s, this.hub.subscribeBook(s, () => {}));
+    for (const [s, stop] of this.bookStops) if (!want.has(s)) { stop(); this.bookStops.delete(s); }
+  }
+
+  /** symbols with open positions on any account (financing must be live for these) */
+  positionSymbols(): string[] {
+    return [...new Set([...this.brokers.values()].flatMap((b) => [...b.positions.keys()]))];
+  }
 
   init() {
     let accounts = repo.listAccounts();
@@ -75,7 +101,8 @@ export class BrokerManager {
         time: meta.time ?? 0,
       },
       {
-        instrument: resolveInstrument,
+        instrument: (sym) => this.instrument(sym),
+        book: (sym) => this.hub.latestBook(sym),
         now: a.mode === 'live' ? () => this.now() : undefined,
         usdRate: (ccy) => {
           const d = this.hub.lastQuote(`${ccy}USD`) ?? this.hub.lastQuote(`${ccy}USDT`);

@@ -1,4 +1,4 @@
-import { CATALOG, type Candle, type Instrument, type Quote } from '@trader/shared';
+import { CATALOG, type Candle, type Instrument, type Quote, isMarketOpen } from '@trader/shared';
 import { getJson, num } from './http.ts';
 import { type CandleRange, type MarketDataProvider, type SearchResult, ProviderError } from './provider.ts';
 
@@ -81,16 +81,20 @@ export class YahooProvider implements MarketDataProvider {
         const last = num(m.regularMarketPrice);
         const prev = num(m.chartPreviousClose ?? m.previousClose);
         const half = inst.defaultSpread / 2;
+        const t = num(m.regularMarketTime) || Date.now() / 1000;
+        const lag = Math.round(Date.now() / 1000 - t);
         out.push({
           symbol: inst.symbol,
           bid: last - half,
           ask: last + half,
           last,
-          time: num(m.regularMarketTime) || Date.now() / 1000,
+          time: t,
           prevClose: prev,
           changePct: prev ? (last - prev) / prev : undefined,
           source: this.id,
           synthSpread: true,
+          // only meaningful while the market trades; a closed market's last price is just old, not delayed
+          ...(isMarketOpen(inst.session, Date.now() / 1000) && lag > 90 ? { delayedSec: lag } : {}),
         });
       }
     }

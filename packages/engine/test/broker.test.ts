@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { Broker, DEFAULT_SETTINGS, OrderError, sizeForRisk, riskReward, liquidationPrice } from '../src/index.ts';
-import { resolveInstrument, type Account, type BrokerEvent, type Quote, zonedToUtc } from '@trader/shared';
+import { Broker, type BrokerOptions, DEFAULT_SETTINGS, OrderError, sizeForRisk, riskReward, liquidationPrice } from '../src/index.ts';
+import { resolveInstrument, type Account, type BrokerEvent, type Instrument, type Quote, zonedToUtc } from '@trader/shared';
 
 let n = 0;
-function makeBroker(opts: { balance?: number; mode?: 'live' | 'replay'; slippage?: 'off' | 'realistic' | 'harsh'; swaps?: boolean } = {}) {
+function makeBroker(opts: { balance?: number; mode?: 'live' | 'replay'; slippage?: 'off' | 'realistic' | 'harsh'; swaps?: boolean; overrides?: Record<string, Partial<Instrument>>; book?: BrokerOptions['book'] } = {}) {
   const account: Account = {
     id: 'acc1',
     name: 'Test',
@@ -14,7 +14,8 @@ function makeBroker(opts: { balance?: number; mode?: 'live' | 'replay'; slippage
     settings: { ...DEFAULT_SETTINGS, slippage: opts.slippage ?? 'off', swaps: opts.swaps ?? true, defaultLeverage: { crypto: 1, forex: 100, stock: 1, commodity: 10 } },
   };
   const events: BrokerEvent[] = [];
-  const b = new Broker({ account }, { instrument: resolveInstrument, rng: () => 0.5, idGen: (p) => `${p}${++n}` });
+  const instrument = (sym: string) => ({ ...resolveInstrument(sym), ...(opts.overrides?.[resolveInstrument(sym).symbol] ?? {}) });
+  const b = new Broker({ account }, { instrument, book: opts.book, rng: () => 0.5, idGen: (p) => `${p}${++n}` });
   b.on((e) => events.push(e));
   return { b, events };
 }
@@ -42,13 +43,25 @@ describe('market orders & fees', () => {
     expect(b.positions.size).toBe(0);
   });
 
-  it('applies slippage against the trader', () => {
-    const { b } = makeBroker({ slippage: 'realistic' });
+  it('walks the real order book for market orders (size-weighted price)', () => {
+    const book = () => ({
+      time: Date.now(),
+      asks: [{ price: 50010, qty: 0.05 }, { price: 50020, qty: 0.05 }, { price: 50050, qty: 1 }],
+      bids: [{ price: 50000, qty: 0.05 }, { price: 49990, qty: 1 }],
+    });
+    const { b } = makeBroker({ slippage: 'realistic', book });
     b.onQuote(q('BTCUSDT', 50000, 50010));
     const o = b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1 });
-    expect(o.avgFillPrice!).toBeGreaterThan(50010);
-    const s = b.placeOrder({ symbol: 'BTCUSDT', side: 'sell', type: 'market', qty: 0.1 });
-    expect(s.avgFillPrice!).toBeLessThan(50000);
+    expect(o.avgFillPrice!).toBeCloseTo(50015, 6); // half at 50010, half at 50020
+    const s2 = b.placeOrder({ symbol: 'BTCUSDT', side: 'sell', type: 'market', qty: 0.1 });
+    expect(s2.avgFillPrice!).toBeCloseTo(49995, 6);
+  });
+
+  it('without a depth feed fills at exactly the real bid/ask (no random slippage)', () => {
+    const { b } = makeBroker({ slippage: 'realistic' });
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    expect(b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1 }).avgFillPrice).toBe(50010);
+    expect(b.placeOrder({ symbol: 'BTCUSDT', side: 'sell', type: 'market', qty: 0.1 }).avgFillPrice).toBe(50000);
   });
 
   it('rejects invalid input', () => {
@@ -266,27 +279,58 @@ describe('leverage and liquidation', () => {
 });
 
 describe('financing', () => {
-  it('charges forex swap at 17:00 New York, triple on Wednesday', () => {
-    const { b } = makeBroker();
+  // OANDA-style schedule: Wed counts triple, weekend days 0
+  const OANDA_DAYS = [0, 1, 1, 3, 1, 1, 0];
+
+  it('charges forex swap at 17:00 New York using the live rate and weekday schedule', () => {
+    const { b } = makeBroker({ overrides: { EURUSD: { financing: 'swap', swapLong: -0.0242, swapShort: 0.0041, swapDays: OANDA_DAYS } } });
     const tue = zonedToUtc(2025, 3, 4, 12, 0, 'America/New_York');
     b.onQuote({ symbol: 'EURUSD', bid: 1.1, ask: 1.1, last: 1.1, time: tue });
     b.placeOrder({ symbol: 'EURUSD', side: 'buy', type: 'market', qty: 100000 });
     const bal0 = b.account.balance;
     b.onQuote({ symbol: 'EURUSD', bid: 1.1, ask: 1.1, last: 1.1, time: tue + 6 * 3600 }); // Tue 18:00 NY
-    const daily = 110000 * (-0.035 / 365);
+    const daily = 110000 * (-0.0242 / 365);
     expect(b.account.balance - bal0).toBeCloseTo(daily, 6);
-    b.onQuote({ symbol: 'EURUSD', bid: 1.1, ask: 1.1, last: 1.1, time: tue + 30 * 3600 }); // Wed 18:00 NY
+    b.onQuote({ symbol: 'EURUSD', bid: 1.1, ask: 1.1, last: 1.1, time: tue + 30 * 3600 }); // Wed 18:00 NY: triple
     expect(b.account.balance - bal0).toBeCloseTo(daily * 4, 6);
   });
 
-  it('charges crypto funding only on leveraged positions', () => {
+  it('charges nothing when no real financing rate is available', () => {
     const { b } = makeBroker();
+    const tue = zonedToUtc(2025, 3, 4, 12, 0, 'America/New_York');
+    b.onQuote({ symbol: 'EURUSD', bid: 1.1, ask: 1.1, last: 1.1, time: tue });
+    b.placeOrder({ symbol: 'EURUSD', side: 'buy', type: 'market', qty: 100000 });
+    const bal0 = b.account.balance;
+    b.onQuote({ symbol: 'EURUSD', bid: 1.1, ask: 1.1, last: 1.1, time: tue + 30 * 3600 });
+    expect(b.account.balance - bal0).toBe(0);
+  });
+
+  it('charges crypto funding only on leveraged positions, at the live rate', () => {
     const t = Date.UTC(2025, 2, 4, 7, 0) / 1000;
+    const over = { BTCUSDT: { financing: 'funding' as const, fundingRate: 0.00005, fundingIntervalSec: 28800, nextFundingTime: Date.UTC(2025, 2, 4, 8, 0) / 1000 } };
+    const { b } = makeBroker({ overrides: over });
     b.onQuote({ symbol: 'BTCUSDT', bid: 50000, ask: 50000, last: 50000, time: t });
     b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1, leverage: 5 });
     const bal = b.account.balance;
     b.onQuote({ symbol: 'BTCUSDT', bid: 50000, ask: 50000, last: 50000, time: t + 3601 });
-    expect(b.account.balance - bal).toBeCloseTo(-5000 * 0.0001, 6);
+    expect(b.account.balance - bal).toBeCloseTo(-5000 * 0.00005, 6);
+
+    const { b: spot } = makeBroker({ overrides: over });
+    spot.onQuote({ symbol: 'BTCUSDT', bid: 50000, ask: 50000, last: 50000, time: t });
+    spot.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1 });
+    const sb = spot.account.balance;
+    spot.onQuote({ symbol: 'BTCUSDT', bid: 50000, ask: 50000, last: 50000, time: t + 3601 });
+    expect(spot.account.balance - sb).toBe(0);
+  });
+
+  it('stock margin interest accrues on the borrowed portion, /360', () => {
+    const { b } = makeBroker();
+    const t = zonedToUtc(2025, 3, 4, 10, 0, 'America/New_York');
+    b.onQuote({ symbol: 'AAPL', bid: 200, ask: 200, last: 200, time: t });
+    b.placeOrder({ symbol: 'AAPL', side: 'buy', type: 'market', qty: 10, leverage: 2 });
+    const bal = b.account.balance;
+    b.onQuote({ symbol: 'AAPL', bid: 200, ask: 200, last: 200, time: t + 7 * 3600 }); // past 16:00 NY
+    expect(b.account.balance - bal).toBeCloseTo(2000 * 0.5 * (-0.065 / 360), 6);
   });
 });
 
@@ -343,9 +387,9 @@ describe('serialization', () => {
 });
 
 describe('commodities', () => {
-  it('oil: 1 lot = 1000 barrels, $1 move = $1000, swap triple on Friday', () => {
-    const { b } = makeBroker();
-    const thu = zonedToUtc(2025, 3, 6, 12, 0, 'America/New_York');
+  it('oil: 1 lot = 1000 barrels, $1 move = $1000, perp funding every 8h', () => {
+    const thu = zonedToUtc(2025, 3, 6, 12, 0, 'America/New_York'); // 17:00 UTC
+    const { b } = makeBroker({ overrides: { USOIL: { financing: 'funding', fundingRate: 0.0001, fundingIntervalSec: 28800, nextFundingTime: Date.UTC(2025, 2, 7, 0, 0) / 1000 } } });
     b.onQuote({ symbol: 'USOIL', bid: 70, ask: 70, last: 70, time: thu });
     b.placeOrder({ symbol: 'USOIL', side: 'buy', type: 'market', qty: 1000, leverage: 10 });
     const pos = b.positions.get('USOIL')!;
@@ -353,11 +397,9 @@ describe('commodities', () => {
     const bal0 = b.account.balance;
     b.onQuote({ symbol: 'USOIL', bid: 71, ask: 71, last: 71, time: thu + 3600 });
     expect(b.summary().unrealizedPnl).toBeCloseTo(1000, 6);
-    b.onQuote({ symbol: 'USOIL', bid: 71, ask: 71, last: 71, time: thu + 6 * 3600 }); // Thu 18:00 NY: 1 day
-    const daily = 71000 * (-0.06 / 365);
-    expect(b.account.balance - bal0).toBeCloseTo(daily, 6);
-    b.onQuote({ symbol: 'USOIL', bid: 71, ask: 71, last: 71, time: thu + 30 * 3600 }); // Fri 18:00 NY: +3 days
-    expect(b.account.balance - bal0).toBeCloseTo(daily * 4, 6);
+    expect(b.account.balance - bal0).toBe(0); // no funding before 00:00 UTC
+    b.onQuote({ symbol: 'USOIL', bid: 71, ask: 71, last: 71, time: thu + 7 * 3600 + 1 }); // past 00:00 UTC
+    expect(b.account.balance - bal0).toBeCloseTo(-71000 * 0.0001, 6);
   });
 
   it('cents-quoted grains: corn 450.00¢ → 460.00¢ on 1 lot (5000 bu) = +$500', () => {

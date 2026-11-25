@@ -42,6 +42,14 @@ export function ReplayBar() {
         Jump
       </button>
       <span className="muted">{r.barsAdvanced} bars played</span>
+      {r.intrabar && r.intrabar.realBars + r.intrabar.syntheticBars > 0 && (
+        <span
+          className={r.intrabar.syntheticBars ? 'chip chip-down' : 'chip'}
+          title="How stops and targets fill inside each bar: real lower-timeframe bars (the actual order of highs and lows) or a generated open→low/high→close path when no finer history exists"
+        >
+          {r.intrabar.syntheticBars ? `${r.intrabar.syntheticBars} bars generated path` : `fills: real ${r.intrabar.tf} bars`}
+        </span>
+      )}
       {r.ended && <span className="warn">end of data</span>}
       {acc && (
         <span className="muted ml-auto">
