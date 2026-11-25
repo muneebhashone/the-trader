@@ -39,10 +39,16 @@ Run from the repo root (`your clone of the-trader`). All commands accept `--json
 | Indicators | `npm run -s trader -- indicators BTCUSDT 1h rsi,ema:50,atr --limit 20` |
 | Structure (swings, trend, ATR, clustered levels) | `npm run -s trader -- structure XAUUSD 4h` |
 | Fresh chart picture | `npm run -s trader -- snapshot BTCUSDT` → prints a PNG path. **Read the PNG** to see exactly what they see (drawings included). Works only for a symbol open on one of their charts. |
-| **Any chart, any range, as a picture (no app needed)** | `npm run -s trader -- render XAUUSD 4h --from 2025-04-22 --to 2025-07-24 --overlays bb,ema:50 --levels "auto,3509.9:2025 ATH" --out <png>` → prints the PNG path + overlay values + auto support/resistance. **Read the PNG.** Use it for multi-timeframe checks and historical ranges without touching the learner's screen. `--levels none\|auto\|P:label,...`, `--max-levels N`, `--highlight FROM..TO`. Intraday ≤30m only covers ~60 days for forex/gold. |
+| **Any chart, any range, as a picture (no app needed)** | `npm run -s trader -- render XAUUSD 4h --from 2025-04-22 --to 2025-07-24 --overlays bb,ema:50 --levels "auto,3509.9:2025 ATH" --out <png>` → prints the PNG path + overlay values + auto support/resistance. **Read the PNG.** Use it for multi-timeframe checks and historical ranges without touching the learner's screen. `--levels none\|auto\|P:label,...`, `--max-levels N`, `--highlight FROM..TO`. Intraday ≤30m only covers ~60 days for forex/gold (Yahoo fallback beyond TradingView's ~10 days of 1m / ~5 000 bars). |
 | Fixed-range volume profile | `npm run -s trader -- profile XAUUSD 1h --from 2026-11-20` → POC, VAH/VAL, HVN/LVN, position vs value. Draw it with `render ... --profile 2026-11-20`. |
 | Liquidity pools (equal highs/lows, swings) and sweeps | `npm run -s trader -- liquidity XAUUSD 1h --from 2026-11-01 --swing 4` → buy-/sell-side pools, untouched / swept-rejected / swept-accepted, distance in ATR. |
 | Trade-plan picture | `render` with `--zones "LO-HI:label:#hex;..."` and levels `P:label@entry\|sl\|tp\|poc`. |
+| TradingView technical ratings (MA / oscillators / summary, 1m … 1M) | `npm run -s trader -- ta XAUUSD`. A second opinion to compare with your own read; never a reason on its own. |
+| **Macro board** (DXY, US10Y/2Y + 2s10s curve, VIX, S&P/Nasdaq, gold, oil, USDJPY, BTC, BTC dominance; all real-time) | `npm run -s trader -- macro`. Run it before updating `desk/macro.md` or giving any market view. |
+| Top movers you can open in the app | `npm run -s trader -- movers stocks` (`crypto`, `forex`; `--kind gainers\|losers\|active\|volume`). Good for "what's moving" and spotting a mission setup. |
+| Any TradingView indicator | `npm run -s trader -- tv-indicator BTCUSDT 1h Volume@tv-basicstudies-241 --limit 5`. Built-in studies work anonymously; Pine (`STD;RSI`, `PUB;…`) needs `TV_SESSION`. For RSI/EMA/MACD/ATR/BB use `indicators` (local). |
+| Find a symbol | `npm run -s trader -- search palantir` |
+| Which feed serves what (and whether TradingView is connected) | `npm run -s trader -- feeds` |
 | Blow-up history | `npm run -s trader -- resets` |
 | Lesson progress | `npm run -s trader -- lessons` |
 | Validate files you wrote | `npm run -s trader -- inbox` |

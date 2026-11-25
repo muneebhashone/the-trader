@@ -3,7 +3,7 @@ import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
-import { MarketHub } from '@trader/data';
+import { MarketHub, type MoverKind, macroSnapshot, movers } from '@trader/data';
 import { OrderError } from '@trader/engine';
 import {
   type AccountMode,
@@ -17,6 +17,7 @@ import {
   tfSeconds,
 } from '@trader/shared';
 import { openDb } from './db.ts';
+import { tradingViewCredentials } from './secrets.ts';
 import { BRIDGE_DIR, SNAPSHOT_DIR, WEB_DIST, ensureDirs } from './paths.ts';
 import * as repo from './repo.ts';
 import { Bus } from './bus.ts';
@@ -61,6 +62,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     oandaEnv: process.env.OANDA_ENV || 'practice',
     alpacaKey: process.env.ALPACA_KEY_ID || undefined,
     alpacaSecret: process.env.ALPACA_SECRET || undefined,
+    tradingview: tradingViewCredentials(),
+    noTradingView: !!process.env.TRADER_NO_TRADINGVIEW,
     cache: { get: repo.cacheGet, put: repo.cachePut },
     noStreams: opts.noStreams,
     log: (m) => console.log(m),
@@ -142,6 +145,32 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     return { symbol: resolveInstrument(symbol).symbol, tf, ...r };
   });
   app.get('/api/quotes', async () => hub.allQuotes());
+
+  // TradingView extras for the coach and UI (ratings, macro board, movers, any TradingView indicator)
+  const tvOrThrow = () => {
+    if (!hub.tv) throw new HttpError(503, 'TradingView is disabled (TRADER_NO_TRADINGVIEW)');
+    return hub.tv;
+  };
+  app.get('/api/tv/technicals/:symbol', async (req: any) => tvOrThrow().technicals(resolveInstrument(req.params.symbol)));
+  app.get('/api/tv/macro', async () => macroSnapshot(tvOrThrow()));
+  app.get('/api/tv/movers', async (req: any) => {
+    const market = String(req.query.market ?? 'stocks');
+    const kind = String(req.query.kind ?? 'gainers');
+    if (!['stocks', 'crypto', 'forex'].includes(market)) throw new HttpError(400, 'market must be stocks, crypto or forex');
+    if (!['gainers', 'losers', 'active', 'volume'].includes(kind)) throw new HttpError(400, 'kind must be gainers, losers, active or volume');
+    return movers(tvOrThrow(), market as any, kind as MoverKind, Math.min(Number(req.query.limit ?? 15), 50));
+  });
+  app.get('/api/tv/indicator', async (req: any) => {
+    const { symbol, tf = '1h', id, count } = req.query ?? {};
+    if (!symbol || !id) throw new HttpError(400, 'symbol and id are required');
+    let inputs: Record<string, unknown> = {};
+    try {
+      inputs = req.query.inputs ? JSON.parse(String(req.query.inputs)) : {};
+    } catch {
+      throw new HttpError(400, 'inputs must be JSON');
+    }
+    return tvOrThrow().indicator(resolveInstrument(symbol), tfSeconds(String(tf)), String(id), inputs, Math.min(Number(count ?? 300), 5000));
+  });
   app.get('/api/feeds', async () => hub.status());
 
   // watchlist & kv
