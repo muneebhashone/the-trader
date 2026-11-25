@@ -21,3 +21,4 @@ _Last updated: 2026-11-22 PKT_
 
 ## Log
 - 2026-11-22: Regime set. Gold −9.5% w/w, BTC −12% w/w, both lowest in 14+ months; driven by Fed repricing + stock sell-off.
+- 2026-11-25: PCE (Oct) + GDP Q3 2nd est + claims at 18:30 PKT. Consensus core 3.2% y/y, 0.3% m/m; Dec hike ~97% priced. Nasdaq fut -2% (AI selling), DXY > 104, 10y eased to ~4.86%. BTC ETFs 6th straight outflow day (-$231M Tue). US early close 23:00 PKT; Thanksgiving Thu. Possible new US tariffs flagged (unconfirmed).

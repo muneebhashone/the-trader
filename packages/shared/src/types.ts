@@ -32,6 +32,8 @@ export interface Quote {
   changePct?: number;
   source?: string;
   synthSpread?: boolean;
+  /** feed lag in seconds when the source is not real-time (e.g. Yahoo CME futures ~600s) */
+  delayedSec?: number;
 }
 
 export interface InstrumentSources {
@@ -67,8 +69,22 @@ export interface Instrument {
   /** annual financing rates (fraction, negative = you pay) */
   swapLong: number;
   swapShort: number;
-  /** crypto perp funding per 8h (fraction, positive = longs pay) */
+  /** perp funding per funding period (fraction, positive = longs pay) */
   fundingRate?: number;
+  /**
+   * How positions are financed. Set from live sources at runtime (see apps/server/src/financing.ts):
+   * 'swap' = daily rollover at 17:00 NY using swapLong/swapShort and swapDays;
+   * 'funding' = perp funding at nextFundingTime every fundingIntervalSec using fundingRate;
+   * 'margin' = stock margin interest / borrow fee; 'none' = no real rate available, nothing charged.
+   */
+  financing?: 'swap' | 'funding' | 'margin' | 'none';
+  /** days charged per rollover, indexed by New York weekday (0 = Sun … 6 = Sat), e.g. Wed = 3 */
+  swapDays?: number[];
+  fundingIntervalSec?: number;
+  nextFundingTime?: number;
+  /** where the financing numbers came from and when, for display */
+  financingSource?: string;
+  financingAsOf?: number;
   session: SessionKind;
   sources: InstrumentSources;
 }

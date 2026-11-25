@@ -30,5 +30,7 @@ _Maintained by the coach. Rewrite to keep it current; keep it under ~60 lines._
 ## Interests noted
 - 2026-11-22: gold sell-off (macro drivers), BTC. Has XAUUSD 4h open. Coach annotations added for the Nov sell-off. Goal: see profit within ~3 months.
 
+- 2026-11-25: asked for day predictions; pushed for Bollinger Bands, multi-timeframe (1D/4H/1H/15m) and historical supports (Apr–Jul 2025). Likes confluence analysis with pictures. Told coach to build missing tools into the repo.
+
 ## Review history
 - (date — trades reviewed — key finding — next step)

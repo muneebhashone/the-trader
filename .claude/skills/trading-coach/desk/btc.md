@@ -30,3 +30,4 @@ Flips bullish on: reclaim 65,300 and hold, then a higher low; ETF flows turning 
 
 ## Log
 - 2026-11-22: Dossier opened. Calls #3, #4 logged.
+- 2026-11-25: Bounce stalled at 64,603 (Nov 23), short of 65,300. Lower highs on 4h, ~58.4k after PCE dip. Day calls #6, #7 logged.
