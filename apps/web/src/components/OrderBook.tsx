@@ -46,7 +46,8 @@ export function OrderBook() {
           {inst.market === 'crypto'
             ? 'Connecting to the order book…'
             : 'Forex and stocks trade across many venues, so there is no single public order book. You see the best bid and ask instead. The gap between them (the spread) is a cost you pay on every trade.'}
-          {q?.synthSpread && ' This free feed has no live bid/ask, so a typical spread is simulated around the real price.'}
+          {q?.synthSpread && ' This free feed has no live bid/ask, so the spread is indicative (a typical spread around the real price).'}
+          {q?.delayedSec ? ` Prices are about ${Math.max(1, Math.round(q.delayedSec / 60))} min delayed: no free real-time source exists for this market.` : ''}
         </p>
       </div>
     );

@@ -232,7 +232,17 @@ export function ChartPane({ index }: { index: number }) {
           if (cancelled) return;
           barsRef.current = r.history;
         } else {
-          const r = await get<{ candles: Candle[]; source: string }>(`/candles?symbol=${encodeURIComponent(inst.symbol)}&tf=${tf}&limit=1000`);
+          // retry: the server may be restarting (tsx watch) or a provider may be failing over
+          let r: { candles: Candle[]; source: string } | undefined;
+          for (let attempt = 0; ; attempt++) {
+            try {
+              r = await get<{ candles: Candle[]; source: string }>(`/candles?symbol=${encodeURIComponent(inst.symbol)}&tf=${tf}&limit=1000`);
+              break;
+            } catch (err) {
+              if (cancelled || attempt >= 5) throw err;
+              await new Promise((res) => setTimeout(res, 1000 * 2 ** attempt));
+            }
+          }
           if (cancelled) return;
           barsRef.current = r.candles;
           if (!r.candles.length) setError('No data for this symbol/timeframe.');
@@ -534,9 +544,14 @@ export function ChartPane({ index }: { index: number }) {
               Live
             </span>
           )}
+          {quote?.delayedSec && !isReplay && (
+            <span className="chip chip-down" title={`No free real-time source for this market: prices are ${Math.round(quote.delayedSec / 60)} min behind the exchange`}>
+              DELAYED ~{Math.max(1, Math.round(quote.delayedSec / 60))} min
+            </span>
+          )}
           {quote?.synthSpread && !isReplay && (
-            <span className="chip" title="This feed has no bid/ask; a typical spread is simulated around the real price">
-              sim. spread
+            <span className="chip" title="This feed has no bid/ask; the spread shown is indicative, not a real quote">
+              indicative spread
             </span>
           )}
         </div>

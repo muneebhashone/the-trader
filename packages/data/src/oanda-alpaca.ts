@@ -70,6 +70,29 @@ export class OandaProvider implements MarketDataProvider {
     }
     return out;
   }
+
+  /**
+   * Real financing for every instrument on the account: annual long/short rates and how many days each
+   * New York weekday's 17:00 rollover charges (0 = Sun … 6 = Sat). Keyed by OANDA name (EUR_USD).
+   */
+  async financingRates(): Promise<Map<string, { long: number; short: number; days: number[] }>> {
+    if (!this.accountId) {
+      const a = await this.get<any>('/v3/accounts');
+      this.accountId = a.accounts?.[0]?.id;
+      if (!this.accountId) throw new ProviderError('oanda: no account');
+    }
+    const j = await this.get<any>(`/v3/accounts/${this.accountId}/instruments`);
+    const WD: Record<string, number> = { SUNDAY: 0, MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6 };
+    const out = new Map<string, { long: number; short: number; days: number[] }>();
+    for (const i of j.instruments ?? []) {
+      const f = i.financing;
+      if (!f) continue;
+      const days = [0, 0, 0, 0, 0, 0, 0];
+      for (const d of f.financingDaysOfWeek ?? []) if (d.dayOfWeek in WD) days[WD[d.dayOfWeek]] = num(d.daysCharged);
+      out.set(i.name, { long: num(f.longRate), short: num(f.shortRate), days });
+    }
+    return out;
+  }
 }
 
 const ALP_TF: Record<number, string> = { 60: '1Min', 300: '5Min', 900: '15Min', 1800: '30Min', 3600: '1Hour', 14400: '4Hour', 86400: '1Day', 604800: '1Week' };

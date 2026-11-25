@@ -33,7 +33,7 @@ export function cryptoInstrument(base: string, quote = 'USDT', name?: string, pr
     takerFee: 0.0005,
     swapLong: 0,
     swapShort: 0,
-    fundingRate: 0.0001,
+    financing: 'none', // live OKX funding applied at runtime for leveraged positions
     session: 'crypto',
     sources: {
       binance: `${base}${quote}`,
@@ -58,19 +58,6 @@ const FX_SPREAD: Record<string, number> = {
   XAGUSD: 0.03,
 };
 
-// approximate annual financing (long, short) — mirrors typical retail broker swaps
-const FX_SWAP: Record<string, [number, number]> = {
-  EURUSD: [-0.035, 0.008],
-  GBPUSD: [-0.025, 0.002],
-  USDJPY: [0.03, -0.06],
-  AUDUSD: [-0.02, -0.005],
-  USDCAD: [-0.005, -0.02],
-  USDCHF: [0.02, -0.05],
-  NZDUSD: [-0.018, -0.006],
-  XAUUSD: [-0.055, 0.015],
-  XAGUSD: [-0.05, 0.01],
-};
-
 export const FX_CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'NZD', 'XAU', 'XAG', 'PKR', 'CNH', 'SGD', 'HKD', 'SEK', 'NOK', 'MXN', 'ZAR', 'TRY'];
 
 export function forexInstrument(base: string, quote: string, name?: string): Instrument {
@@ -81,7 +68,6 @@ export function forexInstrument(base: string, quote: string, name?: string): Ins
   const pipSize = base === 'XAU' ? 0.1 : base === 'XAG' ? 0.01 : jpy ? 0.01 : 0.0001;
   const lotSize = base === 'XAU' ? 100 : base === 'XAG' ? 5000 : 100000;
   const yahoo = base === 'XAU' ? 'GC=F' : base === 'XAG' ? 'SI=F' : `${symbol}=X`;
-  const swap = FX_SWAP[symbol] ?? [-0.02, -0.005];
   return {
     symbol,
     display: `${base}/${quote}`,
@@ -99,10 +85,11 @@ export function forexInstrument(base: string, quote: string, name?: string): Ins
     defaultSpread: FX_SPREAD[symbol] ?? (jpy ? 0.02 : 0.0002),
     makerFee: 0,
     takerFee: 0,
-    swapLong: swap[0],
-    swapShort: swap[1],
+    swapLong: 0,
+    swapShort: 0,
+    financing: 'none', // live OANDA swap (currencies) / OKX funding (metals) applied at runtime
     session: 'forex',
-    sources: { yahoo, oanda: `${base}_${quote}` },
+    sources: { yahoo, oanda: `${base}_${quote}`, ...(isMetal ? { okx: `${base}-USDT-SWAP` } : {}) },
   };
 }
 
@@ -125,8 +112,12 @@ export function stockInstrument(symbol: string, name?: string, spread = 0.01): I
     takerFee: 0,
     commissionPerShare: 0,
     minCommission: 0,
-    swapLong: -0.08, // margin interest on borrowed portion
-    swapShort: -0.003, // borrow fee
+    // Alpaca published fee schedule (docs.alpaca.markets "Margin and Short Selling", checked 2026-11-25):
+    // 6.50%/yr on the borrowed portion (non-elite, accrued /360); easy-to-borrow shorts carry no borrow fee.
+    swapLong: -0.065,
+    swapShort: 0,
+    financing: 'margin',
+    financingSource: 'Alpaca published schedule (6.50% margin, ETB shorts $0)',
     session: 'us_equity',
     sources: { yahoo: symbol, alpaca: symbol },
   };
@@ -141,6 +132,8 @@ interface CommoditySpec {
   symbol: string;
   name: string;
   yahoo: string;
+  /** OKX USDT perp for real-time quotes (same units as the futures) */
+  okx?: string;
   unit: string; // what one unit of quantity is (barrel, oz, bushel...)
   lot: number; // units per lot
   quote: 'USD' | 'USX';
@@ -149,22 +142,21 @@ interface CommoditySpec {
   spread: number;
   session: 'cme' | 'cbot_grains' | 'ice_softs';
   maxLeverage: number;
-  swap: [number, number];
 }
 
 export const COMMODITY_SPECS: CommoditySpec[] = [
-  { symbol: 'USOIL', name: 'Crude Oil WTI', yahoo: 'CL=F', unit: 'barrel', lot: 1000, quote: 'USD', precision: 2, tick: 0.01, spread: 0.03, session: 'cme', maxLeverage: 100, swap: [-0.06, -0.02] },
-  { symbol: 'UKOIL', name: 'Crude Oil Brent', yahoo: 'BZ=F', unit: 'barrel', lot: 1000, quote: 'USD', precision: 2, tick: 0.01, spread: 0.04, session: 'cme', maxLeverage: 100, swap: [-0.06, -0.02] },
-  { symbol: 'NATGAS', name: 'Natural Gas', yahoo: 'NG=F', unit: 'MMBtu', lot: 10000, quote: 'USD', precision: 3, tick: 0.001, spread: 0.005, session: 'cme', maxLeverage: 50, swap: [-0.1, -0.03] },
-  { symbol: 'COPPER', name: 'Copper', yahoo: 'HG=F', unit: 'lb', lot: 25000, quote: 'USD', precision: 4, tick: 0.0005, spread: 0.002, session: 'cme', maxLeverage: 50, swap: [-0.05, -0.02] },
-  { symbol: 'XPTUSD', name: 'Platinum', yahoo: 'PL=F', unit: 'oz', lot: 50, quote: 'USD', precision: 2, tick: 0.1, spread: 1.5, session: 'cme', maxLeverage: 100, swap: [-0.05, -0.01] },
-  { symbol: 'XPDUSD', name: 'Palladium', yahoo: 'PA=F', unit: 'oz', lot: 100, quote: 'USD', precision: 2, tick: 0.1, spread: 3, session: 'cme', maxLeverage: 50, swap: [-0.05, -0.01] },
-  { symbol: 'CORN', name: 'Corn', yahoo: 'ZC=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.5, session: 'cbot_grains', maxLeverage: 20, swap: [-0.06, -0.02] },
-  { symbol: 'WHEAT', name: 'Wheat', yahoo: 'ZW=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.75, session: 'cbot_grains', maxLeverage: 20, swap: [-0.06, -0.02] },
-  { symbol: 'SOYBEAN', name: 'Soybeans', yahoo: 'ZS=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.75, session: 'cbot_grains', maxLeverage: 20, swap: [-0.06, -0.02] },
-  { symbol: 'COFFEE', name: 'Coffee (Arabica)', yahoo: 'KC=F', unit: 'lb', lot: 37500, quote: 'USX', precision: 2, tick: 0.05, spread: 0.3, session: 'ice_softs', maxLeverage: 20, swap: [-0.06, -0.02] },
-  { symbol: 'SUGAR', name: 'Sugar #11', yahoo: 'SB=F', unit: 'lb', lot: 112000, quote: 'USX', precision: 2, tick: 0.01, spread: 0.03, session: 'ice_softs', maxLeverage: 20, swap: [-0.06, -0.02] },
-  { symbol: 'COCOA', name: 'Cocoa', yahoo: 'CC=F', unit: 'tonne', lot: 10, quote: 'USD', precision: 0, tick: 1, spread: 10, session: 'ice_softs', maxLeverage: 20, swap: [-0.06, -0.02] },
+  { symbol: 'USOIL', okx: 'CL-USDT-SWAP', name: 'Crude Oil WTI', yahoo: 'CL=F', unit: 'barrel', lot: 1000, quote: 'USD', precision: 2, tick: 0.01, spread: 0.03, session: 'cme', maxLeverage: 100 },
+  { symbol: 'UKOIL', okx: 'BZ-USDT-SWAP', name: 'Crude Oil Brent', yahoo: 'BZ=F', unit: 'barrel', lot: 1000, quote: 'USD', precision: 2, tick: 0.01, spread: 0.04, session: 'cme', maxLeverage: 100 },
+  { symbol: 'NATGAS', okx: 'NG-USDT-SWAP', name: 'Natural Gas', yahoo: 'NG=F', unit: 'MMBtu', lot: 10000, quote: 'USD', precision: 3, tick: 0.001, spread: 0.005, session: 'cme', maxLeverage: 50 },
+  { symbol: 'COPPER', okx: 'XCU-USDT-SWAP', name: 'Copper', yahoo: 'HG=F', unit: 'lb', lot: 25000, quote: 'USD', precision: 4, tick: 0.0005, spread: 0.002, session: 'cme', maxLeverage: 50 },
+  { symbol: 'XPTUSD', okx: 'XPT-USDT-SWAP', name: 'Platinum', yahoo: 'PL=F', unit: 'oz', lot: 50, quote: 'USD', precision: 2, tick: 0.1, spread: 1.5, session: 'cme', maxLeverage: 100 },
+  { symbol: 'XPDUSD', okx: 'XPD-USDT-SWAP', name: 'Palladium', yahoo: 'PA=F', unit: 'oz', lot: 100, quote: 'USD', precision: 2, tick: 0.1, spread: 3, session: 'cme', maxLeverage: 50 },
+  { symbol: 'CORN', name: 'Corn', yahoo: 'ZC=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.5, session: 'cbot_grains', maxLeverage: 20 },
+  { symbol: 'WHEAT', name: 'Wheat', yahoo: 'ZW=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.75, session: 'cbot_grains', maxLeverage: 20 },
+  { symbol: 'SOYBEAN', name: 'Soybeans', yahoo: 'ZS=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.75, session: 'cbot_grains', maxLeverage: 20 },
+  { symbol: 'COFFEE', name: 'Coffee (Arabica)', yahoo: 'KC=F', unit: 'lb', lot: 37500, quote: 'USX', precision: 2, tick: 0.05, spread: 0.3, session: 'ice_softs', maxLeverage: 20 },
+  { symbol: 'SUGAR', name: 'Sugar #11', yahoo: 'SB=F', unit: 'lb', lot: 112000, quote: 'USX', precision: 2, tick: 0.01, spread: 0.03, session: 'ice_softs', maxLeverage: 20 },
+  { symbol: 'COCOA', name: 'Cocoa', yahoo: 'CC=F', unit: 'tonne', lot: 10, quote: 'USD', precision: 0, tick: 1, spread: 10, session: 'ice_softs', maxLeverage: 20 },
 ];
 
 export function commodityInstrument(spec: CommoditySpec): Instrument {
@@ -185,10 +177,11 @@ export function commodityInstrument(spec: CommoditySpec): Instrument {
     defaultSpread: spec.spread,
     makerFee: 0,
     takerFee: 0,
-    swapLong: spec.swap[0],
-    swapShort: spec.swap[1],
+    swapLong: 0,
+    swapShort: 0,
+    financing: 'none', // live OKX funding applied at runtime where a perp exists
     session: spec.session,
-    sources: { yahoo: spec.yahoo },
+    sources: { yahoo: spec.yahoo, ...(spec.okx ? { okx: spec.okx } : {}) },
   };
 }
 

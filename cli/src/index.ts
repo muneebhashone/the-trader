@@ -19,10 +19,14 @@ import {
   formatTime,
   marketStructure,
   resolveInstrument,
+  tfSeconds,
 } from '@trader/shared';
+import { type RenderLevel, renderChart } from './render.ts';
+import { liquidityPools, volumeProfile } from './analysis.ts';
 import { openDb } from '@trader/server/db';
 import * as repo from '@trader/server/repo';
-import { CONTENT_DIR, INBOX_DIR, ROOT, STATE_FILE } from '../../apps/server/src/paths.ts';
+import { loadInfisicalSecrets } from '../../apps/server/src/secrets.ts';
+import { CONTENT_DIR, INBOX_DIR, ROOT, SNAPSHOT_DIR, STATE_FILE } from '../../apps/server/src/paths.ts';
 
 const PORT = Number(process.env.PORT ?? 4317);
 const API = `http://127.0.0.1:${PORT}/api`;
@@ -86,9 +90,22 @@ async function http<T>(method: string, p: string, body?: unknown): Promise<T> {
   return j as T;
 }
 
+let _hub: MarketHub | undefined;
 function hub() {
+  if (_hub) return _hub;
   openDb();
-  return new MarketHub({ noStreams: true, cache: { get: repo.cacheGet, put: repo.cachePut } });
+  // same feeds as the app: .env first, then Infisical (see apps/server/src/secrets.ts)
+  try { (process as any).loadEnvFile?.(path.join(ROOT, '.env')); } catch { /* no .env */ }
+  loadInfisicalSecrets((m) => process.stderr.write(m + '\n'));
+  _hub = new MarketHub({
+    noStreams: true,
+    cache: { get: repo.cacheGet, put: repo.cachePut },
+    oandaToken: process.env.OANDA_TOKEN || undefined,
+    oandaEnv: process.env.OANDA_ENV || 'practice',
+    alpacaKey: process.env.ALPACA_KEY_ID || undefined,
+    alpacaSecret: process.env.ALPACA_SECRET || undefined,
+  });
+  return _hub;
 }
 
 async function getCandles(symbol: string, tf: string) {
@@ -116,6 +133,14 @@ const HELP = `the-trader CLI (coach tools)
   indicators <SYMBOL> <tf> <list> [--limit N]   e.g. rsi,ema:50,sma:200,macd,atr,bb
   structure <SYMBOL> <tf> [--limit N]           Swing highs/lows, trend, ATR, key levels
   snapshot [SYMBOL]             Ask the open app to save a chart PNG (prints the path)
+  render <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--overlays bb,ema:50] [--levels auto|none|P1,P2:label]
+         [--highlight FROM..TO] [--profile FROM[..TO]] [--zones "LO-HI:label:#hex;..."] [--out file.png]
+                                Level syntax P:label or P:label@kind (kind: entry|sl|tp|poc|va|support|resistance).
+  profile <SYMBOL> <tf> --from DATE [--to DATE] [--bins 60]
+                                Fixed-range volume profile: POC, VAH/VAL (70%), HVN/LVN.
+  liquidity <SYMBOL> <tf> [--from DATE] [--swing 5]
+                                Liquidity pools (equal highs/lows, swings): side, touches, swept/rejected/accepted, distance in ATR.
+                                Headless chart PNG of any range (no app needed). Prints path + levels + overlay values.
   lessons                       Lesson & mission progress
   inbox                         Validate coach-inbox files and show errors
   paths                         Where everything lives
@@ -312,6 +337,127 @@ async function main() {
       const symbol = pos[0] ? resolveInstrument(pos[0]).symbol : '';
       const r = await http<{ file: string }>('POST', '/snapshot-request', { symbol, kind: 'coach' });
       return out(r, () => console.log(r.file));
+    }
+
+    case 'render': {
+      const [symbol, tf = '1d'] = pos;
+      if (!symbol) throw new Error('usage: render <SYMBOL> <tf> [--from] [--to]');
+      const inst = resolveInstrument(symbol);
+      const overlays = String(flags.overlays ?? 'bb').split(',').filter((x) => x && x !== 'none');
+      const warm = 250;
+      const from = parseTime(flags.from as string);
+      const to = parseTime(flags.to as string);
+      const want = Number(flags.limit ?? (from ? 5000 : 200));
+      const h = hub();
+      const r = await h.getCandles(inst.symbol, tf, { from: from ? from - warm * tfSeconds(tf) : undefined, to, limit: want + warm });
+      const calc = r.candles;
+      let candles = from ? calc.filter((c) => c.time >= from) : calc.slice(-want);
+      if (from) candles = candles.slice(0, want);
+      if (!candles.length) throw new Error(`no ${tf} data for ${inst.symbol} in that range (intraday history is limited; try a higher timeframe)`);
+      const levels: RenderLevel[] = [];
+      const lv = String(flags.levels ?? 'auto');
+      let auto: { price: number; touches: number; kind: string }[] = [];
+      if (lv === 'auto' || lv.startsWith('auto,')) {
+        // scale pivot strength + merge tolerance with the window, so a 1,500-bar 1h chart gives the same
+        // handful of meaningful levels as a 65-bar daily chart instead of a wall of noise
+        const a = atr(candles, 14);
+        const hiAll = Math.max(...candles.map((c) => c.high));
+        const loAll = Math.min(...candles.map((c) => c.low));
+        const rng = hiAll - loAll;
+        const w = Math.min(24, Math.max(3, Math.round(candles.length / 80)));
+        const tol = Math.max((a[a.length - 1] ?? 0) * 0.5, rng * 0.012);
+        const piv = findPivots(candles, w, w);
+        const cl: { price: number; touches: number }[] = [];
+        for (const x of piv.map((p) => p.price).sort((p, q) => p - q)) {
+          const l = cl.find((y) => Math.abs(y.price - x) <= tol);
+          if (l) { l.price = (l.price * l.touches + x) / (l.touches + 1); l.touches++; } else cl.push({ price: x, touches: 1 });
+        }
+        const last = candles[candles.length - 1].close;
+        const picked: { price: number; touches: number }[] = [];
+        for (const l of cl.filter((l) => l.touches >= 2).sort((p, q) => q.touches - p.touches)) {
+          if (picked.length >= Number(flags['max-levels'] ?? 6)) break;
+          if (picked.every((q) => Math.abs(q.price - l.price) > rng * 0.04)) picked.push(l);
+        }
+        // the window's extremes are always levels
+        for (const ext of [hiAll, loAll]) if (picked.every((q) => Math.abs(q.price - ext) > rng * 0.02)) picked.push({ price: ext, touches: 1 });
+        auto = picked.sort((p, q) => q.price - p.price)
+          .map((l) => ({ price: round(l.price, inst.pricePrecision) as number, touches: l.touches, kind: l.price <= last ? 'support' : 'resistance' }));
+        for (const l of auto) levels.push({ price: l.price, label: l.touches > 1 ? `${l.kind} ×${l.touches}` : l.price === round(Math.max(...candles.map((c) => c.high)), inst.pricePrecision) ? 'window high' : 'window low', kind: l.kind as any });
+      }
+      for (const part of lv.split(',').filter((x) => x && !['auto', 'none'].includes(x))) {
+        const [p, ...lab] = part.split(':');
+        const [label, kind] = (lab.join(':') || 'coach').split('@');
+        levels.push({ price: Number(p), label, kind: (kind as any) || 'coach' });
+      }
+      let highlight: { from: number; to: number; label?: string } | undefined;
+      if (typeof flags.highlight === 'string') {
+        const [a, b] = flags.highlight.split('..');
+        highlight = { from: parseTime(a)!, to: parseTime(b)!, label: `${a} → ${b}` };
+      }
+      let profile: Parameters<typeof renderChart>[0]['profile'];
+      if (typeof flags.profile === 'string') {
+        const [pa, pb] = flags.profile.split('..');
+        const pf = parseTime(pa)!;
+        const pt = pb ? parseTime(pb)! : Infinity;
+        const vp = volumeProfile(candles.filter((c) => c.time >= pf && c.time <= pt), Number(flags.bins ?? 60));
+        profile = { ...vp, from: pf };
+        levels.push({ price: round(vp.poc, inst.pricePrecision)!, label: 'POC', kind: 'poc' });
+        levels.push({ price: round(vp.vah, inst.pricePrecision)!, label: 'VAH', kind: 'va' });
+        levels.push({ price: round(vp.val, inst.pricePrecision)!, label: 'VAL', kind: 'va' });
+      }
+      const zones = typeof flags.zones === 'string'
+        ? flags.zones.split(';').filter(Boolean).map((z) => {
+            const [range, label, color] = z.split(':');
+            const [a, b] = range.split('-').map(Number);
+            return { lo: Math.min(a, b), hi: Math.max(a, b), label, color };
+          })
+        : undefined;
+      const title = (flags.title as string) || `${inst.symbol} · ${tf}${overlays.length ? ' · ' + overlays.join(' ') : ''}`;
+      const res = renderChart({ title, candles, calcCandles: calc, overlays, levels, highlight, profile, zones, precision: inst.pricePrecision });
+      const file = (flags.out as string) || path.join(SNAPSHOT_DIR, `render-${inst.symbol}-${tf}-${Date.now()}.png`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, res.png);
+      const lastC = candles[candles.length - 1];
+      return out(
+        { file, symbol: inst.symbol, tf, bars: candles.length, from: formatTime(candles[0].time), to: formatTime(lastC.time), last: lastC.close,
+          range: { high: Math.max(...candles.map((c) => c.high)), low: Math.min(...candles.map((c) => c.low)) }, overlays: res.legend, levels: auto },
+        () => { console.log(file); console.log(JSON.stringify({ bars: candles.length, overlays: res.legend, levels: auto })); },
+      );
+    }
+
+    case 'profile': {
+      const [symbol, tf = '1h'] = pos;
+      if (!symbol || !flags.from) throw new Error('usage: profile <SYMBOL> <tf> --from DATE [--to DATE] [--bins 60]');
+      const inst = resolveInstrument(symbol);
+      flags.limit = flags.limit ?? '5000';
+      const { candles } = await getCandles(inst.symbol, tf);
+      const from = parseTime(flags.from as string)!;
+      const vp = volumeProfile(candles.filter((c) => c.time >= from), Number(flags.bins ?? 60));
+      const d = inst.pricePrecision;
+      const last = candles[candles.length - 1].close;
+      return out({
+        symbol: inst.symbol, tf, from: formatTime(vp.from), to: formatTime(vp.to), bars: candles.filter((c) => c.time >= from).length,
+        range: { high: round(vp.high, d), low: round(vp.low, d) }, last: round(last, d),
+        poc: round(vp.poc, d), vah: round(vp.vah, d), val: round(vp.val, d),
+        position: last > vp.vah ? 'above value' : last < vp.val ? 'below value' : 'inside value',
+        hvn: vp.hvn.map((x) => round(x, d)), lvn: vp.lvn.map((x) => round(x, d)), binSize: round(vp.binSize, d),
+      });
+    }
+
+    case 'liquidity': {
+      const [symbol, tf = '1h'] = pos;
+      if (!symbol) throw new Error('usage: liquidity <SYMBOL> <tf> [--from DATE]');
+      const inst = resolveInstrument(symbol);
+      flags.limit = flags.limit ?? (flags.from ? '5000' : '500');
+      const { candles } = await getCandles(inst.symbol, tf);
+      const r = liquidityPools(candles, Number(flags.swing ?? 5));
+      const d = inst.pricePrecision;
+      const pools = r.pools.slice(0, Number(flags.max ?? 14)).map((p) => ({
+        side: p.side, price: round(p.price, d), touches: p.touches, formed: formatTime(p.lastTime), status: p.status,
+        sweptAt: p.sweptAt ? formatTime(p.sweptAt) : undefined, sweepExtreme: p.sweepExtreme ? round(p.sweepExtreme, d) : undefined,
+        distance: round(p.distance, d), distanceAtr: round(p.distanceAtr, 2),
+      }));
+      return out({ symbol: inst.symbol, tf, last: round(r.last, d), atr: round(r.atr, d), pools }, () => table(pools as any));
     }
 
     case 'lessons': {

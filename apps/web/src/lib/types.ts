@@ -42,6 +42,7 @@ export interface ReplayState {
   speed: number;
   barsAdvanced: number;
   ended: boolean;
+  intrabar?: { tf: string; realBars: number; syntheticBars: number };
 }
 
 export interface CoachState {
