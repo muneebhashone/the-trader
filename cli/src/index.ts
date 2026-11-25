@@ -4,7 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { MarketHub } from '@trader/data';
+import { MarketHub, type MoverKind, macroSnapshot, movers, ratingLabel } from '@trader/data';
 import {
   type Candle,
   type IndicatorType,
@@ -25,7 +25,7 @@ import { type RenderLevel, renderChart } from './render.ts';
 import { liquidityPools, volumeProfile } from './analysis.ts';
 import { openDb } from '@trader/server/db';
 import * as repo from '@trader/server/repo';
-import { loadInfisicalSecrets } from '../../apps/server/src/secrets.ts';
+import { loadInfisicalSecrets, tradingViewCredentials } from '../../apps/server/src/secrets.ts';
 import { CONTENT_DIR, INBOX_DIR, ROOT, SNAPSHOT_DIR, STATE_FILE } from '../../apps/server/src/paths.ts';
 
 const PORT = Number(process.env.PORT ?? 4317);
@@ -104,8 +104,16 @@ function hub() {
     oandaEnv: process.env.OANDA_ENV || 'practice',
     alpacaKey: process.env.ALPACA_KEY_ID || undefined,
     alpacaSecret: process.env.ALPACA_SECRET || undefined,
+    tradingview: tradingViewCredentials(),
+    noTradingView: !!process.env.TRADER_NO_TRADINGVIEW,
   });
   return _hub;
+}
+
+function tvProvider() {
+  const tv = hub().tv;
+  if (!tv) throw new Error('TradingView is disabled (TRADER_NO_TRADINGVIEW is set)');
+  return tv;
 }
 
 async function getCandles(symbol: string, tf: string) {
@@ -141,6 +149,15 @@ const HELP = `the-trader CLI (coach tools)
   liquidity <SYMBOL> <tf> [--from DATE] [--swing 5]
                                 Liquidity pools (equal highs/lows, swings): side, touches, swept/rejected/accepted, distance in ATR.
                                 Headless chart PNG of any range (no app needed). Prints path + levels + overlay values.
+  ta <SYMBOL>                   TradingView technical ratings (MA / oscillators / summary) for 1m … 1M
+  macro                         Cross-asset board: DXY, US10Y/2Y (+2s10s), VIX, S&P/Nasdaq CFDs, gold, oil, USDJPY, BTC, BTC.D
+  movers [stocks|crypto|forex] [--kind gainers|losers|active|volume] [--limit N]
+                                Liquid top movers you can open in the app
+  tv-indicator <SYMBOL> <tf> <ID> [--inputs '{"Length":21}'] [--limit N]
+                                Any TradingView indicator. Built-in studies (e.g. Volume@tv-basicstudies-241) work
+                                anonymously; Pine scripts (STD;RSI, PUB;…, USER;…) need TV_SESSION/TV_SIGNATURE.
+  search <TEXT>                 Find a symbol (catalog, Binance, TradingView, Yahoo)
+  feeds                         Which feed serves each market right now (needs the app server running)
   lessons                       Lesson & mission progress
   inbox                         Validate coach-inbox files and show errors
   paths                         Where everything lives
@@ -476,6 +493,85 @@ async function main() {
         table(rows);
         console.log(`\n${rows.filter((r) => r.status === 'completed').length}/${rows.length} lessons completed`);
         if (missions.length) console.log(`Missions/other: ${missions.map((m) => `${m.lessonId}=${m.status}`).join(', ')}`);
+      });
+    }
+
+    case 'ta': {
+      const sym = pos[0];
+      if (!sym) throw new Error('usage: ta <SYMBOL>');
+      const tv = tvProvider();
+      const r = await tv.technicals(resolveInstrument(sym));
+      return out(r, () => {
+        console.log(`${r.symbol} (${r.tv}) TradingView technical ratings, −1 strong sell … +1 strong buy`);
+        table(
+          ['1', '5', '15', '60', '240', '1D', '1W', '1M']
+            .filter((p) => r.periods[p])
+            .map((p) => ({ period: ({ '1': '1m', '5': '5m', '15': '15m', '60': '1h', '240': '4h' } as Record<string, string>)[p] ?? p, summary: r.periods[p].summary.toFixed(2), label: r.periods[p].label, MAs: `${r.periods[p].ma.toFixed(2)} ${ratingLabel(r.periods[p].ma)}`, oscillators: `${r.periods[p].oscillators.toFixed(2)} ${ratingLabel(r.periods[p].oscillators)}` })),
+        );
+      });
+    }
+
+    case 'macro': {
+      const m = await macroSnapshot(tvProvider());
+      return out(m, () => {
+        table(
+          m.rows.map((r) => ({
+            key: r.key,
+            name: r.name,
+            last: r.last === null ? 'n/a' : `${round(r.last, 4)}${r.unit ?? ''}`,
+            change: r.changePct === null ? '' : fmtPct(r.changePct),
+            feed: r.delayedSec ? `delayed ${Math.round(r.delayedSec / 60)}m` : 'real-time',
+          })),
+        );
+        if (m.curve2s10s !== null) console.log(`\nUS 2s10s curve: ${m.curve2s10s > 0 ? '+' : ''}${(m.curve2s10s * 100).toFixed(0)} bp${m.curve2s10s < 0 ? ' (inverted)' : ''}`);
+      });
+    }
+
+    case 'movers': {
+      const market = (pos[0] ?? 'stocks') as 'stocks' | 'crypto' | 'forex';
+      if (!['stocks', 'crypto', 'forex'].includes(market)) throw new Error('usage: movers [stocks|crypto|forex] [--kind gainers|losers|active|volume]');
+      const kind = String(flags.kind ?? 'gainers') as MoverKind;
+      if (!['gainers', 'losers', 'active', 'volume'].includes(kind)) throw new Error('--kind must be gainers, losers, active or volume');
+      const rows = await movers(tvProvider(), market, kind, Number(flags.limit ?? 15));
+      return out(rows, () =>
+        table(rows.map((r) => ({ symbol: r.symbol, name: (r.name ?? '').slice(0, 32), last: r.last ?? '', change: r.changePct === null ? '' : fmtPct(r.changePct), relVol: r.relativeVolume ? r.relativeVolume.toFixed(1) + 'x' : '' }))),
+      );
+    }
+
+    case 'tv-indicator': {
+      const [symbol, tf = '1h', id] = pos;
+      if (!symbol || !id) throw new Error('usage: tv-indicator <SYMBOL> <tf> <ID> [--inputs JSON] [--limit N]');
+      const limit = Number(flags.limit ?? 20);
+      const inputs = flags.inputs ? JSON.parse(String(flags.inputs)) : {};
+      const r = await tvProvider().indicator(resolveInstrument(symbol), tfSeconds(tf), id, inputs, Math.max(limit + 300, 300));
+      const res: any = r.result;
+      return out({
+        symbol: r.symbol,
+        tv: r.tv,
+        note: r.priceScale !== 1 ? `price-based values are in TradingView units; multiply by ${r.priceScale} for this app's quote` : undefined,
+        indicator: res.indicator?.description ?? id,
+        values: (res.values ?? []).slice(-limit).map((v: any) => ({ ...v, iso: new Date(v.$time * 1000).toISOString() })),
+        graphics: res.graphics && Object.entries(res.graphics).some(([k, v]) => k !== 'raw' && Array.isArray(v) && v.length) ? Object.fromEntries(Object.entries(res.graphics).filter(([k, v]) => k !== 'raw' && Array.isArray(v) && v.length).map(([k, v]) => [k, (v as unknown[]).slice(-limit)])) : undefined,
+        strategy: res.strategyReport?.performance && Object.keys(res.strategyReport.performance).length ? res.strategyReport.performance : undefined,
+      });
+    }
+
+    case 'search': {
+      const q = pos.join(' ');
+      if (!q) throw new Error('usage: search <TEXT>');
+      const rows = await hub().search(q);
+      return out(rows, () => table(rows.map((r) => ({ symbol: r.symbol, market: r.market, name: r.name, exchange: r.exchange ?? '' }))));
+    }
+
+    case 'feeds': {
+      const s = await http<any>('GET', '/feeds');
+      return out(s, () => {
+        table(Object.entries(s.providers).map(([id, p]: [string, any]) => ({ provider: id, ok: p.ok ? 'yes' : 'NO', active: p.active ? 'yes' : '', lastError: (p.lastError ?? '').slice(0, 70) })));
+        if (s.tradingview) {
+          const t = s.tradingview;
+          console.log(`\nTradingView: ${t.connected ? 'connected' : 'DISCONNECTED'}${t.authenticated ? ' (account)' : ' (anonymous)'}, ${t.quoteStreams} quote / ${t.barStreams} bar streams, ${t.reconnects} reconnects${t.lastError ? `, last error: ${t.lastError}` : ''}`);
+          for (const [sym, tv] of Object.entries(t.symbols)) console.log(`  ${sym.padEnd(9)} ${tv}`);
+        }
       });
     }
 

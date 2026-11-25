@@ -48,6 +48,12 @@ export class ProviderError extends Error {
   constructor(
     message: string,
     public readonly blocked = false,
+    /**
+     * Set when the provider is up but could not cover the whole request (an access/history limit, or a
+     * symbol it cannot list). The hub tries the next provider without marking this one down, and keeps these
+     * bars (native timeframe, ascending) if nobody does better.
+     */
+    public readonly partial?: Candle[],
   ) {
     super(message);
   }

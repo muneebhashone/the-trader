@@ -39,6 +39,7 @@ export function cryptoInstrument(base: string, quote = 'USDT', name?: string, pr
       binance: `${base}${quote}`,
       bybit: `${base}${quote}`,
       okx: `${base}-${quote}`,
+      tradingview: `BINANCE:${base}${quote}`,
     },
   };
 }
@@ -89,7 +90,8 @@ export function forexInstrument(base: string, quote: string, name?: string): Ins
     swapShort: 0,
     financing: 'none', // live OANDA swap (currencies) / OKX funding (metals) applied at runtime
     session: 'forex',
-    sources: { yahoo, oanda: `${base}_${quote}`, ...(isMetal ? { okx: `${base}-USDT-SWAP` } : {}) },
+    // TradingView: OANDA spot metals and FX (FXCM) currencies stream in real time without an account
+    sources: { yahoo, oanda: `${base}_${quote}`, tradingview: isMetal ? `OANDA:${symbol}` : `FX:${symbol}`, ...(isMetal ? { okx: `${base}-USDT-SWAP` } : {}) },
   };
 }
 
@@ -124,7 +126,7 @@ export function stockInstrument(symbol: string, name?: string, spread = 0.01): I
 }
 
 /**
- * Commodity CFDs priced from the front-month future on Yahoo.
+ * Commodity CFDs. Live prices come from real-time TradingView spot CFDs; Yahoo front-month futures are the fallback.
  * 1 lot = one standard exchange contract; min 0.01 lot.
  * quote 'USX' = US cents (grains, coffee, sugar are quoted in cents per unit).
  */
@@ -134,6 +136,11 @@ interface CommoditySpec {
   yahoo: string;
   /** OKX USDT perp for real-time quotes (same units as the futures) */
   okx?: string;
+  /**
+   * TradingView spot CFD that streams in real time without an account (the exchange futures are 10 min
+   * delayed there). Prices quoted in USD are rescaled to the instrument's quote (US cents) by the provider.
+   */
+  tv: string;
   unit: string; // what one unit of quantity is (barrel, oz, bushel...)
   lot: number; // units per lot
   quote: 'USD' | 'USX';
@@ -145,18 +152,18 @@ interface CommoditySpec {
 }
 
 export const COMMODITY_SPECS: CommoditySpec[] = [
-  { symbol: 'USOIL', okx: 'CL-USDT-SWAP', name: 'Crude Oil WTI', yahoo: 'CL=F', unit: 'barrel', lot: 1000, quote: 'USD', precision: 2, tick: 0.01, spread: 0.03, session: 'cme', maxLeverage: 100 },
-  { symbol: 'UKOIL', okx: 'BZ-USDT-SWAP', name: 'Crude Oil Brent', yahoo: 'BZ=F', unit: 'barrel', lot: 1000, quote: 'USD', precision: 2, tick: 0.01, spread: 0.04, session: 'cme', maxLeverage: 100 },
-  { symbol: 'NATGAS', okx: 'NG-USDT-SWAP', name: 'Natural Gas', yahoo: 'NG=F', unit: 'MMBtu', lot: 10000, quote: 'USD', precision: 3, tick: 0.001, spread: 0.005, session: 'cme', maxLeverage: 50 },
-  { symbol: 'COPPER', okx: 'XCU-USDT-SWAP', name: 'Copper', yahoo: 'HG=F', unit: 'lb', lot: 25000, quote: 'USD', precision: 4, tick: 0.0005, spread: 0.002, session: 'cme', maxLeverage: 50 },
-  { symbol: 'XPTUSD', okx: 'XPT-USDT-SWAP', name: 'Platinum', yahoo: 'PL=F', unit: 'oz', lot: 50, quote: 'USD', precision: 2, tick: 0.1, spread: 1.5, session: 'cme', maxLeverage: 100 },
-  { symbol: 'XPDUSD', okx: 'XPD-USDT-SWAP', name: 'Palladium', yahoo: 'PA=F', unit: 'oz', lot: 100, quote: 'USD', precision: 2, tick: 0.1, spread: 3, session: 'cme', maxLeverage: 50 },
-  { symbol: 'CORN', name: 'Corn', yahoo: 'ZC=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.5, session: 'cbot_grains', maxLeverage: 20 },
-  { symbol: 'WHEAT', name: 'Wheat', yahoo: 'ZW=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.75, session: 'cbot_grains', maxLeverage: 20 },
-  { symbol: 'SOYBEAN', name: 'Soybeans', yahoo: 'ZS=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.75, session: 'cbot_grains', maxLeverage: 20 },
-  { symbol: 'COFFEE', name: 'Coffee (Arabica)', yahoo: 'KC=F', unit: 'lb', lot: 37500, quote: 'USX', precision: 2, tick: 0.05, spread: 0.3, session: 'ice_softs', maxLeverage: 20 },
-  { symbol: 'SUGAR', name: 'Sugar #11', yahoo: 'SB=F', unit: 'lb', lot: 112000, quote: 'USX', precision: 2, tick: 0.01, spread: 0.03, session: 'ice_softs', maxLeverage: 20 },
-  { symbol: 'COCOA', name: 'Cocoa', yahoo: 'CC=F', unit: 'tonne', lot: 10, quote: 'USD', precision: 0, tick: 1, spread: 10, session: 'ice_softs', maxLeverage: 20 },
+  { symbol: 'USOIL', tv: 'TVC:USOIL', okx: 'CL-USDT-SWAP', name: 'Crude Oil WTI', yahoo: 'CL=F', unit: 'barrel', lot: 1000, quote: 'USD', precision: 2, tick: 0.01, spread: 0.03, session: 'cme', maxLeverage: 100 },
+  { symbol: 'UKOIL', tv: 'TVC:UKOIL', okx: 'BZ-USDT-SWAP', name: 'Crude Oil Brent', yahoo: 'BZ=F', unit: 'barrel', lot: 1000, quote: 'USD', precision: 2, tick: 0.01, spread: 0.04, session: 'cme', maxLeverage: 100 },
+  { symbol: 'NATGAS', tv: 'OANDA:NATGASUSD', okx: 'NG-USDT-SWAP', name: 'Natural Gas', yahoo: 'NG=F', unit: 'MMBtu', lot: 10000, quote: 'USD', precision: 3, tick: 0.001, spread: 0.005, session: 'cme', maxLeverage: 50 },
+  { symbol: 'COPPER', tv: 'OANDA:XCUUSD', okx: 'XCU-USDT-SWAP', name: 'Copper', yahoo: 'HG=F', unit: 'lb', lot: 25000, quote: 'USD', precision: 4, tick: 0.0005, spread: 0.002, session: 'cme', maxLeverage: 50 },
+  { symbol: 'XPTUSD', tv: 'OANDA:XPTUSD', okx: 'XPT-USDT-SWAP', name: 'Platinum', yahoo: 'PL=F', unit: 'oz', lot: 50, quote: 'USD', precision: 2, tick: 0.1, spread: 1.5, session: 'cme', maxLeverage: 100 },
+  { symbol: 'XPDUSD', tv: 'OANDA:XPDUSD', okx: 'XPD-USDT-SWAP', name: 'Palladium', yahoo: 'PA=F', unit: 'oz', lot: 100, quote: 'USD', precision: 2, tick: 0.1, spread: 3, session: 'cme', maxLeverage: 50 },
+  { symbol: 'CORN', tv: 'OANDA:CORNUSD', name: 'Corn', yahoo: 'ZC=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.5, session: 'cbot_grains', maxLeverage: 20 },
+  { symbol: 'WHEAT', tv: 'OANDA:WHEATUSD', name: 'Wheat', yahoo: 'ZW=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.75, session: 'cbot_grains', maxLeverage: 20 },
+  { symbol: 'SOYBEAN', tv: 'OANDA:SOYBNUSD', name: 'Soybeans', yahoo: 'ZS=F', unit: 'bushel', lot: 5000, quote: 'USX', precision: 2, tick: 0.25, spread: 0.75, session: 'cbot_grains', maxLeverage: 20 },
+  { symbol: 'COFFEE', tv: 'CAPITALCOM:COFFEE', name: 'Coffee (Arabica)', yahoo: 'KC=F', unit: 'lb', lot: 37500, quote: 'USX', precision: 2, tick: 0.05, spread: 0.3, session: 'ice_softs', maxLeverage: 20 },
+  { symbol: 'SUGAR', tv: 'OANDA:SUGARUSD', name: 'Sugar #11', yahoo: 'SB=F', unit: 'lb', lot: 112000, quote: 'USX', precision: 2, tick: 0.01, spread: 0.03, session: 'ice_softs', maxLeverage: 20 },
+  { symbol: 'COCOA', tv: 'CAPITALCOM:COCOA', name: 'Cocoa', yahoo: 'CC=F', unit: 'tonne', lot: 10, quote: 'USD', precision: 0, tick: 1, spread: 10, session: 'ice_softs', maxLeverage: 20 },
 ];
 
 export function commodityInstrument(spec: CommoditySpec): Instrument {
@@ -181,7 +188,7 @@ export function commodityInstrument(spec: CommoditySpec): Instrument {
     swapShort: 0,
     financing: 'none', // live OKX funding applied at runtime where a perp exists
     session: spec.session,
-    sources: { yahoo: spec.yahoo, ...(spec.okx ? { okx: spec.okx } : {}) },
+    sources: { yahoo: spec.yahoo, tradingview: spec.tv, ...(spec.okx ? { okx: spec.okx } : {}) },
   };
 }
 
