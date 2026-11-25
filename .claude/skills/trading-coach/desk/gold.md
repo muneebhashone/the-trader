@@ -14,6 +14,12 @@ Flips bullish only on: daily close > 3,880 **and** a higher low after it.
 - Below EMA50 (4,067) and EMA200 (4,279).
 - Analysts' support: 3,600–3,700 (already lost), 3,300–3,400.
 
+## Bollinger / historical confluence (2026-11-25)
+- Daily BB(20,2): upper 4,254 · mid 3,870 · lower 3,487. Price walking the lower band, bands widening → trend mode; in a trend the lower band is NOT support. First sign of exhaustion = a daily close back inside after closes below.
+- 2025 range (Apr 22–Jul 23 2025): ATH 3,509.9 (Apr 22 2025) · range top 3,438 · supports 3,378 / 3,306 / 3,246 · May low 3,123. Old ATH = today's floor test.
+- Confluence zone **3,487–3,510** (daily lower band + 2025 ATH + Fri low 3,503). Lose it on an hourly close → 3,438, then 3,378.
+- Charts: `npm run -s trader -- render XAUUSD <tf> --from ...`.
+
 ## What drives it now
 - Real yields and the dollar (both up: bearish).
 - Fed path: Dec hike priced; dots for 2027 are the swing factor.
@@ -29,3 +35,6 @@ Flips bullish only on: daily close > 3,880 **and** a higher low after it.
 
 ## Log
 - 2026-11-22: Dossier opened. Calls #1, #2 logged.
+- 2026-11-25: Bounce stalled at 3691 (Nov 23), $9 short of Call #1 target. Back to 3535, testing Fri low 3503. Day call #5 logged.
+- 2026-11-25 18:50: Core PCE 3.3% (hot). Gold 3,508 low on the print, sitting on 3,487–3,510 confluence (2025 ATH + daily lower BB + Fri low).
+- 2026-11-25 19:00: SSL sweep to 3496.3 on PCE, rejected. FRVP Nov 20→: POC 3621, VAH 3678, VAL 3555. Nov 10 leg FRVP: POC 3873, VAL 3616. Weekly plan + calls #10/#11.

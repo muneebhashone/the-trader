@@ -17,6 +17,7 @@ import {
   isMarketOpen,
   nextForexRollover,
   nextFunding,
+  zonedParts,
   nextStockRollover,
   rolloverDays,
   commodityRolloverDays,
@@ -32,6 +33,8 @@ export interface BrokerOptions {
   /** wall clock (live accounts). Replay accounts use quote time. */
   now?: () => number;
   idGen?: (prefix: string) => string;
+  /** latest live order book (price levels) for a symbol, if a real depth feed is streaming */
+  book?: (symbol: string) => { bids: { price: number; qty: number }[]; asks: { price: number; qty: number }[]; time: number } | undefined;
 }
 
 export interface BrokerState {
@@ -468,17 +471,47 @@ export class Broker {
     }
   }
 
+  /**
+   * Execution price for a taker fill. No randomness:
+   *  - live quote + real depth feed (crypto): walk the actual order book for the order size (size-weighted price)
+   *  - otherwise: the real quoted bid/ask (or the bar-path price in replay)
+   *  - 'off': the raw price; 'harsh': the real price plus one full spread (an explicit stress test, opt-in)
+   */
   private withSlippage(inst: Instrument, q: Quote, o: Order, price: number): number {
     const mode = this.account.settings.slippage;
     if (mode === 'off') return price;
-    const spread = Math.max(q.ask - q.bid, 0) || inst.defaultSpread;
-    const notional = this.notionalUsd(inst, o.qty, price);
-    let slip = spread * 0.25 * this.opts.rng() + price * 0.00001 * (notional / 10000);
-    if (mode === 'harsh') slip = slip * 3 + spread * 0.5;
-    slip = Math.min(slip, price * 0.01);
-    const raw = o.side === 'buy' ? price + slip : price - slip;
+    let px = price;
+    const live = (q.kind ?? 'live') === 'live';
+    const book = live ? this.opts.book?.(inst.symbol) : undefined;
+    const fresh = book && Math.abs(Date.now() - book.time) < 5000;
+    if (book && fresh) {
+      const levels = o.side === 'buy' ? book.asks : book.bids;
+      let left = o.qty - o.filledQty;
+      let cost = 0;
+      let got = 0;
+      for (const l of levels) {
+        if (left <= 0) break;
+        const take = Math.min(left, l.qty);
+        cost += take * l.price;
+        got += take;
+        left -= take;
+      }
+      // deeper than the visible book: remaining size at the worst visible level (never better than the quote)
+      if (left > 0 && levels.length) {
+        cost += left * levels[levels.length - 1].price;
+        got += left;
+      }
+      if (got > 0) {
+        const vwap = cost / got;
+        px = o.side === 'buy' ? Math.max(price, vwap) : Math.min(price, vwap);
+      }
+    }
+    if (mode === 'harsh') {
+      const spread = Math.max(q.ask - q.bid, 0) || inst.defaultSpread;
+      px = o.side === 'buy' ? px + spread : px - spread;
+    }
     const f = 10 ** inst.pricePrecision;
-    return o.side === 'buy' ? Math.ceil(raw * f - 1e-9) / f : Math.floor(raw * f + 1e-9) / f;
+    return o.side === 'buy' ? Math.ceil(px * f - 1e-9) / f : Math.floor(px * f + 1e-9) / f;
   }
 
   private increasingQty(symbol: string, side: 'buy' | 'sell', qty: number): number {
@@ -721,40 +754,59 @@ export class Broker {
   // ---------------------------------------------------------------- financing
 
   private scheduleRollover(inst: Instrument, pos: Position, t: number) {
-    if (inst.market === 'forex' || inst.market === 'commodity') this.nextRollover[pos.symbol] = nextForexRollover(t);
-    else if (inst.market === 'crypto') {
-      if (pos.leverage > 1) this.nextRollover[pos.symbol] = nextFunding(t);
-    } else this.nextRollover[pos.symbol] = nextStockRollover(t);
+    const model = inst.financing ?? 'none';
+    if (model === 'none') {
+      delete this.nextRollover[pos.symbol];
+      return;
+    }
+    if (model === 'funding') {
+      // spot crypto (no leverage) has no funding; perps and CFD-style metals/energy always do
+      if (inst.market === 'crypto' && pos.leverage <= 1) return;
+      this.nextRollover[pos.symbol] = this.nextFundingAfter(inst, t);
+    } else if (model === 'swap') this.nextRollover[pos.symbol] = nextForexRollover(t);
+    else this.nextRollover[pos.symbol] = nextStockRollover(t);
+  }
+
+  private nextFundingAfter(inst: Instrument, t: number): number {
+    const iv = inst.fundingIntervalSec ?? 28800;
+    const anchor = inst.nextFundingTime;
+    if (anchor === undefined) return nextFunding(t);
+    if (anchor > t) return anchor - Math.floor((anchor - t - 1) / iv) * iv;
+    return anchor + (Math.floor((t - anchor) / iv) + 1) * iv;
   }
 
   private applyRollovers(t: number) {
     if (!this.account.settings.swaps) return;
     for (const pos of this.positions.values()) {
-      let next = this.nextRollover[pos.symbol];
-      if (next === undefined) continue;
       const inst = this.inst(pos.symbol);
+      let next: number | undefined = this.nextRollover[pos.symbol];
+      if (next === undefined) {
+        // live financing may arrive after the position opened
+        this.scheduleRollover(inst, pos, t);
+        continue;
+      }
       let guard = 0;
       while (next !== undefined && t >= next && guard++ < 1000) {
         const notional = this.notionalUsd(inst, pos.qty, this.markPrice(pos));
         let amount = 0;
         let label = '';
-        if (inst.market === 'forex') {
-          const days = rolloverDays(next);
+        const model = inst.financing ?? 'none';
+        if (model === 'none') {
+          next = undefined;
+        } else if (model === 'swap') {
+          const wd = zonedParts(next, 'America/New_York').weekday;
+          const days = inst.swapDays ? inst.swapDays[wd] ?? 0 : inst.market === 'commodity' ? commodityRolloverDays(next) : rolloverDays(next);
           amount = notional * ((pos.qty > 0 ? inst.swapLong : inst.swapShort) / 365) * days;
           label = 'swap';
           next = nextForexRollover(next);
-        } else if (inst.market === 'commodity') {
-          const days = commodityRolloverDays(next);
-          amount = notional * ((pos.qty > 0 ? inst.swapLong : inst.swapShort) / 365) * days;
-          label = 'swap';
-          next = nextForexRollover(next);
-        } else if (inst.market === 'crypto') {
+        } else if (model === 'funding') {
           amount = -Math.sign(pos.qty) * notional * (inst.fundingRate ?? 0);
           label = 'funding';
-          next = nextFunding(next);
+          next = this.nextFundingAfter(inst, next);
         } else {
-          if (pos.qty > 0) amount = notional * (1 - 1 / pos.leverage) * (inst.swapLong / 365);
-          else amount = notional * (inst.swapShort / 365);
+          // stock margin: interest on the borrowed portion only (Alpaca accrues on a 360-day year)
+          if (pos.qty > 0) amount = notional * (1 - 1 / pos.leverage) * (inst.swapLong / 360);
+          else amount = notional * (inst.swapShort / 360);
           label = pos.qty > 0 ? 'margin interest' : 'borrow fee';
           next = nextStockRollover(next);
         }
@@ -769,7 +821,8 @@ export class Broker {
           this.emit({ type: 'balance', balance: this.account.balance, reason: label, amount, symbol: pos.symbol });
         }
       }
-      this.nextRollover[pos.symbol] = next!;
+      if (next === undefined) delete this.nextRollover[pos.symbol];
+      else this.nextRollover[pos.symbol] = next;
     }
   }
 

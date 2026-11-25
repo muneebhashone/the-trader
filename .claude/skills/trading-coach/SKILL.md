@@ -39,6 +39,10 @@ Run from the repo root (`C:\Users\themuneebh\repos\the-trader`). All commands ac
 | Indicators | `npm run -s trader -- indicators BTCUSDT 1h rsi,ema:50,atr --limit 20` |
 | Structure (swings, trend, ATR, clustered levels) | `npm run -s trader -- structure XAUUSD 4h` |
 | Fresh chart picture | `npm run -s trader -- snapshot BTCUSDT` → prints a PNG path. **Read the PNG** to see exactly what they see (drawings included). Works only for a symbol open on one of their charts. |
+| **Any chart, any range, as a picture (no app needed)** | `npm run -s trader -- render XAUUSD 4h --from 2025-04-22 --to 2025-07-24 --overlays bb,ema:50 --levels "auto,3509.9:2025 ATH" --out <png>` → prints the PNG path + overlay values + auto support/resistance. **Read the PNG.** Use it for multi-timeframe checks and historical ranges without touching the learner's screen. `--levels none\|auto\|P:label,...`, `--max-levels N`, `--highlight FROM..TO`. Intraday ≤30m only covers ~60 days for forex/gold. |
+| Fixed-range volume profile | `npm run -s trader -- profile XAUUSD 1h --from 2026-11-20` → POC, VAH/VAL, HVN/LVN, position vs value. Draw it with `render ... --profile 2026-11-20`. |
+| Liquidity pools (equal highs/lows, swings) and sweeps | `npm run -s trader -- liquidity XAUUSD 1h --from 2026-11-01 --swing 4` → buy-/sell-side pools, untouched / swept-rejected / swept-accepted, distance in ATR. |
+| Trade-plan picture | `render` with `--zones "LO-HI:label:#hex;..."` and levels `P:label@entry\|sl\|tp\|poc`. |
 | Blow-up history | `npm run -s trader -- resets` |
 | Lesson progress | `npm run -s trader -- lessons` |
 | Validate files you wrote | `npm run -s trader -- inbox` |
@@ -46,6 +50,8 @@ Run from the repo root (`C:\Users\themuneebh\repos\the-trader`). All commands ac
 If the server isn't running, `state`/`snapshot`/`quote` fail; trades/stats/candles still work offline. Tell them to run `npm run dev` if you need live state.
 
 **The Desk (`desk/`, next to this file) is your market memory.** For any question about a market, asset, news or "what do you think": read `desk/README.md` rules, `desk/macro.md`, the asset's dossier (`desk/<asset>.md`, create one if missing), and open calls in `desk/calls-log.md` — score any that resolved before answering. Then refresh with CLI data + a news search, answer with a real view (probability, invalidation, reasoning), and update the dossier, macro and calls log. The learner wants an expert buddy with judgment and opinions, not just statistics — but every view is probabilistic, has an invalidation level, and is scored.
+
+**Missing a tool? Build it.** The repo is the coach's own body (CLI in `cli/src/`, renderer in `cli/src/render.ts`, shared indicators in `packages/shared/src/indicators.ts`). If a coaching task needs something the CLI can't do, add it, type-check (`npx tsc -p cli`), document it in this table, then use it.
 
 Also read `learner-profile.md` (next to this file) at the start of every coaching interaction, and **update it** at the end when you learned something new (recurring mistake, improvement, preference, goal). Keep it short and current — rewrite, don't append forever.
 
@@ -142,4 +148,5 @@ Answer briefly, tie it to their chart or trades when possible (pull data first),
 - US stocks: 09:30–16:00 New York = 19:30–02:00 PKT (18:30–01:00 during US daylight time). Overnight gaps skip stops.
 - Leverage doesn't change risk per trade if size is based on the stop — it changes how close liquidation is. Effective exposure (notional ÷ equity) is what matters; the app flags > 10×.
 - Journal flags: `no_stop`, `stop_added_late`, `stop_moved_away`, `risk_over_2pct`, `revenge_size`, `liquidated`, `high_leverage`, `averaged_down`.
+- **Feeds (all real-time unless noted):** forex + gold/silver **OANDA** (spot, real bid/ask; tick volume); energy/metals (USOIL, UKOIL, NATGAS, COPPER, XPT, XPD) **OKX perps** (session-filtered); US stocks **Alpaca IEX** (real bid/ask from one venue); crypto **Binance**. Grains/softs (CORN, WHEAT, SOYBEAN, COFFEE, SUGAR, COCOA) = Yahoo, **~10 min delayed + indicative spread + no financing** (badged in the app). Financing is live: OANDA swap (FX), OKX funding (metals/energy/leveraged crypto), Alpaca published margin 6.50% (stocks); `curl localhost:4317/api/financing`. Fills walk the real Binance book for crypto, else the real bid/ask; replay uses real 1m sub-bars (state.intrabar). Keys load from Infisical (`.infisical.json`, `apps/server/src/secrets.ts`).
 - Yahoo-fed forex/stocks have a **synthetic** spread (no real bid/ask); crypto bid/ask is real Binance.

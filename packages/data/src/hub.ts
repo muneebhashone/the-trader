@@ -11,7 +11,7 @@ import {
   tfSeconds,
 } from '@trader/shared';
 import { BinanceProvider } from './binance.ts';
-import { BybitProvider, OkxProvider } from './bybit-okx.ts';
+import { BybitProvider, OkxTradfiProvider, OkxProvider } from './bybit-okx.ts';
 import { AlpacaProvider, OandaProvider } from './oanda-alpaca.ts';
 import type { MarketDataProvider, OrderBook, SearchResult } from './provider.ts';
 import { YahooProvider } from './yahoo.ts';
@@ -59,6 +59,7 @@ export class MarketHub {
   private pollTimers: NodeJS.Timeout[] = [];
   private candleSubs = new Map<string, CandleSub>();
   private bookSubs = new Map<string, { listeners: Set<(b: OrderBook) => void>; stop: () => void }>();
+  private lastBooks = new Map<string, OrderBook>();
   private binance: BinanceProvider;
   private cryptoStreamProvider: string | null = null;
   private log: (m: string) => void;
@@ -69,11 +70,13 @@ export class MarketHub {
     const yahoo = new YahooProvider();
     const forex: MarketDataProvider[] = [];
     if (opts.oandaToken) forex.push(new OandaProvider(opts.oandaToken, opts.oandaEnv));
+    const tradfi = new OkxTradfiProvider();
+    forex.push(tradfi);
     forex.push(yahoo);
     const stock: MarketDataProvider[] = [];
     if (opts.alpacaKey && opts.alpacaSecret) stock.push(new AlpacaProvider(opts.alpacaKey, opts.alpacaSecret));
     stock.push(yahoo);
-    this.providers = { crypto: [this.binance, new BybitProvider(), new OkxProvider()], forex, stock, commodity: [yahoo] };
+    this.providers = { crypto: [this.binance, new BybitProvider(), new OkxProvider()], forex, stock, commodity: [tradfi, yahoo] };
     for (const list of Object.values(this.providers)) for (const p of list) this.health.set(p.id, { ok: true });
   }
 
@@ -194,6 +197,10 @@ export class MarketHub {
     if (!changed || this.opts.noStreams) return;
     this.restartCryptoStream();
     this.pollNonStreaming(true).catch(() => {});
+  }
+
+  wantedSymbols(): string[] {
+    return [...this.wanted];
   }
 
   private wantedInsts(market?: Market) {
@@ -361,7 +368,10 @@ export class MarketHub {
       const listeners = new Set<(b: OrderBook) => void>();
       let stop = () => {};
       if (!this.opts.noStreams && inst.market === 'crypto' && this.healthy(this.binance)) {
-        stop = this.binance.streamBook(inst, (b) => listeners.forEach((l) => l(b)));
+        stop = this.binance.streamBook(inst, (b) => {
+          this.lastBooks.set(inst.symbol, { ...b, time: Date.now() });
+          listeners.forEach((l) => l(b));
+        });
       } else if (!this.opts.noStreams && inst.market === 'crypto') {
         // backup: synthesize top of book from quotes
       }
@@ -376,8 +386,14 @@ export class MarketHub {
       if (!x.listeners.size) {
         x.stop();
         this.bookSubs.delete(inst.symbol);
+        this.lastBooks.delete(inst.symbol);
       }
     };
+  }
+
+  /** latest streamed depth for a symbol (only while someone is subscribed) */
+  latestBook(symbol: string): OrderBook | undefined {
+    return this.lastBooks.get(resolveInstrument(symbol).symbol);
   }
 
   // ------------------------------------------------------------ search & status
