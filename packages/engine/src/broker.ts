@@ -92,6 +92,14 @@ export class Broker {
   private opts: Required<Pick<BrokerOptions, 'instrument' | 'rng' | 'idGen'>> & BrokerOptions;
   /** open trade notional snapshot (for revenge-size detection) */
   private tradeNotional = new Map<string, number>();
+  /**
+   * Positions held outside this broker's linear book on the same account (e.g. the options book):
+   * their unrealised P&L joins equity and their margin joins used margin, so buying power, the margin
+   * check on new orders and the margin level all see them.
+   */
+  overlay?: () => { unrealized: number; margin: number };
+  /** called when the account is reset, so external books clear with it */
+  onReset?: () => void;
   discipline: Discipline = { day: -1, dayStartEquity: 0, tradesToday: 0, lossStreak: 0, lastLossAt: 0 };
   /** execution algos (TWAP/VWAP parents) by id; finished ones stay until the next restart for reporting */
   algos = new Map<string, AlgoOrder>();
@@ -180,6 +188,11 @@ export class Broker {
     for (const p of this.positions.values()) {
       upnl += this.unrealized(p);
       used += this.positionMargin(p);
+    }
+    if (this.overlay) {
+      const o = this.overlay();
+      upnl += o.unrealized;
+      used += o.margin;
     }
     const equity = this.account.balance + upnl;
     return {
@@ -1002,6 +1015,45 @@ export class Broker {
     }
   }
 
+  // ---------------------------------------------------------------- external books
+
+  /** Credit (+) or debit (−) cash from a book outside the linear one (option premium, settlement, fees). */
+  adjustBalance(amount: number, reason: string, symbol?: string) {
+    if (!Number.isFinite(amount) || amount === 0) return;
+    this.account.balance += amount;
+    this.emit({ type: 'balance', balance: this.account.balance, reason, amount, symbol });
+  }
+
+  /**
+   * Deliver underlying at an exact price — option exercise or assignment. Fills through the normal path
+   * (position, trade, fees, margin check) at `price`, with no slippage. Returns false if the margin check
+   * refused it (the caller then settles in cash).
+   */
+  deliver(symbol: string, side: 'buy' | 'sell', qty: number, price: number): boolean {
+    const inst = this.inst(symbol);
+    const q = roundQty(qty, inst.qtyStep);
+    if (!(q > 0)) return false;
+    const t = this.now();
+    const o: Order = {
+      id: this.opts.idGen('o_'),
+      accountId: this.account.id,
+      symbol: inst.symbol,
+      side,
+      type: 'market',
+      qty: q,
+      tif: 'GTC',
+      status: 'open',
+      kind: 'entry',
+      filledQty: 0,
+      createdAt: t,
+      updatedAt: t,
+    };
+    this.orders.set(o.id, o);
+    this.fill(o, price, 'taker');
+    this.orders.delete(o.id);
+    return o.status !== 'rejected';
+  }
+
   // ---------------------------------------------------------------- lifecycle
 
   /** Close everything at the current mark (no slippage/fees) – used by reset and replay end. */
@@ -1025,6 +1077,7 @@ export class Broker {
 
   reset(balance?: number) {
     this.flatten('reset');
+    this.onReset?.();
     this.account.balance = balance ?? this.account.startingBalance;
     if (balance) this.account.startingBalance = balance;
     this.lastClosed = undefined;

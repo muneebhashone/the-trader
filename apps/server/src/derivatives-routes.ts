@@ -1,0 +1,187 @@
+/**
+ * Derivatives API: option chains / smiles / surface (Deribit + Yahoo), futures curves (Deribit + Yahoo contract
+ * months), a payoff calculator, and paper options trading on live accounts through the engine's OptionsBook.
+ */
+import type { FastifyInstance } from 'fastify';
+import { futuresCurve, optionChain } from '@trader/data';
+import { OptionsBook, OrderError, type OptionsState } from '@trader/engine';
+import { type FuturesQuote, type OptionContract, type OptionQuote, buildSmile, parseLegs, parseOption, payoff, termStructure, volSurface } from '@trader/shared';
+import type { MarketHub } from '@trader/data';
+import type { BrokerManager } from './brokers.ts';
+import type { Bus } from './bus.ts';
+import * as repo from './repo.ts';
+
+type Chain = Awaited<ReturnType<typeof optionChain>>;
+
+export interface DerivativesDeps {
+  brokers: BrokerManager;
+  hub: MarketHub;
+  bus: Bus;
+  acct: (id?: string) => string;
+}
+
+const ymd = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
+
+export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
+  // ------------------------------------------------------------ market data caches
+  const chains = new Map<string, { at: number; data?: Chain; loading?: Promise<Chain> }>();
+  const ttl = (root: string) => (/^(BTC|ETH|SOL|XRP)$/.test(root) ? 30_000 : 90_000);
+  const chain = (root: string, fresh = false): Promise<Chain> => {
+    const r = root.toUpperCase().replace(/USDT?$/, '');
+    const hit = chains.get(r);
+    if (hit?.data && !fresh && Date.now() - hit.at < ttl(r)) return Promise.resolve(hit.data);
+    if (hit?.loading) return hit.loading;
+    const loading = optionChain(r, { expiries: 10 })
+      .then((data) => (chains.set(r, { at: Date.now(), data }), data))
+      .catch((e) => {
+        chains.set(r, { at: hit?.at ?? 0, data: hit?.data });
+        throw e;
+      });
+    chains.set(r, { ...hit, at: hit?.at ?? 0, loading });
+    return loading;
+  };
+  const curves = new Map<string, { at: number; data: FuturesQuote[] }>();
+  const curve = async (root: string) => {
+    const r = root.toUpperCase();
+    const hit = curves.get(r);
+    if (hit && Date.now() - hit.at < 60_000) return hit.data;
+    const data = await futuresCurve(r);
+    curves.set(r, { at: Date.now(), data });
+    return data;
+  };
+  /** synchronous lookups for the book (stale-while-revalidate) */
+  const quoteOf = (symbol: string): OptionQuote | undefined => {
+    const c = parseOption(symbol);
+    if (!c) return undefined;
+    return chains.get(c.root)?.data?.quotes.find((q) => q.contract.symbol === c.symbol);
+  };
+  const spotOf = (underlying: string): number | undefined => {
+    const q = d.hub.lastQuote(underlying);
+    if (q) return (q.bid + q.ask) / 2;
+    const root = underlying.replace(/USDT$/, '');
+    return chains.get(root)?.data?.spot || undefined;
+  };
+
+  // ------------------------------------------------------------ books (one per live account)
+  const books = new Map<string, OptionsBook>();
+  const save = (id: string) => {
+    const b = books.get(id);
+    if (b) repo.kvSet(`options:${id}`, b.serialize());
+  };
+  const bookFor = (accountId: string): OptionsBook => {
+    const hit = books.get(accountId);
+    if (hit) return hit;
+    const broker = d.brokers.get(accountId);
+    if (broker.account.mode !== 'live') throw new OrderError('Options trade on live (paper) accounts only — replay has no historical option chains.');
+    const state = repo.kvGet<OptionsState | null>(`options:${accountId}`, null) ?? {};
+    const book = new OptionsBook(broker, { quote: quoteOf, spot: spotOf, settlement: (c: OptionContract) => (c.style === 'crypto' ? chains.get(c.root)?.data?.spot : undefined) ?? spotOf(c.underlying) }, state);
+    book.on((e) => {
+      save(accountId);
+      d.brokers.markDirty(accountId);
+      d.bus.broadcast({ t: 'event', accountId, e: e.type === 'notice' ? e : { type: 'notice', level: 'info', message: describe(e) } });
+    });
+    books.set(accountId, book);
+    return book;
+  };
+  const describe = (e: Exclude<Parameters<Parameters<OptionsBook['on']>[0]>[0], { type: 'notice' }>) => {
+    if (e.type === 'option_fill') return `Option ${e.fill.kind}: ${e.fill.side} ${e.fill.qty} ${e.fill.symbol} at ${e.fill.price.toFixed(2)}`;
+    if (e.type === 'option_order') return `Option order ${e.order.status}: ${e.order.side} ${e.order.qty} ${e.order.symbol}${e.order.reason ? ` (${e.order.reason})` : ''}`;
+    return `Option position ${e.symbol}: ${e.position ? e.position.qty : 'closed'}`;
+  };
+  // re-attach saved books at startup so the account's margin includes them before anyone opens the panel
+  for (const b of d.brokers.liveBrokers()) {
+    const saved = repo.kvGet<OptionsState | null>(`options:${b.account.id}`, null);
+    if (saved && (saved.positions?.length || saved.orders?.length)) bookFor(b.account.id);
+  }
+  // the clock: refresh the chains the books need, fill resting limits, settle expiries, enforce stop-outs
+  const tick = async () => {
+    for (const [id, book] of books) {
+      if (!book.positions.size && !book.orders.size) continue;
+      const roots = new Set([...book.positions.values()].map((p) => p.contract.root).concat([...book.orders.values()].map((o) => parseOption(o.symbol)!.root)));
+      await Promise.allSettled([...roots].map((r) => chain(r)));
+      book.update();
+      save(id);
+      d.brokers.markDirty(id);
+    }
+  };
+  const timer = setInterval(() => void tick().catch(() => {}), 15_000);
+  app.addHook('onClose', async () => clearInterval(timer));
+
+  const bookView = (id: string) => {
+    const book = bookFor(id);
+    const positions = [...book.positions.values()].map((p) => {
+      const mark = book.mark(p.contract);
+      return { ...p, mark, unrealized: p.qty * p.contract.multiplier * (mark - p.avgPrice), quote: quoteOf(p.symbol) ?? null };
+    });
+    return { accountId: id, positions, orders: [...book.orders.values()], fills: book.fills.slice(-50), greeks: book.greeks(), margin: book.margin(), unrealized: book.unrealized(), account: d.brokers.get(id).summary() };
+  };
+
+  // ------------------------------------------------------------ routes
+  app.get('/api/options/chain', async (req: any) => {
+    const c = await chain(String(req.query.root ?? 'BTC'));
+    const now = Date.now() / 1000;
+    const expiries = [...new Set(c.quotes.map((q) => q.contract.expiry))].filter((e) => e > now).sort((a, b) => a - b);
+    const want = req.query.expiry ? expiries.find((e) => ymd(e) === req.query.expiry) : expiries.find((e) => e - now > 7 * 86400) ?? expiries[0];
+    if (want === undefined) throw new OrderError(`no expiry ${req.query.expiry ?? ''} for ${c.root}`);
+    return {
+      root: c.root,
+      source: c.source,
+      spot: c.spot,
+      rate: c.rate,
+      dividendYield: c.dividendYield,
+      expiry: want,
+      expiries,
+      term: termStructure(c.quotes, now, c.rate).map(({ points, ...s }) => s),
+      smile: buildSmile(c.quotes, want, now, c.rate),
+      quotes: c.quotes.filter((q) => q.contract.expiry === want),
+    };
+  });
+  app.get('/api/options/surface', async (req: any) => {
+    const c = await chain(String(req.query.root ?? 'BTC'));
+    return { root: c.root, source: c.source, ...volSurface(c.quotes, Date.now() / 1000, undefined, c.rate) };
+  });
+  app.get('/api/futures/curve', async (req: any) => ({ root: String(req.query.root ?? 'BTC').toUpperCase(), curve: await curve(String(req.query.root ?? 'BTC')) }));
+  app.post('/api/options/payoff', async (req: any) => {
+    const { legs: text, iv, days, range, spot: spotIn } = req.body ?? {};
+    if (typeof text !== 'string' || !text.trim()) throw new OrderError('legs required, e.g. "long 1 BTC-27DEC26-100000-C, short 1 BTC-27DEC26-110000-C"');
+    const first = text.match(/([A-Z]+-\d{1,2}[A-Z]{3}\d{2}-[\dd.]+-[CP])|([A-Z.]{1,6}\d{6}[CP]\d{8})/i)?.[0];
+    const c = first ? await chain(parseOption(first)?.root ?? 'BTC') : null;
+    const now = Date.now() / 1000;
+    const bySym = new Map((c?.quotes ?? []).map((q) => [q.contract.symbol, q]));
+    const spot = Number(spotIn) || (c ? (c.source === 'deribit' ? bySym.get(first!.toUpperCase())?.underlyingPrice ?? c.spot : c.spot) : 0);
+    if (!spot) throw new OrderError('spot required');
+    const legs = parseLegs(text, (k) => bySym.get(k.symbol)?.mark ?? undefined, spot);
+    for (const l of legs) if (l.kind === 'option') l.iv ??= bySym.get(l.contract.symbol!)?.markIv ?? undefined;
+    const rate = c?.rate ?? 0;
+    const b = c?.source === 'deribit' ? 0 : rate - (c?.dividendYield ?? 0);
+    return { legs, spot, ...payoff(legs, { spot, now, at: days ? now + Number(days) * 86400 : undefined, r: rate, b, iv: Number(iv) || 0.5, range: Number(range) || 0.4, steps: 160 }) };
+  });
+  app.get('/api/options/book', async (req: any) => bookView(d.acct(req.query.accountId)));
+  app.post('/api/options/orders', async (req: any) => {
+    const { accountId, symbol, side, qty, type, limitPrice } = req.body ?? {};
+    const id = d.acct(accountId);
+    const c = parseOption(String(symbol ?? ''));
+    if (!c) throw new OrderError(`${symbol} is not an option symbol`);
+    await chain(c.root, true); // trade against a fresh quote
+    const order = bookFor(id).placeOrder({ symbol: c.symbol, side, qty: Number(qty), type, limitPrice: limitPrice === undefined ? undefined : Number(limitPrice) });
+    save(id);
+    d.brokers.markDirty(id);
+    return { order, book: bookView(id) };
+  });
+  app.delete('/api/options/orders/:id', async (req: any) => {
+    const id = d.acct(req.query.accountId);
+    const order = bookFor(id).cancelOrder(req.params.id);
+    save(id);
+    return { order };
+  });
+  app.post('/api/options/close', async (req: any) => {
+    const id = d.acct(req.body?.accountId);
+    const c = parseOption(String(req.body?.symbol ?? ''));
+    if (!c) throw new OrderError('symbol required');
+    await chain(c.root, true);
+    const order = bookFor(id).closePosition(c.symbol);
+    save(id);
+    d.brokers.markDirty(id);
+    return { order };
+  });
+}

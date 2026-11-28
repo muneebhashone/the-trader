@@ -6,3 +6,4 @@ export * from './oanda-alpaca.ts';
 export * from './hub.ts';
 export * from './tradingview.ts';
 export * from './history.ts';
+export * from './derivatives.ts';

@@ -75,12 +75,12 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 
 | # | Requirement | Check | Status |
 |---|---|---|---|
-| D1 | Option chains from a free source (Deribit for BTC/ETH; Yahoo for US equities) | `trader options BTC` | ❌ |
-| D2 | Black–Scholes / Black-76 pricing, greeks, implied vol solver | unit tests vs reference values | ❌ |
-| D3 | Implied-vol smile and term structure / surface | chart | ❌ |
-| D4 | Multi-leg payoff builder with greeks at any date and price | UI + CLI | ❌ |
-| D5 | Futures term structure, basis and annualised carry (Deribit futures; exchange contract months) | `trader curve BTC` | ❌ |
-| D6 | Paper trading of options with expiry and exercise | broker tests | ❌ |
+| D1 | Option chains from a free source (Deribit for BTC/ETH; Yahoo for US equities) | `trader options BTC` | ✅ Deribit (BTC/ETH/SOL/XRP, whole chain in one call, coin premium × forward) and Yahoo (any US ticker, cookie + crumb). Yahoo's own IVs are discarded and re-solved from the mid with the trailing dividend yield. Yahoo quotes are delayed and can be stale off-hours |
+| D2 | Black–Scholes / Black-76 pricing, greeks, implied vol solver | unit tests vs reference values | ✅ generalised BSM (BS / Merton / Black-76), full greeks, Newton + bisection IV solver; tested against Hull Ex 15.6, Hull ch.19 greeks and Haug. On 606 live Deribit options, Black-76 at r=0 reproduces Deribit's mark to 0.066%. European only: American early exercise is not priced |
+| D3 | Implied-vol smile and term structure / surface | chart | ✅ smile per expiry (ATM IV at the forward, 25Δ risk reversal and butterfly), term structure and a delta-by-tenor surface; charted in the Options panel and `trader smile` / `surface` |
+| D4 | Multi-leg payoff builder with greeks at any date and price | UI + CLI | ✅ `trader payoff` and the Options panel's builder: options plus underlying legs, P&L at expiry and on any date, net greeks, breakevens, max profit and loss, legs added from the chain and paper-traded in one click |
+| D5 | Futures term structure, basis and annualised carry (Deribit futures; exchange contract months) | `trader curve BTC` | ✅ Deribit futures and perpetual (basis vs the index), plus Yahoo contract months for 16 roots (CL, BZ, NG, HO, RB, GC, SI, HG, PL, ZC, ZW, ZS, ES, NQ, ZN, 6E) with carry vs the front month. Stale prints that break the curve are flagged, not plotted |
+| D6 | Paper trading of options with expiry and exercise | broker tests | ✅ `OptionsBook` on the paper account: premium, marks, limit trade-through, fees, CBOE Reg-T and Deribit-style short margin with spread and covered-call offsets, cash settlement (crypto) and physical exercise and assignment (equity), stop-out. 13 tests. Not modelled: American early exercise and early assignment; crypto settles at spot, not Deribit's 30-minute TWAP; linear stop-out does not close option positions |
 
 ## 6. Engineering
 
