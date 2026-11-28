@@ -79,4 +79,25 @@ describe('options in VaR (full revaluation)', () => {
     expect(-row.pnl).toBeGreaterThan(Math.abs(row.exposureUsd) * 0.4);
     expect(r.warnings.join(' ')).toMatch(/implied vol/);
   });
+
+  it('IV co-shock: a vol index that spikes on down days makes short-vol VaR worse than frozen IV', () => {
+    const h = history(400, 21, 0.03);
+    const DAYK = (t: number) => Math.floor(t / DAY);
+    // DVOL rises 15% on every day BTC falls more than 3%, eases otherwise
+    const vi = new Map<number, number>();
+    let v = 50;
+    vi.set(DAYK(h[0].time), v);
+    for (let i = 1; i < h.length; i++) {
+      const r = h[i].close / h[i - 1].close - 1;
+      v = Math.max(20, v * (r < -0.03 ? 1.15 : 0.995));
+      vi.set(DAYK(h[i].time), v);
+    }
+    const legs = [leg({ symbol: 'C', type: 'call', units: -2 }), leg({ symbol: 'P', type: 'put', units: -2 })];
+    const frozen = portfolioRisk([], { BTCUSDT: h }, 100_000, legs);
+    const co = portfolioRisk([], { BTCUSDT: h }, 100_000, legs, { BTCUSDT: vi });
+    expect(co.options!.groups[0].ivCoShockDays).toBeGreaterThan(300);
+    expect(co.var99).toBeGreaterThan(frozen.var99);
+    expect(co.options!.method).toMatch(/DVOL/);
+    expect(frozen.options!.method).toMatch(/frozen/);
+  });
 });

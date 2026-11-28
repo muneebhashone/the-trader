@@ -34,6 +34,31 @@ export const DERIBIT_CURRENCIES = ['BTC', 'ETH', 'SOL', 'XRP'] as const;
 const deliveryCache = new Map<string, { at: number; value?: number }>();
 const dividendCache = new Map<string, { at: number; value?: { time: number; amount: number; estimated: true } }>();
 
+const dvolCache = new Map<string, { at: number; value: Map<number, number> }>();
+
+/**
+ * Deribit's DVOL implied-volatility index (30-day, like VIX) by UTC day: day → close, in vol points (e.g. 52.6).
+ * Free and public. Used to move option IVs with history in the book's VaR instead of freezing them.
+ */
+export async function deribitDvolHistory(currency: string, fromSec: number, toSec: number, f: Fetch = fetch): Promise<Map<number, number>> {
+  const cur = currency.toUpperCase();
+  if (cur !== 'BTC' && cur !== 'ETH') return new Map();
+  const key = `${cur}:${Math.floor(fromSec / 86400)}:${Math.floor(toSec / 86400)}`;
+  const hit = dvolCache.get(key);
+  if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.value;
+  const out = new Map<number, number>();
+  let end = toSec * 1000;
+  for (let page = 0; page < 10 && end > fromSec * 1000; page++) {
+    const r = await json<{ result: { data: [number, number, number, number, number][]; continuation: number | null } }>(f, `${DERIBIT}/get_volatility_index_data?currency=${cur}&start_timestamp=${fromSec * 1000}&end_timestamp=${end}&resolution=1D`);
+    const rows = r.result?.data ?? [];
+    for (const [t, , , , close] of rows) if (close > 0) out.set(Math.floor(t / 86400_000), close);
+    if (!r.result?.continuation || !rows.length) break;
+    end = r.result.continuation;
+  }
+  dvolCache.set(key, { at: Date.now(), value: out });
+  return out;
+}
+
 /** Published Deribit delivery price for this expiry. Missing prices are retried on refresh. */
 export async function deribitSettlement(root: string, expiry: number, f: Fetch = fetch): Promise<number | undefined> {
   const index = ({ BTC: 'btc_usd', ETH: 'eth_usd', SOL: 'sol_usdc', XRP: 'xrp_usdc' } as Record<string, string>)[root.toUpperCase()];

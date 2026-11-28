@@ -53,7 +53,7 @@ export interface PortfolioRisk {
   options: {
     method: string;
     legs: number;
-    groups: { underlying: string; legs: number; value: number; delta: number; gamma: number; deltaUsd: number; thetaPerDay: number; standaloneVar95: number; standaloneVar95DeltaOnly: number; worst: number }[];
+    groups: { underlying: string; legs: number; value: number; delta: number; gamma: number; deltaUsd: number; thetaPerDay: number; ivCoShockDays: number; standaloneVar95: number; standaloneVar95DeltaOnly: number; worst: number }[];
     var95DeltaOnly: number;
     var99DeltaOnly: number;
     vegaStress: { volPoints: number; pnl: number }[];
@@ -89,7 +89,7 @@ export function dailyReturns(candles: Candle[]): Map<number, number> {
   return out;
 }
 
-export function portfolioRisk(positions: RiskPosition[], history: Record<string, Candle[]>, equity: number, options: OptionRiskLeg[] = []): PortfolioRisk {
+export function portfolioRisk(positions: RiskPosition[], history: Record<string, Candle[]>, equity: number, options: OptionRiskLeg[] = [], volIndex: Record<string, Map<number, number>> = {}): PortfolioRisk {
   const warnings: string[] = [];
   const live = positions.filter((p) => p.exposureUsd !== 0 && history[p.symbol]?.length);
   for (const p of positions) if (!history[p.symbol]?.length) warnings.push(`${p.symbol}: no daily history, left out`);
@@ -124,9 +124,24 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     const delta = ls.reduce((x, l) => x + legDelta(l), 0);
     const gamma = ls.reduce((x, l) => x + legGamma(l), 0);
     const value = ls.reduce((x, l) => x + l.units * legValue(l, l.S, l.T, l.sigma), 0);
-    const pnl = r.map((x, k) => ls.reduce((acc, l) => acc + legPnl(l, x, 0, dts[k]), 0));
+    // IV co-shock: when an implied-vol index has history for this underlying (Deribit DVOL), each scenario scales
+    // every leg's IV by that day's index change; otherwise IV is frozen at today's
+    const vi = volIndex[u];
+    const prevDay = new Map<number, number>();
+    if (vi?.size) {
+      const keys = [...vi.keys()].sort((p, q) => p - q);
+      for (let i = 1; i < keys.length; i++) prevDay.set(keys[i], keys[i - 1]);
+    }
+    const ratio = days.map((d) => {
+      const a = vi?.get(d);
+      const p = prevDay.get(d);
+      const b = p !== undefined ? vi?.get(p) : undefined;
+      return a && b ? a / b : null;
+    });
+    const coShocked = ratio.filter((x) => x !== null).length;
+    const pnl = r.map((x, k) => ls.reduce((acc, l) => acc + legPnl(l, x, ratio[k] !== null ? l.sigma * (ratio[k]! - 1) : 0, dts[k]), 0));
     const theta = ls.reduce((acc, l) => acc + legPnl(l, 0, 0, 1 / 365), 0);
-    return { u, ls, S, delta, gamma, value, theta, pnl, deltaPnl: r.map((x) => delta * S * x), r };
+    return { u, ls, S, delta, gamma, value, theta, pnl, deltaPnl: r.map((x) => delta * S * x), r, coShocked };
   });
   for (const g of groups) comps.push({ symbol: `${g.u} options`, exposureUsd: g.delta * g.S, ret: g.pnl, pnl: g.pnl, sgn: 1 });
 
@@ -180,7 +195,9 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     const deltaBook = days.map((_, k) => linear.reduce((a, c) => a + c.pnl[k], 0) + groups.reduce((a, g) => a + g.deltaPnl[k], 0));
     const var99DeltaOnly = tailVar(deltaBook, 0.99);
     optionsOut = {
-      method: "frozen-IV full revaluation: each leg repriced at S(1+r) after that scenario's calendar gap (BSM on the forward for crypto; BAW, or a dividend tree, for equity), implied vol held at today's (sticky strike), so a crash comes without its vol spike: see vegaStress",
+      method: groups.every((g) => g.coShocked > 0)
+        ? "full revaluation: each leg repriced at S(1+r) after that scenario's calendar gap, with implied vol scaled by that day's move in the vol index (Deribit DVOL), so a crash brings its vol spike (BSM on the forward for crypto; BAW or a dividend tree for equity)"
+        : `full revaluation: each leg repriced at S(1+r) after that scenario's calendar gap (BSM on the forward for crypto; BAW or a dividend tree for equity); implied vol ${groups.some((g) => g.coShocked > 0) ? `moves with Deribit DVOL for ${groups.filter((g) => g.coShocked > 0).map((g) => g.u).join(', ')} and is` : 'is'} frozen at today's for ${groups.filter((g) => !g.coShocked).map((g) => g.u).join(', ')} (no free IV history), so a crash there comes without its vol spike: see vegaStress`,
       legs: legs.length,
       groups: groups.map((g) => ({
         underlying: g.u,
@@ -190,6 +207,7 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
         gamma: g.gamma,
         deltaUsd: g.delta * g.S,
         thetaPerDay: g.theta,
+        ivCoShockDays: g.coShocked,
         standaloneVar95: tailVar(g.pnl, 0.95),
         standaloneVar95DeltaOnly: tailVar(g.deltaPnl, 0.95),
         worst: g.pnl.length ? Math.min(...g.pnl) : 0,
@@ -257,7 +275,7 @@ export async function usdPer(ccy: string, fetch: Fetch): Promise<number> {
   throw new Error(`no USD rate for ${ccy}`);
 }
 
-export async function bookRisk(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: Fetch, days = 500, options: OptionRiskLeg[] = []): Promise<PortfolioRisk> {
+export async function bookRisk(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: Fetch, days = 500, options: OptionRiskLeg[] = [], volIndex: Record<string, Map<number, number>> = {}): Promise<PortfolioRisk> {
   const history: Record<string, Candle[]> = {};
   const book: RiskPosition[] = [];
   for (const p of positions) {
@@ -281,6 +299,6 @@ export async function bookRisk(positions: { symbol: string; qty: number }[], ext
       /* reported as "no daily history" */
     }
   }
-  return portfolioRisk(book, history, equity, options);
+  return portfolioRisk(book, history, equity, options, volIndex);
 }
 
