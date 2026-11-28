@@ -1,0 +1,47 @@
+#!/usr/bin/env node
+/**
+ * SessionStart: open every Claude Code session with the desk in view: the account, open risk, the kill switch,
+ * feed health and the desk calls that are due. Plain text on stdout becomes session context.
+ * Fast and fail-soft: 2.5 s budget, and a stopped server is reported, not an error.
+ */
+const BASE = process.env.TRADER_URL ?? `http://127.0.0.1:${process.env.PORT ?? 4317}`;
+const get = async (p, ms = 2500) => {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch(`${BASE}/api/${p}`, { signal: ctl.signal });
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+};
+const usd = (x) => (x == null ? '?' : `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { maximumFractionDigits: 0 })}`);
+
+const [accounts, health, route, desk] = await Promise.all([get('accounts'), get('health'), get('route/status'), get('desk', 2500)]);
+const lines = ['# Trading desk (The Trader)'];
+if (!accounts) {
+  lines.push(`The Trader server is not running at ${BASE}. Start it with \`npm run dev\`; the trader MCP tools need it.`);
+} else {
+  const a = accounts.accounts.find((x) => x.accountId === accounts.active);
+  const s = a?.summary;
+  lines.push(`Account ${a?.account.name} (${a?.account.mode}, paper): equity ${usd(s?.equity)}, unrealised ${usd(s?.unrealizedPnl)}, free margin ${usd(s?.freeMargin)}. Rules ${a?.account.settings.rules?.enabled ? 'ON' : 'off'}.`);
+  const pos = a?.positions ?? [];
+  if (pos.length) lines.push(`Open: ${pos.map((p) => `${p.symbol} ${p.qty > 0 ? 'long' : 'short'} ${Math.abs(p.qty)} (P&L ${usd(p.unrealizedPnl)}${p.sl ? `, SL ${p.sl}` : ', NO STOP'})`).join('; ')}.`);
+  else lines.push('No open positions.');
+  if (a?.orders?.length) lines.push(`${a.orders.length} working order(s).`);
+}
+if (health?.feeds?.providers) {
+  const down = Object.entries(health.feeds.providers).filter(([, v]) => v.active && !v.ok).map(([k]) => k);
+  const tv = health.feeds.tradingview;
+  lines.push(`Feeds: crypto via ${health.feeds.cryptoStream ?? '?'}${tv ? `, TradingView ${tv.connected ? 'connected' : 'DOWN'}${tv.lastDataAgoSec != null ? ` (last data ${tv.lastDataAgoSec}s ago)` : ''}` : ''}${down.length ? `; DOWN: ${down.join(', ')}` : ''}.`);
+}
+if (route) lines.push(`Broker bridge: kill switch ${route.killed ? 'ENGAGED' : 'armed'}; ${(route.venues ?? []).map((v) => `${v.venue} ${v.env} ${v.ok ? 'ok' : 'not connected'}`).join(', ') || 'no venues configured'}. Real-money routing is blocked from this session by the desk guard.`);
+if (desk?.calls) {
+  const open = desk.calls.filter((c) => c.status === 'open');
+  const due = open.filter((c) => c.deadline && Date.parse(c.deadline) - Date.now() < 2 * 86400_000);
+  if (open.length) lines.push(`Desk: ${open.length} open call(s)${due.length ? `, ${due.length} due within 48h: ${due.map((c) => c.symbol ?? c.id).join(', ')}` : ''}.${desk.scorecard?.brier != null ? ` Track record: ${desk.scorecard.hits}/${desk.scorecard.resolved} hits, Brier ${desk.scorecard.brier.toFixed(3)}.` : ''}`);
+}
+lines.push('Desk skills: /premarket, /research-desk, /risk-officer, /execution, /options-desk, /post-mortem. Every MCP result carries provenance; cite it.');
+process.stdout.write(lines.join('\n') + '\n');

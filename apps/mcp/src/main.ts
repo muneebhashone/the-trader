@@ -6,7 +6,33 @@
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { registerTools } from './tools.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { TraderApi } from './api.ts';
+import { ConfirmStore } from './confirm.ts';
+import { type PendingExec, registerTools } from './tools.ts';
+
+/** bridge/desk/: pending confirmations (read by the PreToolUse hook) and the log of orders placed through Claude */
+const DESK = path.join(process.env.TRADER_ROOT ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..'), 'bridge', 'desk');
+fs.mkdirSync(DESK, { recursive: true });
+const write = (file: string, data: string) => {
+  try {
+    fs.writeFileSync(path.join(DESK, file), data);
+  } catch {
+    /* the desk files are a convenience; never fail a tool over them */
+  }
+};
+const store = new ConfirmStore<PendingExec>(120, undefined, (pending) =>
+  write('pending.json', JSON.stringify(pending.map((p) => ({ token: p.token, summary: p.summary, expiresAt: p.expiresAt })), null, 2)),
+);
+const logOrder = (entry: Record<string, unknown>) => {
+  try {
+    fs.appendFileSync(path.join(DESK, 'orders.jsonl'), `${JSON.stringify({ time: new Date().toISOString(), ...entry })}\n`);
+  } catch {
+    /* ignore */
+  }
+};
 
 const server = new McpServer(
   { name: 'trader', version: '0.1.0' },
@@ -18,5 +44,5 @@ const server = new McpServer(
     ].join(' '),
   },
 );
-registerTools(server);
+registerTools(server, new TraderApi(), store, logOrder);
 await server.connect(new StdioServerTransport());

@@ -17,3 +17,5 @@ bridge/coach-inbox/**/*.json
 data/cache/
 data/ticks/
 data/universes/
+
+bridge/desk/
