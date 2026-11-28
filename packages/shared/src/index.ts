@@ -7,3 +7,4 @@ export * from './stats.ts';
 export * from './pivots.ts';
 export * from './content.ts';
 export * from './format.ts';
+export * from './desk.ts';

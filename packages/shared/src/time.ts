@@ -65,6 +65,7 @@ export function zonedToUtc(year: number, month: number, day: number, hour: numbe
 
 const NY = 'America/New_York';
 const CHI = 'America/Chicago';
+const KHI = 'Asia/Karachi';
 
 // NYSE full-day holidays (2024–2027)
 const US_HOLIDAYS = new Set([
@@ -114,6 +115,17 @@ export function marketPhase(session: SessionKind, tSec: number): MarketPhase {
     // ICE US softs (coffee/cocoa/sugar): roughly 04:15-13:30 New York, Mon-Fri
     if (p.weekday === 0 || p.weekday === 6 || US_HOLIDAYS.has(ymd(p))) return 'closed';
     return mins >= 4 * 60 + 15 && mins < 13 * 60 + 30 ? 'open' : 'closed';
+  }
+  if (session === 'psx') {
+    // PSX regular session, 09:32-15:30 Asia/Karachi, Mon-Fri. The exchange has changed these
+    // hours repeatedly over the years (and Friday sessions differed historically), so this
+    // reflects the current continuous session rather than a universal constant.
+    // Exchange holidays are not modelled: a holiday reads as an open session with no bars
+    // rather than being quietly marked closed.
+    const k = zonedParts(tSec, KHI);
+    if (k.weekday === 0 || k.weekday === 6) return 'closed';
+    const km = k.hour * 60 + k.minute;
+    return km >= 9 * 60 + 32 && km < 15 * 60 + 30 ? 'open' : 'closed';
   }
   // us equity
   if (p.weekday === 0 || p.weekday === 6 || US_HOLIDAYS.has(ymd(p))) return 'closed';
@@ -167,6 +179,11 @@ export function dayOrderExpiry(session: SessionKind, tSec: number): number {
   if (session === 'forex' || session === 'cme') return nextForexRollover(tSec);
   if (session === 'cbot_grains') return nextDaily(tSec, 13, 20, CHI, [1, 2, 3, 4, 5]);
   if (session === 'ice_softs') return nextDaily(tSec, 13, 30, NY, [1, 2, 3, 4, 5]);
+  if (session === 'psx') {
+    const k = zonedParts(tSec, KHI);
+    const close = zonedToUtc(k.year, k.month, k.day, 15, 30, KHI);
+    return close > tSec ? close : nextDaily(tSec, 15, 30, KHI, [1, 2, 3, 4, 5]);
+  }
   const p = zonedParts(tSec, NY);
   const close = zonedToUtc(p.year, p.month, p.day, 16, 0, NY);
   return close > tSec ? close : nextDaily(tSec, 16, 0, NY, [1, 2, 3, 4, 5]);

@@ -5,6 +5,7 @@ import { openSymbol } from '../../lib/actions';
 import { S, toast, useStore } from '../../lib/store';
 import type { CoachState } from '../../lib/types';
 import { Md } from './LearnPanel';
+import { DeskSection } from './DeskSection';
 
 function when(iso?: string): string {
   if (!iso) return '';
@@ -102,6 +103,10 @@ export function CoachPanel() {
         {!loaded && empty && <div className="muted p-3">Loading…</div>}
         {loaded && empty && <div className="muted px-3 pt-3">Nothing from your coach yet. Ask for a review or a mission in Claude Code (see below).</div>}
 
+        <Section title="Desk: market views & calls">
+          <DeskSection />
+        </Section>
+
         {messages.length > 0 && (
           <Section title="Messages" count={messages.length}>
             <div className="flex flex-col gap-1">
@@ -174,7 +179,7 @@ export function CoachPanel() {
             Your coach is Claude, running in Claude Code in this project folder. Ask it things like:
           </div>
           <ul className="mb-1 flex flex-col gap-0.5 pl-0" style={{ listStyle: 'none' }}>
-            {['review my last 5 trades', 'what am I looking at?', 'give me a mission', 'quiz me', 'how am I doing?'].map((q) => (
+            {['brief me on the markets', 'what do you think of gold?', 'review my last 5 trades', 'what am I looking at?', 'give me a mission', 'how am I doing?'].map((q) => (
               <li key={q}>
                 <span className="rounded px-1 font-mono text-[11px]" style={{ background: 'var(--panel2)' }}>
                   “{q}”

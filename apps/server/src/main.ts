@@ -5,7 +5,7 @@ import { ROOT } from './paths.ts';
 dotenv.config({ path: path.join(ROOT, '.env'), quiet: true } as any);
 process.removeAllListeners('warning');
 const { loadInfisicalSecrets } = await import('./secrets.ts');
-loadInfisicalSecrets((m) => console.log(m));
+await loadInfisicalSecrets((m) => console.log(m));
 
 const { createServer } = await import('./index.ts');
 const port = Number(process.env.PORT ?? 4317);

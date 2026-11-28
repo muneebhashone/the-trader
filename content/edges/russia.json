@@ -1,0 +1,143 @@
+[
+  {
+    "id": "ru-blocked-assets",
+    "title": "Blocked assets and the OTC exit",
+    "subtitle": "Foreign shares frozen since 2022, then traded off-exchange in rubles from April 2025",
+    "category": "russia",
+    "tier": 4,
+    "markets": ["stocks"],
+    "who": "Russian retail investors holding frozen foreign securities, and the brokers who can still touch them.",
+    "gist": "Sanctions froze Russian-held foreign shares; the workaround was an OTC market with a domestic central counterparty, ruble-only settlement, and asymmetric access.",
+    "mechanism": "After the 2022 sanctions on the Russian depository infrastructure, foreign securities held by Russian investors were effectively frozen — the local claim existed, but the foreign custody chain did not settle.\n\nFrom late April 2025 the Moscow Exchange opened OTC trading in a list of around 127 blocked foreign securities, including major US names and a set of FinEx ETFs, through an OTC platform with the National Clearing Centre as central counterparty. The design is deliberately asymmetric: **sales are open to all holders, purchases only to qualified investors, settlement is ruble-only, and short selling is not permitted.**\n\nThat asymmetry is the whole story: the mechanism exists to let trapped holders exit, not to create a free market. The price therefore reflects local ruble liquidity and local demand, not the foreign underlying.",
+    "exploit": "The tradeable insight is about **price formation under a closed loop**:\n\n- a ruble-only, no-short, one-sided-access market cannot arbitrage against the foreign price, so the local price can diverge persistently and in one direction\n- once the trapped supply has cleared, the discount can compress sharply — the removal of a forced seller is the event\n- the counterparty is a domestic clearing house, so you are taking Russian legal risk on a foreign asset. That is a different risk from owning the foreign asset\n\nFor anyone outside Russia, the practical read is that Russian-asset prices carry a **convertibility discount** that no fundamental model captures.",
+    "decay": "Policy-driven. Each easing of access, or each new mechanism to unlock assets, changes the discount.",
+    "risk": "The risk is legal and operational, not market. Your claim can be economically correct and still not settle. Price the jurisdiction, not the chart.",
+    "difficulty": "high",
+    "capital": "medium",
+    "halfLife": "months",
+    "tags": ["sanctions", "blocked-assets", "otc"],
+    "sources": [
+      { "label": "Moscow Exchange", "url": "https://www.moex.com" }
+    ]
+  },
+  {
+    "id": "ru-type-c-accounts",
+    "title": "Type-C accounts",
+    "subtitle": "The mechanism that keeps foreign money in Russia without letting it leave",
+    "category": "russia",
+    "tier": 5,
+    "markets": ["stocks", "forex"],
+    "who": "Foreign investors from 'unfriendly' jurisdictions, and the issuers whose dividends are trapped in these accounts.",
+    "gist": "A special account type holds foreign investors' ruble income, ring-fenced from capital export — legally theirs, functionally captive.",
+    "mechanism": "Type-C accounts were introduced as a countermeasure after Russian assets abroad were frozen. They hold income (dividends, coupons, sale proceeds) belonging to investors from 'unfriendly' states. The funds can be reinvested within Russia, and in some cases converted, but cannot be freely repatriated.\n\nThe balances were estimated in the hundreds of billions of rubles. The mechanism has since been extended: proposals allow the money to be used to subscribe for Russian IPOs, with the shares and subsequent dividends credited back into the same Type-C account — which keeps the capital inside the perimeter by design.",
+    "exploit": "This is a case study in **capital controls as a market structure**. The consequences are tradeable:\n\n- trapped capital is a captive buyer base — assets it is permitted to buy can trade rich to global comparables\n- every new permission (an IPO, a new instrument) is a small demand shock, and the announcement is public\n- the ruble value of the trapped stock is not the same as its convertible value; a discount is structural until a conversion channel opens\n\nFor the generalist, the transferable lesson: a market with a captive pool of capital and restricted exit prices assets on **who is allowed to sell**, not on fundamentals.",
+    "decay": "Policy-driven and evolving. Each new exemption or exchange mechanism nibbles at the ring-fence.",
+    "risk": "Convertibility risk is the dominant risk and it cannot be hedged inside the system. Also, the rules can change retroactively — that is the precedent these accounts set.",
+    "difficulty": "high",
+    "capital": "large",
+    "halfLife": "months",
+    "tags": ["capital-controls", "sanctions", "custody"],
+    "sources": [
+      { "label": "Bank of Russia", "url": "https://www.cbr.ru" }
+    ]
+  },
+  {
+    "id": "ru-stablecoin-rails",
+    "title": "USDT rails and the ruble stablecoin",
+    "subtitle": "The settlement layer that replaced correspondent banking",
+    "category": "russia",
+    "tier": 4,
+    "markets": ["crypto", "forex"],
+    "who": "Importers, exporters, freelancers, and the small brokerages in Telegram channels quoting two-way ruble/USDT prices.",
+    "gist": "When dollar correspondent banking is severed, a parallel market in stablecoins forms, with a visible bid-ask spread that is itself an economic indicator.",
+    "mechanism": "The mechanics are mundane and that is what makes them important: Telegram channels quote buy/sell for USDT in rubles, deals settle through a mix of card transfers and cash, and larger tickets go offline. Operators earn a spread on the flow, and the quoted spread widens with capital-control pressure and with counterparty risk.\n\nOn top of the informal market sits regulated infrastructure — exchanges such as Garantex, and the ruble-denominated stablecoin A7A5, introduced to give cross-border settlement a token that is not dollar-denominated and therefore not exposed to dollar-clearing sanctions.\n\nChainalysis-type data put Russian on-chain flows in the hundreds of billions, and crypto laundering volumes overall grew roughly eightfold from 2020 to 2025 — with Chinese-language networks now a dominant share of that activity.",
+    "exploit": "Watch the **spread, not the price**. In a capital-controlled economy, the gap between the official rate and the street rate is a real-time measure of pressure:\n\n- a widening ruble/USDT spread signals capital-flight demand or settlement stress\n- a narrowing spread signals normalisation — the Bank of Russia lifted remaining FX transfer restrictions for residents in December 2025, and that kind of announcement compresses the spread\n- for anyone trading Russian exposure, the street rate is a better mark of convertibility than the official one\n\nThis generalises directly: in Argentina, Nigeria, Turkey and Lebanon, the stablecoin premium has been the most reliable real-time capital-control indicator available to outsiders.",
+    "decay": "The rail persists as long as sanctions do. Individual venues die and are replaced — Garantex was repeatedly disrupted and the flow moved rather than stopped.",
+    "risk": "Counterparty and regulatory risk are both severe: an exchange can freeze withdrawals overnight, and a token can be blacklisted by the issuer. Your USDT is only worth par if someone will accept it.",
+    "difficulty": "medium",
+    "capital": "small",
+    "halfLife": "years",
+    "tags": ["crypto", "settlement", "capital-controls"],
+    "sources": [
+      { "label": "Chainalysis research", "url": "https://www.chainalysis.com/blog/" }
+    ]
+  },
+  {
+    "id": "ru-mirror-trades",
+    "title": "Mirror trades and the double price",
+    "subtitle": "The same security, two prices, and a legal fiction in between",
+    "category": "russia",
+    "tier": 4,
+    "markets": ["stocks"],
+    "who": "Brokers structuring around sanctions, and the funds arbitraging the gap.",
+    "gist": "When you cannot settle abroad, you settle locally against a mirror position held offshore — creating two prices for one asset and a basis that is a pure measure of access.",
+    "mechanism": "The pattern predates 2022 but became systemic after it. A client wants exposure to a foreign security. The broker cannot hold the foreign security locally, so it books the trade locally and holds the offsetting position abroad through an affiliated entity. The client's economics are synthetic.\n\nThe consequence: the local price and the foreign price are set by different pools of capital with different access. The gap between them is a **convertibility and access premium**, not a valuation view.",
+    "exploit": "Treat the basis as the trade:\n\n- a wide local premium on a foreign asset is the market's price for access — it collapses when access widens and widens when it narrows\n- the basis is a better regime indicator than any local index, because it is measuring the constraint directly\n- for a portfolio with Russian exposure, the mirror structure introduces a **counterparty** into what you thought was a custody position\n\nThe general principle is worth remembering beyond Russia: whenever settlement is intermediated by a legal structure rather than a clearing house, you own a contract, not an asset. Price the contract.",
+    "decay": "Permanent while access is restricted. Each new settlement channel compresses the basis.",
+    "risk": "The risk is that the mirror is only as good as the counterparty's balance sheet and its ability to keep holding the offshore leg. That correlation is hidden until stress.",
+    "difficulty": "high",
+    "capital": "medium",
+    "halfLife": "months",
+    "tags": ["sanctions", "basis", "settlement"]
+  },
+  {
+    "id": "ru-commodity-discount",
+    "title": "The sanctioned-commodity discount",
+    "subtitle": "A price cap creates a two-tier market, and the spread is the rent",
+    "category": "russia",
+    "tier": 3,
+    "markets": ["commodity"],
+    "who": "Physical traders, shipowners, insurers, and the refiners willing to take the cargo.",
+    "gist": "Sanctions do not remove a commodity from the world — they add a chain of intermediaries whose fees are the discount.",
+    "mechanism": "A price cap plus an insurance and shipping ban means the barrel still moves, but through a parallel logistics stack: a shadow fleet of older tankers, non-Western insurers, ship-to-ship transfers, and a chain of trading entities. Each layer takes a fee.\n\nThe observable is the **discount of the sanctioned grade to the benchmark** — Urals to Brent, for instance. That discount is not a view on oil; it is the aggregate cost of the workaround, plus the risk premium of the buyer.",
+    "exploit": "The discount is a **cost-of-friction index**, and it is tradeable information:\n\n- widening discount = the workaround is getting harder (more enforcement, fewer ships, fewer buyers) → tighter effective supply to the compliant market\n- narrowing discount = friction is easing, or a new buyer base has formed\n- for refiners, the discount is the margin: the ones able to take sanctioned barrels earn the spread, and that shows up in their cracks before it shows up in the headline price\n\nThe transferable lesson: sanctions create rents, and the rents are captured by whoever can hold the compliance risk. That is a structural edge, not an information one.",
+    "decay": "Policy-dependent. Enforcement intensity oscillates, and each new round reprices the friction.",
+    "risk": "Secondary-sanction risk is real and can arrive retroactively — a compliant trade can become non-compliant. And the shadow fleet's safety and insurance quality introduce a tail risk that is not in the price.",
+    "difficulty": "medium",
+    "capital": "large",
+    "halfLife": "months",
+    "tags": ["sanctions", "commodity", "physical"],
+    "sources": [
+      { "label": "IEA oil market data", "url": "https://www.iea.org/data-and-statistics" }
+    ]
+  },
+  {
+    "id": "ru-settlement-currencies",
+    "title": "Trapped rupees and the settlement triangle",
+    "subtitle": "Bilateral trade settled in national currencies creates currency you cannot spend",
+    "category": "russia",
+    "tier": 4,
+    "markets": ["forex", "commodity"],
+    "who": "Exporters, their banks, and the FX desks that have to recycle the proceeds.",
+    "gist": "Selling oil for rupees leaves you long a currency with limited convertibility, so the flows route through dirhams and yuan — and each leg leaves a residue.",
+    "mechanism": "A very large share of Russia's trade with India and China is now settled in national currencies — reportedly 90-95% of transactions with both. But rupees accumulated from oil sales cannot be freely repatriated; the workaround is to convert into dirhams or yuan through banks with limited Western presence, or to hold the balance and spend it locally.\n\nThe result is a settlement triangle with real frictions: each conversion has a spread, each leg has a bank willing to touch it, and unresolved balances become a structural long position in a currency the holder did not choose.",
+    "exploit": "For an FX or macro trader, the interesting part is not the geopolitics but the **residual balances**:\n\n- a persistent rupee overhang is a latent seller of INR against CNY/AED — a slow, structural flow\n- the spread between official and parallel rates in these corridors is a capital-control indicator, same as the stablecoin premium\n- commodity flows increasingly route around the dollar, which changes who sets the marginal price in those corridors\n\nPractically: when a currency pair has a large, policy-driven, one-directional flow behind it, the trade is in the timing of the recycling, not in the direction.",
+    "decay": "Structural while the sanctions architecture lasts. New mechanisms (local currency swaps, multilateral netting) reduce the friction over time.",
+    "risk": "The frictions are invisible in spot prices until they bind. A trapped balance can force a seller at a bad rate, and that shows up as an unexplained divergence from interest-rate differentials.",
+    "difficulty": "high",
+    "capital": "institutional",
+    "halfLife": "years",
+    "tags": ["fx", "settlement", "sanctions"]
+  },
+  {
+    "id": "ru-retail-capital-flight",
+    "title": "Retail capital flight as a signal",
+    "subtitle": "Record transfers from Russian households to foreign brokers",
+    "category": "russia",
+    "tier": 3,
+    "markets": ["forex", "stocks", "crypto"],
+    "who": "Russian retail investors, and anyone reading the Bank of Russia's flow statistics.",
+    "gist": "When domestic households send record sums to foreign brokers, the local market is being repriced by locals — a clean, published sentiment measure.",
+    "mechanism": "The Bank of Russia publishes household flows. In May 2025, transfers to foreign brokers hit a record ₽52.3bn (roughly $650m), above the previous peak from December 2023 and well above the 2022 mobilisation month.\n\nThis is a revealed preference: local investors with the ability to move money are choosing foreign assets despite the friction. It is a measure of confidence that no survey captures, and it is published with a lag by the central bank rather than estimated by a bank's research desk.",
+    "exploit": "Use capital-flow statistics as a **contrarian input and a regime input**:\n\n- sustained retail outflow alongside a rising local index = locals do not believe the rally; historically this resolves in one direction violently\n- the *composition* matters more than the total — flow into foreign brokers versus into domestic deposits is a risk-appetite read\n- watch the policy turn: the Bank of Russia lifted remaining FX transfer restrictions for residents in December 2025, which lowers friction and changes the flow's meaning\n\nThe general lesson is that **published flow data from a central bank beats any sentiment survey**, because it is a record of money moving, not of opinions.",
+    "decay": "Permanent as a data source. The signal's informativeness changes with capital-control rules.",
+    "risk": "Flow data is lagged by months and can be revised. And capital flight can simply mean the local market is cheap, not doomed.",
+    "difficulty": "low",
+    "capital": "none",
+    "halfLife": "permanent",
+    "tags": ["flows", "sentiment", "capital-controls"],
+    "sources": [
+      { "label": "Bank of Russia statistics", "url": "https://www.cbr.ru/eng/statistics/" }
+    ]
+  }
+]

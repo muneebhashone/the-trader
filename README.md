@@ -21,6 +21,7 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - Crypto: live Binance prices and order book, with Bybit/OKX as fallbacks.
 - Forex, metals and US stocks/ETFs stream in real time from TradingView with a real bid/ask, with no keys needed. Yahoo is the fallback.
 - Commodities stream in real time from TradingView spot CFDs: gold, silver, platinum, palladium, WTI and Brent oil, natural gas, copper, corn, wheat, soybeans, coffee, sugar and cocoa. They trade in lots of one exchange contract, with real exchange hours. OKX perps and Yahoo futures are the fallbacks.
+- PSX (Pakistan Stock Exchange): eight liquid names (OGDC, PPL, PSO, LUCK, HBL, MEBL, ENGRO, SYS) quote in PKR through the same feeds, on a real PSX session (09:32–15:30 PKT, Mon–Fri). Sizing is cash-only — no leverage, whole shares — because PSX retail is a cash market. Any other PSX name can be opened by typing its Yahoo form, e.g. `FFC.KA`. Exchange holidays are not modelled: a holiday shows as an open session with no new bars. PKR is converted to the USD account through the live USDPKR rate.
 - Optional free OANDA / Alpaca keys in `.env` (see `.env.example`) take priority over TradingView when set. Optional TradingView account cookies unlock what your plan allows (Pine indicators, longer intraday history).
 - The feed reconnects by itself. When TradingView can't serve a request (older intraday history, an outage), the next feed does, so charts never go blank.
 
@@ -60,6 +61,20 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - A 120-term glossary.
 - Everything is unlocked.
 
+**Edge — the unfair-advantage library** (top bar, or `Ctrl K` → *Edge library*)
+- 65 entries on where the money actually comes from: open data nobody reads, market plumbing (order flow, dark pools, rebalances, gamma, borrow), capital and access advantages, forced flows, the professional playbooks (basis, carry, variance premium, merger and convertible arb), and the grey markets.
+- **China**: T+1 and price limits, the dragon-tiger list, the northbound flow that stopped being published in 2024, 场外配资, snowballs and DMA, the day short selling was switched off, the legal definition of HFT, A-share options routed through Hong Kong, QDII premium, the policy put.
+- **Russia**: blocked assets and the OTC exit, Type-C accounts, stablecoin rails, mirror trades, the sanctioned-commodity discount, trapped rupees.
+- **Illegal**: insider trading, spoofing, front-running, painting the tape, naked shorting, pumps, window dressing, expert networks.
+- Every entry answers the same four questions: *who holds it*, *the mechanism*, *how you exploit it or defend against it*, *why it decays and how it kills you*. Tier is accessibility, not quality — T1 you can act on this week, T5 needs an entity or a jurisdiction.
+- **Live signals** tab: the datasets the entries point at, fetched from the publishers and cached locally, each showing its own as-of date:
+  - CFTC positioning for gold, silver, WTI, BTC and ES, with crowding percentiles against each contract's own history.
+  - Today's Reg SHO threshold list, cross-referenced against your watchlist.
+  - SEC fails-to-deliver, from the latest half-month archive (the ZIP is read with a small built-in reader — no dependency), aggregated per symbol and matched to your watchlist.
+  - PSX (Pakistan Stock Exchange): KSE-100, ALLSHR, KSE30 and the other indices plus the day's trades, volume and value, from the data portal snapshot.
+  Nothing is estimated: a failed feed reports its error instead of a number.
+- **"What applies to me"** filter: set your capital band and the markets you trade, and the library hides the edges you structurally cannot reach (prime brokerage, IPO allocation, institutional basis trades) instead of wasting your attention.
+
 **Accounts**
 - $10,000 start. Resets are logged so blow-ups stay visible.
 
@@ -78,6 +93,7 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 
 Open Claude Code in this folder while the app is running and ask things like:
 
+- “brief me on the markets” / “what do you think of gold?”
 - “review my last 5 trades”
 - “what am I looking at?”
 - “give me a mission”
@@ -86,12 +102,18 @@ Open Claude Code in this folder while the app is running and ask things like:
 
 The `trading-coach` skill (`.claude/skills/trading-coach/`) reads your live state, journal and chart snapshots. It replies by drawing on your chart, grading trades in the journal, and adding missions and messages to the **Coach** tab.
 
+**The Desk.** The coach keeps market views and makes probabilistic calls (probability, target, invalidation, deadline) in `.claude/skills/trading-coach/desk/`. Every call is scored automatically against real candles, misses included, with a calibration (Brier) score. You can see the views and the track record under **Coach → Desk**.
+
 The coach uses a command-line tool you can also run yourself:
 
 ```
 npm run -s trader -- help
 npm run -s trader -- trades --last 10
 npm run -s trader -- stats
+npm run -s trader -- scan     # the whole market board in one table
+npm run -s trader -- calls    # the coach's calls and its track record
+npm run -s trader -- edge     # the unfair-advantage library (add a word to search)
+npm run -s trader -- edge-live # CFTC positioning + Reg SHO threshold list, live
 ```
 
 ## Folders

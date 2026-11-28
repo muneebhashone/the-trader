@@ -12,6 +12,8 @@ import {
   atr,
   computeIndicator,
   computeStats,
+  ema,
+  rsi,
   findPivots,
   fmtDuration,
   fmtPct,
@@ -27,6 +29,9 @@ import { openDb } from '@trader/server/db';
 import * as repo from '@trader/server/repo';
 import { loadInfisicalSecrets, tradingViewCredentials } from '../../apps/server/src/secrets.ts';
 import { CONTENT_DIR, INBOX_DIR, ROOT, SNAPSHOT_DIR, STATE_FILE } from '../../apps/server/src/paths.ts';
+import { loadEdges } from '../../apps/server/src/content.ts';
+import { edgeData } from '../../apps/server/src/edgedata.ts';
+import { deskSnapshot, saveResolutions } from '../../apps/server/src/desk.ts';
 
 const PORT = Number(process.env.PORT ?? 4317);
 const API = `http://127.0.0.1:${PORT}/api`;
@@ -94,9 +99,7 @@ let _hub: MarketHub | undefined;
 function hub() {
   if (_hub) return _hub;
   openDb();
-  // same feeds as the app: .env first, then Infisical (see apps/server/src/secrets.ts)
-  try { (process as any).loadEnvFile?.(path.join(ROOT, '.env')); } catch { /* no .env */ }
-  loadInfisicalSecrets((m) => process.stderr.write(m + '\n'));
+  // same feeds as the app: .env first, then Infisical (loaded in main(), see apps/server/src/secrets.ts)
   _hub = new MarketHub({
     noStreams: true,
     cache: { get: repo.cacheGet, put: repo.cachePut },
@@ -158,6 +161,15 @@ const HELP = `the-trader CLI (coach tools)
                                 anonymously; Pine scripts (STD;RSI, PUB;…, USER;…) need TV_SESSION/TV_SIGNATURE.
   search <TEXT>                 Find a symbol (catalog, Binance, TradingView, Yahoo)
   feeds                         Which feed serves each market right now (needs the app server running)
+  scan [--symbols A,B,C] [--tf 1d]             Market dashboard: trend, momentum, distance from MAs, ATR%, 1w/1m/3m moves
+  calls [--save]                Coach's calls scored against real candles (+ calibration). --save writes results to calls.json
+  edge [query] [--category C] [--tier N] [--full]
+                                The unfair-advantage library. No query lists everything (id, tier, category,
+                                title). A query that matches one entry prints it in full. Categories: data,
+                                structure, access, flows, playbooks, china, russia, illegal.
+  edge-live [--refresh]         The live datasets the edge entries point at: CFTC positioning
+                                (gold, silver, WTI, BTC, ES) with crowding percentiles, and today's
+                                Reg SHO threshold list (plus anything on your watchlist). Cached 6h.
   lessons                       Lesson & mission progress
   inbox                         Validate coach-inbox files and show errors
   paths                         Where everything lives
@@ -165,6 +177,9 @@ const HELP = `the-trader CLI (coach tools)
 Add --json to any command for raw JSON. Accounts: --account <id|name|replay>.`;
 
 async function main() {
+  // same feeds as the app: .env first, then Infisical via the SDK (skipped instantly when no machine identity is set)
+  try { (process as any).loadEnvFile?.(path.join(ROOT, '.env')); } catch { /* no .env */ }
+  if (cmd !== 'help' && cmd !== '--help' && cmd !== 'paths') await loadInfisicalSecrets((m) => process.stderr.write(m + '\n'));
   switch (cmd) {
     case 'help':
     case '--help':
@@ -475,6 +490,183 @@ async function main() {
         distance: round(p.distance, d), distanceAtr: round(p.distanceAtr, 2),
       }));
       return out({ symbol: inst.symbol, tf, last: round(r.last, d), atr: round(r.atr, d), pools }, () => table(pools as any));
+    }
+
+    case 'scan': {
+      const DEFAULT = 'BTCUSDT,ETHUSDT,SOLUSDT,XAUUSD,XAGUSD,COPPER,USOIL,NATGAS,EURUSD,GBPUSD,USDJPY,AUDUSD,SPY,QQQ,IWM,NVDA,TLT';
+      const symbols = String(flags.symbols ?? DEFAULT).split(',').map((x) => x.trim()).filter(Boolean);
+      const tf = String(flags.tf ?? '1d');
+      const h = hub();
+      const pct = (a: number | null | undefined, b: number | null | undefined) => (a && b ? (a / b - 1) * 100 : null);
+      const rows = await Promise.all(
+        symbols.map(async (sym) => {
+          try {
+            const { candles } = await h.getCandles(sym, tf, { limit: 400 });
+            if (candles.length < 30) throw new Error('not enough history');
+            const closes = candles.map((c) => c.close);
+            const n = closes.length - 1;
+            const last = closes[n];
+            const e50 = ema(closes, 50)[n];
+            const e200 = ema(closes, 200)[n];
+            const r = rsi(closes, 14)[n];
+            const a = atr(candles, 14)[n];
+            const yr = candles.slice(-252);
+            const hi = Math.max(...yr.map((c) => c.high));
+            const lo = Math.min(...yr.map((c) => c.low));
+            const back = (k: number) => closes[Math.max(0, n - k)];
+            const crypto = resolveInstrument(sym).market === 'crypto';
+            const wk = crypto ? 7 : 5;
+            // opening gaps > 2 ATR in the last 10 bars: news gap, or a futures contract roll (continuous series jump, not a real move)
+            const atrs = atr(candles, 14);
+            const gaps = candles
+              .slice(-10)
+              .map((c, i, xs) => {
+                const k = candles.length - xs.length + i;
+                const a0 = atrs[k - 1];
+                return k > 0 && a0 && Math.abs(c.open - candles[k - 1].close) > 2 * a0 ? `${new Date(c.time * 1000).toISOString().slice(5, 10)} ${round(pct(c.open, candles[k - 1].close), 1)}%` : null;
+              })
+              .filter(Boolean);
+            return {
+              symbol: resolveInstrument(sym).symbol,
+              last: round(last, 5),
+              trend: marketStructure(candles),
+              chg1d: round(pct(last, back(1)), 2),
+              chg1w: round(pct(last, back(wk)), 2),
+              chg1m: round(pct(last, back(wk * 4 + (crypto ? 2 : 1))), 2),
+              chg3m: round(pct(last, back(crypto ? 90 : 63)), 2),
+              vsEma50: round(pct(last, e50), 2),
+              vsEma200: round(pct(last, e200), 2),
+              rsi14: round(r, 1),
+              atrPct: round(a && (a / last) * 100, 2),
+              offHigh: round(pct(last, hi), 2),
+              offLow: round(pct(last, lo), 2),
+              gaps,
+            };
+          } catch (e) {
+            return { symbol: sym, error: (e as Error).message };
+          }
+        }),
+      );
+      return out({ tf, asOf: formatTime(Math.floor(Date.now() / 1000)), rows }, () => {
+        console.log(`Market scan (${tf}) as of ${formatTime(Math.floor(Date.now() / 1000))} PKT. % values; offHigh/offLow vs ~1y range. gap = opening gap > 2 ATR (news, or a futures contract roll: check before trusting the move).\n`);
+        const f = (v: unknown) => (typeof v === 'number' ? (v > 0 ? `+${v}` : String(v)) : String(v ?? ''));
+        table(
+          rows.map((r: any) =>
+            r.error
+              ? { symbol: r.symbol, last: 'ERR', trend: r.error }
+              : { symbol: r.symbol, last: r.last, trend: r.trend, '1d': f(r.chg1d), '1w': f(r.chg1w), '1m': f(r.chg1m), '3m': f(r.chg3m), 'vsE50': f(r.vsEma50), 'vsE200': f(r.vsEma200), rsi: r.rsi14, 'atr%': r.atrPct, offHi: f(r.offHigh), offLo: f(r.offLow), gap: r.gaps.join(' ') },
+          ),
+        );
+      });
+    }
+
+    case 'calls': {
+      openDb();
+      const snap = await deskSnapshot(hub());
+      const changed = flags.save ? saveResolutions(snap.calls) : [];
+      return out({ ...snap, saved: changed }, () => {
+        table(
+          snap.calls.map((c) => ({
+            '#': c.id,
+            made: c.made.slice(0, 10),
+            symbol: c.symbol,
+            claim: c.claim.length > 46 ? c.claim.slice(0, 45) + '…' : c.claim,
+            prob: `${Math.round(c.prob * 100)}%`,
+            due: c.deadline,
+            last: c.score.last !== undefined ? round(c.score.last, 4) : '',
+            progress: c.score.progress !== undefined ? `${Math.round(c.score.progress * 100)}%` : '',
+            status: c.score.status,
+            note: c.score.status === 'open' ? '' : c.score.resolution,
+          })),
+        );
+        const s = snap.scorecard;
+        console.log(`\nMade ${s.made} · open ${s.open} · resolved ${s.resolved} · hits ${s.hits}${s.hitRate !== null ? ` (${fmtPct(s.hitRate, 0)}; expected ${s.expectedHits.toFixed(1)} from stated odds)` : ''}`);
+        console.log(`Brier ${s.brier !== null ? s.brier.toFixed(3) : 'n/a'} (coin flip 0.250, lower is better) · ${s.buckets.map((b) => `${b.label}: ${b.hits}/${b.n}`).join(' · ')}`);
+        if (changed.length) console.log(`Saved new results for calls ${changed.join(', ')} — write the lessons in desk/lessons.md.`);
+        else if (snap.calls.some((c) => c.score.status !== 'open' && (!c.status || c.status === 'open'))) console.log('Some calls resolved. Run with --save to record them.');
+      });
+    }
+
+    case 'edge': {
+      const q = pos.join(' ').trim().toLowerCase();
+      let rows = loadEdges();
+      if (flags.category) rows = rows.filter((e) => e.category === flags.category);
+      if (flags.tier) rows = rows.filter((e) => e.tier === Number(flags.tier));
+      if (q) {
+        const hay = (e: (typeof rows)[number]) => [e.id, e.title, e.subtitle, e.gist, e.who, e.mechanism, e.exploit, ...(e.tags ?? [])].join(' ').toLowerCase();
+        rows = rows.filter((e) => hay(e).includes(q));
+      }
+      if (!rows.length) throw new Error(`no edge matches${q ? ` "${q}"` : ''}${flags.category ? ` in ${flags.category}` : ''} — try: npm run trader -- edge`);
+
+      const full = rows.length === 1 || flags.full;
+      if (!full) {
+        return out(
+          { count: rows.length, edges: rows.map((e) => ({ id: e.id, tier: e.tier, category: e.category, title: e.title, difficulty: e.difficulty, halfLife: e.halfLife })) },
+          () => {
+            table(rows.map((e) => ({ id: e.id, T: e.tier, category: e.category, title: e.title, difficulty: e.difficulty, halfLife: e.halfLife })));
+            console.log(`\n${rows.length} entries. Read one: npm run trader -- edge <id>`);
+          },
+        );
+      }
+      if (json) return out(rows.length === 1 ? rows[0] : rows);
+      for (const e of rows) {
+        console.log(`\n${e.title.toUpperCase()}  [T${e.tier} ${e.category} · ${e.difficulty} · ${e.capital} capital · ${e.halfLife}]`);
+        console.log(e.subtitle);
+        console.log(`\nGIST      ${e.gist}`);
+        console.log(`\nWHO       ${e.who}`);
+        console.log(`\nMECHANISM\n${e.mechanism}`);
+        console.log(`\nEXPLOIT\n${e.exploit}`);
+        console.log(`\nDECAY\n${e.decay}`);
+        console.log(`\nRISK\n${e.risk}`);
+        if (e.sources?.length) console.log(`\nSOURCES   ${e.sources.map((s) => (s.url ? `${s.label} <${s.url}>` : s.label)).join(' | ')}`);
+        console.log('');
+      }
+      return;
+    }
+
+    case 'edge-live': {
+      openDb();
+      const d = await edgeData.get(!!flags.refresh);
+      return out(d, () => {
+        console.log(`Edge live data — fetched ${formatTime(d.fetchedAt)} (PKT), cached 6h\n`);
+        if (d.cot.error) console.log(`CFTC: ${d.cot.error}`);
+        else {
+          console.log(`CFTC positioning, report ${d.cot.asOf} (3-day lag is structural). Net = non-commercial long - short.`);
+          table(
+            d.cot.rows.map((r) => ({
+              contract: r.label,
+              net: r.net,
+              pctOi: r.netPctOi.toFixed(1),
+              change: r.changeNet === null ? '' : r.changeNet,
+              percentile: r.percentile === null ? 'n/a' : `${Math.round(r.percentile * 100)}%`,
+              crowding: r.crowded ?? '',
+            })),
+          );
+        }
+        console.log('');
+        if (d.threshold.error) console.log(`Threshold list: ${d.threshold.error}`);
+        else {
+          console.log(`Reg SHO threshold list ${d.threshold.asOf}: ${d.threshold.count} securities.`);
+          if (d.threshold.watchlist.length) console.log(`On your watchlist: ${d.threshold.watchlist.map((r) => r.symbol).join(', ')}`);
+          else console.log('Nothing on your watchlist is on the list.');
+        }
+        console.log('');
+        if (d.ftd.error) console.log(`FTD: ${d.ftd.error}`);
+        else {
+          console.log(`SEC fails-to-deliver — ${d.ftd.file}, cumulative to ${d.ftd.asOf}: ${d.ftd.total} symbols.`);
+          if (d.ftd.watchlist.length) console.log(`On your watchlist: ${d.ftd.watchlist.map((r) => `${r.symbol} (${r.quantity})`).join(', ')}`);
+          table(d.ftd.top.slice(0, 10).map((r) => ({ symbol: r.symbol, fails: r.quantity, lastSettle: r.settlement, name: r.description.slice(0, 34) })));
+        }
+        console.log('');
+        if (d.psx.error) console.log(`PSX: ${d.psx.error}`);
+        else {
+          console.log(`PSX (${d.psx.asOf}) — data portal snapshot, not a tick feed:`);
+          table(d.psx.indices.slice(0, 9).map((x) => ({ index: x.name, level: x.level, change: x.change, pct: x.changePct })));
+          if (d.psx.stats.length) console.log(d.psx.stats.map((s) => `${s.label} ${s.value}`).join(' · '));
+        }
+        console.log('');
+        for (const n of d.notes) console.log(`- ${n}`);
+      });
     }
 
     case 'lessons': {

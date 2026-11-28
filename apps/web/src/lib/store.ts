@@ -97,6 +97,8 @@ interface State extends UiPrefs {
   /** chart-only mode: hides side and bottom panels */
   focus: boolean;
   palette: boolean;
+  /** The unfair-advantage library overlay. */
+  edgeOpen: boolean;
   set: (p: Partial<State>) => void;
 }
 
@@ -135,6 +137,7 @@ export const useStore = create<State>((set) => ({
   undo: [],
   focus: false,
   palette: false,
+  edgeOpen: false,
   charts: defaultCharts(),
   layout: 1,
   activeChart: 0,
