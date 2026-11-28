@@ -39,6 +39,19 @@ describe('portfolio backtest', () => {
     expect(walkForwardPortfolio(data, pairsSpread, { ...search, folds: 2 }).folds.length).toBeGreaterThan(0);
   });
 
+  it('excludes the gap from the formation fit', () => {
+    const b = series(100, 0, { seed: 47 });
+    const a = b.map((c, i) => {
+      const factor = Math.exp(0.025 * Math.sin(i * 1.37));
+      return { ...c, open: c.open * factor, high: c.high * factor, low: c.low * factor, close: c.close * factor };
+    });
+    const changed = a.map((c, i) => i >= 95 && i < 99 ? { ...c, close: c.close * 1.2 } : c);
+    const opts = { tf: '1d', params: { lookback: 30, formationGap: 5, refit: 1, gate: false } };
+    const one = runPortfolioBacktest({ ETHUSDT: a, BTCUSDT: b }, pairsSpread, opts);
+    const two = runPortfolioBacktest({ ETHUSDT: changed, BTCUSDT: b }, pairsSpread, opts);
+    for (const plot of ['spreadZ', 'beta', 'adf']) expect(two.plots[plot].at(-1)!.value).toBeCloseTo(one.plots[plot].at(-1)!.value!, 10);
+  });
+
   it('orders on a closed market wait for its next open (crypto 24/7 vs a weekday stock)', () => {
     const fills: { sym: string; wd: number }[] = [];
     const s: PortfolioStrategy = {
