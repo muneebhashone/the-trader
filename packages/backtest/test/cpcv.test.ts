@@ -18,8 +18,8 @@ describe('cpcv', () => {
   it('a breakout strategy on a random walk is not called real', () => {
     const r = cpcv(walk(1500, 99), donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 40 });
     expect(r.configs).toBeGreaterThan(5);
-    expect(r.splits).toBe(15);
-    expect(r.pathSharpes).toHaveLength(5);
+    expect(r.splits).toBe(r.groups * (r.groups - 1) / 2);
+    expect(r.pathSharpes).toHaveLength(r.groups - 1);
     expect(r.headline.verdict).not.toBe('likely-real');
     expect(r.headline.reasons.length).toBeGreaterThan(2);
     expect(r.pbo).not.toBeNull();
@@ -36,7 +36,8 @@ describe('cpcv', () => {
   it('when holds outrun the purge cap, trades straddle train and test, so no verdict is given', () => {
     // even on a strong trend: a purge longer than a quarter block is capped, and the verdict must say inconclusive
     const r = cpcv(walk(1200, 3, 0.002), donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 12, groups: 8, testGroups: 2, purge: 5000 });
-    expect(r.purge).toBe(Math.floor(r.bars / 32));
+    expect(r.purge).toBe(Math.floor(r.bars / (4 * r.groups)));
+    expect(r.groupsTried.map(x => x.groups)).toEqual([8, 6, 4, 3]);
     expect(r.headline.verdict).toBe('inconclusive');
     expect(r.headline.reasons.join(' ')).toMatch(/purge capped/);
     expect(r.purgeCapped).toBe(true);
@@ -47,6 +48,51 @@ describe('cpcv', () => {
     expect(r.fallbackBootstrap!.probabilitySharpePositive).toBeLessThanOrEqual(1);
   });
 
+  it('widens CPCV groups when this avoids capping the requested purge', () => {
+    const r = cpcv(walk(1200, 3, 0.002), donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 2, minTrades: 0, groups: 8, testGroups: 2, purge: 50 });
+    expect(r.groupsTried.map(x => x.groups)).toEqual([8, 6]);
+    expect(r.groupsTried[0].capped).toBe(true);
+    expect(r.groupsTried[1].capped).toBe(false);
+    expect(r.groups).toBe(6); expect(r.purge).toBe(50);
+    expect(r.purgeCapped).toBe(false); expect(r.fallbackBootstrap).toBeNull();
+    expect(r.headline.reasons.join(' ')).toMatch(/layouts tried/);
+  });
+  it('runs the exact requested parameters even outside the grid and below the eligibility minimum', () => {
+    const data = walk(350, 12);
+    const opts = { symbol: 'BTCUSDT', tf: '1d', params: { entry: 17, exit: 7, atrStop: 2, shorts: 0 }, minTrades: 10000, space: { entry: [20], exit: [10], atrStop: [2], shorts: [0] }, config: { fast: true } };
+    for (const r of [optimize(data, donchian, opts), cpcv(data, donchian, opts)]) {
+      expect(r.best).toBeNull();
+      expect(r.requestedConfig.params).toMatchObject(opts.params);
+      expect(r.requestedConfig.label).toMatch(/requested config \(ineligible/);
+      expect(r.requestedConfig.reason).toMatch(/10000 required/);
+      expect(r.requestedConfig.metrics).toHaveProperty('sharpe');
+      expect(r.requestedConfig.metrics).toHaveProperty('maxDrawdown');
+    }
+  });
+  it('reports an ineligible requested idea next to a different eligible grid winner', () => {
+    const strategy: import('../src/types.ts').Strategy<{ period: number }> = {
+      name: 'periodic', description: '', params: { period: { type: 'number', default: 20 } }, warmup: () => 1,
+      onBar(ctx) { if (ctx.i % ctx.params.period === 2) ctx.buy({ notional: 0.2 }); else if (ctx.i % ctx.params.period === 10 && ctx.position) ctx.exit(); },
+    };
+    const opts = { symbol: 'BTCUSDT', tf: '1d', params: { period: 150 }, minTrades: 8, space: { period: [20] }, config: { fast: true } };
+    for (const r of [optimize(walk(400, 9), strategy, opts), cpcv(walk(400, 9), strategy, opts)]) {
+      expect(r.best).not.toBeNull(); expect(r.best!.params.period).toBe(20);
+      expect(r.requestedConfig.params.period).toBe(150);
+      expect(r.requestedConfig.eligible).toBe(false);
+      expect(r.requestedConfig.metrics!.trades).toBeLessThan(8);
+      expect(r.requestedConfig.metrics!.trades).toBeGreaterThan(0);
+      expect(r.cumulativeTrials).toBeGreaterThanOrEqual(2);
+    }
+  });
+  it('reports the observed leverage drift of a fixed-quantity funded perpetual', () => {
+    const data = walk(160, 22, 0.0005);
+    const inst = tradedInstrument('BTCUSDT', { perp: true });
+    const strategy = BUILTIN_STRATEGIES.find(s => s.name === 'buy-and-hold')!;
+    const r = runBacktest(data, strategy, { symbol: 'BTCUSDT', tf: '1d', inst, config: { leverage: 1, fast: true }, financing: { source: 'test', at: () => ({ fundingRate: 0.0008 }) } });
+    expect(r.metrics.maxExposure).toBeCloseTo(Math.max(...r.equity.map(e => Math.abs(e.exposure))));
+    expect(r.metrics.maxExposure).toBeGreaterThan(1);
+    expect(r.warnings.join(' ')).toMatch(/fixed quantity.*not a continuously rebalanced exposure target/i);
+  });
   it('uses the same activity filter as optimize and reports it', () => {
     const data = walk(200, 12);
     const opts = { symbol: 'BTCUSDT', tf: '1d', minTrades: 10000, space: {}, config: { fast: true } };
@@ -123,9 +169,9 @@ describe('cpcv', () => {
     const a = cpcv(c, donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 12, groups: 4, testGroups: 1, minTrades: 10 });
     const b = cpcv(c, donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 12, groups: 4, testGroups: 1, minTrades: 10 });
     expect(a.pathSharpes).toEqual(b.pathSharpes);
-    expect(a.splits).toBe(4);
+    expect(a.splits).toBe(a.groups);
     expect(a.pathSharpes).toHaveLength(1);
-    expect(a.cumulativeTrials).toBe(12);
+    expect(a.cumulativeTrials).toBeGreaterThanOrEqual(12);
     expect(a.trialStats.n).toBeGreaterThanOrEqual(a.configs);
     expect(a.warnings.join(' ')).toMatch(/not a distribution/);
   }, 120_000);
