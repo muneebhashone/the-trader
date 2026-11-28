@@ -323,6 +323,7 @@ export async function yahooOptionChain(symbol: string, o: { expiries?: number; e
             // the smile's forward: (S − PV(dividends))·e^{rT} with discrete dividends, S·e^{(r−q)T} with a yield
             underlyingPrice: (spot - pvDivs) * Math.exp(b * T),
             dividends: dividends?.length ? schedule.filter((d) => d.time > now && d.time <= c.expiry) : undefined,
+            dividendYield: discrete ? undefined : q,
             indexPrice: spot,
             openInterest: x.openInterest ?? 0,
             volume: x.volume ?? 0,
