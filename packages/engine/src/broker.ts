@@ -261,6 +261,7 @@ export class Broker {
       updatedAt: t,
       leverage,
     };
+    if (q && q.bid > 0 && q.ask > 0) order.arrivalMid = (q.bid + q.ask) / 2;
     if (order.type === 'limit' && q) {
       order.marketable = order.side === 'buy' ? q.ask <= order.price! : q.bid >= order.price!;
     }
@@ -771,7 +772,16 @@ export class Broker {
       realizedPnl: realized,
       kind: o.kind,
       tradeId,
+      orderType: o.type,
+      arrivalMid: o.arrivalMid,
     };
+    {
+      const fq = this.quotes.get(o.symbol);
+      if (fq && fq.bid > 0 && fq.ask > 0) {
+        fill.mid = (fq.bid + fq.ask) / 2;
+        fill.spread = fq.ask - fq.bid;
+      }
+    }
     this.emit({ type: 'fill', fill });
     this.emit({ type: 'order', order: o });
     const cur = this.positions.get(o.symbol) ?? null;

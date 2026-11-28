@@ -36,6 +36,7 @@ import { edgeData } from '../../apps/server/src/edgedata.ts';
 import { deskSnapshot, saveResolutions } from '../../apps/server/src/desk.ts';
 import { BACKTEST_HELP, backtestCommand } from './backtest.ts';
 import { PORTFOLIO_HELP, portfolioCommand } from './portfolio.ts';
+import { ANALYTICS_HELP, analyticsCommand } from './analytics.ts';
 import { bookRisk, parseAdds, printRisk } from './risk.ts';
 
 const PORT = Number(process.env.PORT ?? 4317);
@@ -148,7 +149,7 @@ const HELP = `the-trader CLI (coach tools)
   readiness [--mode M] [--all-runs] [--min-trades 100] [--account A]
                                 Live-money readiness: sample size, edge CI > 0, expectancy, drawdown, stops,
                                 sizing, tilt, stop-outs, consistency — with the next thing to fix
-  risk [--add SYM:usd,SYM:-usd] [--hypothetical] [--equity N] [--days 500] [--account A]
+  risk [--add SYM:usd,SYM:-usd] [--hypothetical] [--equity N] [--days 500] [--stress] [--account A]
                                 Book risk from history: 1-day VaR 95/99, expected shortfall, correlations,
                                 each position's share of the tail, and the worst real days replayed on the
                                 current book. --add tests a trade before you place it (negative = short).
@@ -196,6 +197,7 @@ const HELP = `the-trader CLI (coach tools)
 
 ${BACKTEST_HELP}
 ${PORTFOLIO_HELP}
+${ANALYTICS_HELP}
 
 Add --json to any command for raw JSON. Accounts: --account <id|name|replay>.`;
 
@@ -397,6 +399,7 @@ ${r.next}`);
     case 'risk': {
       const a = resolveAccount();
       const positions = flags['hypothetical'] ? [] : repo.loadPositions(a.id).map((p) => ({ symbol: p.symbol, qty: p.qty }));
+      if (flags.stress) return void (await analyticsCommand('stress', pos, flags, { resolveAccount, fetch: () => (sym, tf, range) => hub().getCandles(sym, tf, { ...range, limit: range.limit ?? 1000 }), out }));
       const equity = flags.equity ? Number(flags.equity) : a.balance;
       const r = await bookRisk(positions, parseAdds(flags.add), equity, (sym, tf, range) => hub().getCandles(sym, tf, range), flags.days ? Number(flags.days) : 500);
       return out(r, () => printRisk(r));
@@ -922,6 +925,7 @@ ${r.next}`);
     default:
       if (await backtestCommand(cmd, pos, flags, () => (sym, tf, range) => hub().getCandles(sym, tf, range), out)) return;
       if (await portfolioCommand(cmd, pos, flags, () => (sym, tf, range) => hub().getCandles(sym, tf, range), out)) return;
+      if (await analyticsCommand(cmd, pos, flags, { resolveAccount, fetch: () => (sym, tf, range) => hub().getCandles(sym, tf, { ...range, limit: range.limit ?? 1000 }), out })) return;
       console.error(`unknown command "${cmd}"\n`);
       console.log(HELP);
       process.exitCode = 1;

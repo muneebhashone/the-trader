@@ -3,6 +3,7 @@ import { type PortfolioRisk, fmtUsd, resolveInstrument } from '@trader/shared';
 import { get } from '../../lib/api';
 import { effectiveAccountId, useStore } from '../../lib/store';
 import { Empty } from './PositionsTab';
+import { StressSection } from './AnalyticsCards';
 
 /**
  * Book risk: historical 1-day VaR / expected shortfall from the open positions replayed over the last
@@ -155,6 +156,7 @@ export function RiskTab() {
           </div>
         </div>
       </div>
+      <StressSection accountId={accountId} add={applied} posKey={posKey} />
     </div>
   );
 }

@@ -1,0 +1,196 @@
+/**
+ * Named crisis stress tests: today's book, replayed through real historical crashes using real daily closes.
+ *
+ * For each crisis window, each position's return is the instrument's own close-to-close move over the window.
+ * If the instrument didn't trade then (an alt-coin in 2008, a 2021 IPO in 2020), a proxy is used and labelled:
+ * crypto → BTCUSDT (Binance history starts Aug 2017), US stock → its sector ETF, then SPY. PSX names have no
+ * free index proxy and are excluded (and listed) when they have no history in a window.
+ * The path inside the window is replayed day by day, so the worst peak-to-trough is reported too, not just the
+ * end-to-end move.
+ */
+import type { Candle, Instrument } from './types.ts';
+import { resolveInstrument } from './instruments.ts';
+import type { RiskPosition } from './portfolio.ts';
+
+export interface Crisis {
+  id: string;
+  name: string;
+  from: string;
+  to: string;
+  note: string;
+}
+
+export const CRISES: Crisis[] = [
+  { id: 'gfc-2008', name: 'Global financial crisis', from: '2008-09-12', to: '2008-11-20', note: 'Lehman bankruptcy (15 Sep) to the November low: S&P 500 −40%.' },
+  { id: 'china-2015', name: 'China devaluation', from: '2015-08-10', to: '2015-08-25', note: 'PBoC yuan devaluation (11 Aug) and the 24 Aug flash crash.' },
+  { id: 'covid-2020', name: 'Covid crash', from: '2020-02-19', to: '2020-03-23', note: 'S&P 500 peak to trough −34% in 23 trading days; BTC −50% on 12 Mar.' },
+  { id: 'rates-2022', name: '2022 rate shock', from: '2022-01-03', to: '2022-10-12', note: 'Fastest Fed hiking cycle in 40 years: stocks and bonds fell together.' },
+  { id: 'luna-2022', name: 'Terra/LUNA collapse', from: '2022-05-05', to: '2022-05-18', note: 'UST de-peg wiped out LUNA and dragged crypto down.' },
+  { id: 'ftx-2022', name: 'FTX collapse', from: '2022-11-06', to: '2022-11-21', note: 'FTX insolvency: SOL −60%, BTC to a two-year low.' },
+  { id: 'svb-2023', name: 'SVB banking panic', from: '2023-03-08', to: '2023-03-17', note: 'Silicon Valley Bank failure; regional banks −30%; USDC briefly de-pegged.' },
+];
+
+const DAY = 86400;
+const day = (iso: string) => Math.floor(Date.parse(iso + 'T00:00:00Z') / 1000 / DAY);
+
+/** US sector ETFs for common stock → sector proxies (catalog `sector` field or a small built-in map). */
+const SECTOR_ETF: Record<string, string> = {
+  technology: 'XLK', tech: 'XLK', financials: 'XLF', financial: 'XLF', banks: 'XLF', energy: 'XLE', health: 'XLV', healthcare: 'XLV',
+  industrials: 'XLI', materials: 'XLB', utilities: 'XLU', 'real estate': 'XLRE', 'consumer discretionary': 'XLY', 'consumer staples': 'XLP', communication: 'XLC',
+};
+
+/** Ordered proxy candidates for an instrument (the instrument itself first). */
+export function proxyChain(inst: Instrument): string[] {
+  const out = [inst.symbol];
+  if (inst.market === 'crypto') {
+    if (inst.symbol !== 'BTCUSDT') out.push('BTCUSDT');
+  } else if (inst.market === 'stock') {
+    // PSX: no free KSE-100 index history is wired, so a PSX name with no history in a window is excluded
+    if (inst.session !== 'psx') {
+      const etf = inst.sector ? SECTOR_ETF[inst.sector.toLowerCase()] : undefined;
+      if (etf && etf !== inst.symbol) out.push(etf);
+      if (inst.symbol !== 'SPY') out.push('SPY');
+    }
+  }
+  return [...new Set(out)];
+}
+
+export interface StressPosition {
+  symbol: string;
+  exposureUsd: number;
+  /** what was actually replayed: the symbol itself or its proxy */
+  used: string | null;
+  proxied: boolean;
+  ret: number | null;
+  pnl: number;
+}
+
+export interface StressResult {
+  crisis: Crisis;
+  pnl: number;
+  pnlPct: number | null;
+  /** worst peak-to-trough of the book's cumulative P&L inside the window (positive = loss) */
+  worstDrawdown: number;
+  worstDay: { time: number; pnl: number } | null;
+  positions: StressPosition[];
+  /** positions with neither own data nor a proxy in the window: excluded, not assumed flat */
+  missing: string[];
+}
+
+export interface StressReport {
+  equity: number;
+  results: StressResult[];
+  warnings: string[];
+}
+
+function closesByDay(c: Candle[]): Map<number, number> {
+  const m = new Map<number, number>();
+  for (const x of c) if (x.close > 0) m.set(Math.floor(x.time / DAY), x.close);
+  return m;
+}
+
+/** Daily closes inside [from, to] (inclusive) plus the last close before `from` as the base. */
+function windowPath(c: Map<number, number>, from: number, to: number): { days: number[]; px: number[] } | null {
+  const ds = [...c.keys()].sort((a, b) => a - b);
+  const base = ds.filter((d) => d < from).at(-1);
+  // need a base within a week before the window and data near the end
+  if (base === undefined || from - base > 7) return null;
+  const inside = ds.filter((d) => d >= from && d <= to);
+  if (!inside.length || to - inside[inside.length - 1] > 7) return null;
+  const days = [base, ...inside];
+  return { days, px: days.map((d) => c.get(d)!) };
+}
+
+export function stressTest(book: RiskPosition[], history: Record<string, Candle[]>, equity: number, crises: Crisis[] = CRISES): StressReport {
+  const closes = Object.fromEntries(Object.entries(history).map(([k, v]) => [k, closesByDay(v)]));
+  const results: StressResult[] = [];
+  const proxiedAny = new Set<string>();
+  for (const cr of crises) {
+    const from = day(cr.from);
+    const to = day(cr.to);
+    const positions: StressPosition[] = [];
+    const missing: string[] = [];
+    // each position's cumulative P&L by day; the book path carries each one forward over days it didn't print
+    const series: Map<number, number>[] = [];
+    for (const p of book) {
+      const inst = resolveInstrument(p.symbol);
+      let used: string | null = null;
+      let wp: ReturnType<typeof windowPath> = null;
+      for (const cand of proxyChain(inst)) {
+        const c = closes[cand];
+        if (!c) continue;
+        wp = windowPath(c, from, to);
+        if (wp) {
+          used = cand;
+          break;
+        }
+      }
+      if (!wp || !used) {
+        missing.push(p.symbol);
+        positions.push({ symbol: p.symbol, exposureUsd: p.exposureUsd, used: null, proxied: false, ret: null, pnl: 0 });
+        continue;
+      }
+      const base = wp.px[0];
+      const ret = wp.px[wp.px.length - 1] / base - 1;
+      const ser = new Map<number, number>();
+      for (let i = 1; i < wp.days.length; i++) ser.set(wp.days[i], p.exposureUsd * (wp.px[i] / base - 1));
+      series.push(ser);
+      const proxied = used !== inst.symbol;
+      if (proxied) proxiedAny.add(`${p.symbol}→${used}`);
+      positions.push({ symbol: p.symbol, exposureUsd: p.exposureUsd, used, proxied, ret, pnl: p.exposureUsd * ret });
+    }
+    const pnl = positions.reduce((a, x) => a + x.pnl, 0);
+    const days = [...new Set(series.flatMap((m) => [...m.keys()]))].sort((a, b) => a - b);
+    const lastV = series.map(() => 0);
+    const path = new Map<number, number>();
+    for (const d of days) {
+      series.forEach((m, i) => {
+        if (m.has(d)) lastV[i] = m.get(d)!;
+      });
+      path.set(d, lastV.reduce((a, b) => a + b, 0));
+    }
+    let peak = 0;
+    let dd = 0;
+    let prev = 0;
+    let worstDay: StressResult['worstDay'] = null;
+    for (const d of days) {
+      const v = path.get(d)!;
+      peak = Math.max(peak, v);
+      dd = Math.max(dd, peak - v);
+      const chg = v - prev;
+      if (!worstDay || chg < worstDay.pnl) worstDay = { time: d * DAY, pnl: chg };
+      prev = v;
+    }
+    results.push({ crisis: cr, pnl, pnlPct: equity > 0 ? pnl / equity : null, worstDrawdown: dd, worstDay, positions, missing });
+  }
+  const warnings: string[] = [];
+  if (proxiedAny.size) warnings.push(`Proxies used where the instrument had no history: ${[...proxiedAny].join(', ')}. A proxy moves like its market, not like the name — single-stock and alt-coin moves were usually larger.`);
+  const miss = [...new Set(results.flatMap((r) => r.missing))];
+  if (miss.length) warnings.push(`No data or proxy for ${miss.join(', ')} in some windows; they are excluded from those results (not assumed flat).`);
+  warnings.push('Paths are close-to-close: intraday lows (e.g. 12 Mar 2020 for crypto) were worse, and margin calls happen intraday.');
+  return { equity, results, warnings };
+}
+
+/** Fetch daily history for the book and every proxy, then run the stress test. */
+export async function bookStress(
+  book: RiskPosition[],
+  equity: number,
+  fetch: (symbol: string, tf: string, range: { from?: number; to?: number; limit: number }) => Promise<{ candles: Candle[] }>,
+  crises: Crisis[] = CRISES,
+): Promise<StressReport> {
+  const need = new Set<string>();
+  for (const p of book) for (const s of proxyChain(resolveInstrument(p.symbol))) need.add(s);
+  const from = Math.min(...crises.map((c) => day(c.from))) * DAY - 30 * DAY;
+  const to = Math.max(...crises.map((c) => day(c.to))) * DAY + 10 * DAY;
+  const history: Record<string, Candle[]> = {};
+  await Promise.all(
+    [...need].map(async (s) => {
+      try {
+        history[s] = (await fetch(s, '1d', { from, to, limit: Math.ceil((to - from) / DAY) + 10 })).candles;
+      } catch {
+        /* a proxy may not exist on any feed: the next candidate is tried */
+      }
+    }),
+  );
+  return stressTest(book, history, equity, crises);
+}
