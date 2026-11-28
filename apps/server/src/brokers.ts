@@ -1,5 +1,5 @@
 import { liquidityModel } from '@trader/backtest';
-import { Broker, DEFAULT_SETTINGS } from '@trader/engine';
+import { Broker, DEFAULT_SETTINGS, RETAIL_SETTINGS } from '@trader/engine';
 import type { MarketHub } from '@trader/data';
 import {
   type Account,
@@ -153,7 +153,7 @@ export class BrokerManager {
       startingBalance: balance,
       balance,
       createdAt: Math.floor(Date.now() / 1000),
-      settings: { ...DEFAULT_SETTINGS, ...(settings ?? {}) },
+      settings: { ...RETAIL_SETTINGS, ...(settings ?? {}) },
       run: 0,
       archived: false,
     };

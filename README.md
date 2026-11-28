@@ -66,7 +66,7 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - **Multiple-testing ledger:** every optimise and walk-forward is recorded per dataset. The next optimisation on overlapping data deflates its winner against **all** trials ever run there, across strategies (`trader trials`).
 - **Trade-through limit fills** by default: a resting limit needs price to trade beyond it, because at exactly your price you would be queued and often missed.
 - The report covers return, CAGR, Sharpe, Sortino, Calmar, drawdown and its duration, and exposure. Alongside them:
-  - the **Probabilistic Sharpe Ratio**: the chance the true Sharpe is above 0
+  - the **Probabilistic Sharpe Ratio**: the chance the true Sharpe is above 0 for this one configuration, allowing for skew and fat tails (it does not account for having searched: that is what the Deflated Sharpe below is for)
   - a bootstrap CI of expectancy
   - a trade-order Monte Carlo of drawdown and ruin
   - a buy-and-hold benchmark
@@ -147,6 +147,7 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 
 **Accounts**
 - $10,000 start. Resets are logged so blow-ups stay visible.
+- **New accounts start safe:** the trading rules are on (a stop on every trade, 1% max risk, 3% daily loss limit, a cool-off after 3 losses) and leverage follows the ESMA retail caps (30:1 major FX, 10:1 commodities, 5:1 stocks, 2:1 crypto). Raise them under Account → Settings. Backtests and forward-test runs use the research defaults, so results don't change.
 
 ## Hotkeys
 

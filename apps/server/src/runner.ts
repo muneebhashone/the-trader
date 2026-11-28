@@ -1,3 +1,4 @@
+import { DEFAULT_RULES, DEFAULT_SETTINGS } from '@trader/engine';
 /**
  * Forward test: run a Strategy Lab strategy, unchanged, on live data against a dedicated paper account.
  *
@@ -120,7 +121,8 @@ export class StrategyRunner {
     const inst = resolveInstrument(req.symbol);
     tfSeconds(req.tf);
     const balance = req.balance ?? 10000;
-    const acc = this.brokers.create(`Run · ${s.name} · ${inst.display} ${req.tf}`, 'live', balance, true, req.shadow ? { route: { shadow: true } } : undefined);
+    // a forward test mirrors the backtest, so it runs on the research defaults (no retail rules or caps)
+    const acc = this.brokers.create(`Run · ${s.name} · ${inst.display} ${req.tf}`, 'live', balance, true, { ...DEFAULT_SETTINGS, rules: { ...DEFAULT_RULES, enabled: false }, ...(req.shadow ? { route: { shadow: true } } : {}) });
     const tf = tfSeconds(req.tf);
     const spec: RunSpec = {
       id: uid(),

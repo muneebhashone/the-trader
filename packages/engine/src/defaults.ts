@@ -21,3 +21,15 @@ export const DEFAULT_SETTINGS: AccountSettings = {
   showPkr: false,
   impact: { enabled: true, y: 1, maxParticipation: 0.1 },
 };
+
+/**
+ * Settings for a newly created account: the trading rules are on, and leverage follows the ESMA retail caps
+ * (30:1 major FX, 10:1 commodities, 5:1 stocks, 2:1 crypto). A professional can raise them in Settings, and
+ * accounts that already exist keep theirs. Backtests use DEFAULT_SETTINGS, so research results don't change.
+ */
+export const RETAIL_SETTINGS: AccountSettings = {
+  ...DEFAULT_SETTINGS,
+  defaultLeverage: { crypto: 1, forex: 30, stock: 1, commodity: 10 },
+  maxLeverage: { crypto: 2, forex: 30, stock: 5, commodity: 10 },
+  rules: { ...DEFAULT_RULES, enabled: true },
+};
