@@ -126,6 +126,43 @@ export function stockInstrument(symbol: string, name?: string, spread = 0.01): I
 }
 
 /**
+ * PSX (Pakistan Stock Exchange) cash equities, quoted in PKR. Yahoo carries them with a
+ * `.KA` suffix, which is the only free source wired here.
+ *
+ * maxLeverage is 1 on purpose: PSX retail is a cash market, and its margin trading (MTS) is
+ * restricted. Pretending you have 4:1 on a PSX name would flatter every position size you
+ * compute. Whole shares only, because PSX does not trade fractions.
+ */
+export function psxStockInstrument(symbol: string, name: string): Instrument {
+  return {
+    symbol,
+    display: symbol,
+    name,
+    market: 'stock',
+    base: symbol,
+    quote: 'PKR',
+    pricePrecision: 2,
+    tickSize: 0.01,
+    qtyStep: 1,
+    minQty: 1,
+    lotSize: 1,
+    maxLeverage: 1,
+    // PSX names are thin; the tick is 0.01 but a realistic fill concedes more than that.
+    defaultSpread: 0.05,
+    makerFee: 0,
+    takerFee: 0,
+    commissionPerShare: 0,
+    minCommission: 0,
+    swapLong: 0,
+    swapShort: 0,
+    financing: 'none',
+    financingSource: 'PSX cash market — no overnight financing',
+    session: 'psx',
+    sources: { yahoo: `${symbol}.KA` },
+  };
+}
+
+/**
  * Commodity CFDs. Live prices come from real-time TradingView spot CFDs; Yahoo front-month futures are the fallback.
  * 1 lot = one standard exchange contract; min 0.01 lot.
  * quote 'USX' = US cents (grains, coffee, sugar are quoted in cents per unit).
@@ -233,6 +270,16 @@ export const CATALOG: Instrument[] = [
   stockInstrument('META', 'Meta Platforms'),
   stockInstrument('GOOGL', 'Alphabet'),
   stockInstrument('GME', 'GameStop'),
+  // PSX (Pakistan) — PKR, cash only. Liquid names only: thin PSX books make paper fills
+  // look far better than a real one would.
+  psxStockInstrument('OGDC', 'Oil & Gas Development Co'),
+  psxStockInstrument('PPL', 'Pakistan Petroleum'),
+  psxStockInstrument('PSO', 'Pakistan State Oil'),
+  psxStockInstrument('LUCK', 'Lucky Cement'),
+  psxStockInstrument('HBL', 'Habib Bank'),
+  psxStockInstrument('MEBL', 'Meezan Bank'),
+  psxStockInstrument('ENGRO', 'Engro Corp'),
+  psxStockInstrument('SYS', 'Systems Ltd'),
 ];
 
 export const DEFAULT_WATCHLIST = [
@@ -240,6 +287,7 @@ export const DEFAULT_WATCHLIST = [
   'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
   'XAUUSD', 'XAGUSD', 'USOIL', 'NATGAS', 'COPPER', 'WHEAT',
   'SPY', 'QQQ', 'AAPL', 'NVDA', 'TSLA', 'MSFT',
+  'OGDC',
 ];
 
 const bySymbol = new Map(CATALOG.map((i) => [i.symbol, i]));
@@ -254,6 +302,16 @@ export function resolveInstrument(raw: string): Instrument {
   if (fut.endsWith('=F')) {
     const hit = CATALOG.find((i) => i.sources.yahoo === fut);
     if (hit) return hit;
+  }
+  // Any PSX name can be reached by its Yahoo form (e.g. FFC.KA); the catalog only carries
+  // a few liquid examples.
+  if (symbol.endsWith('.KA') && symbol.length > 3) {
+    const base = symbol.slice(0, -3);
+    const inst = psxStockInstrument(base, base);
+    // register under both forms so later lookups by either do not create a second instrument
+    bySymbol.set(symbol, inst);
+    bySymbol.set(base, inst);
+    return inst;
   }
   for (const q of ['USDT', 'USDC', 'FDUSD']) {
     if (symbol.endsWith(q) && symbol.length > q.length + 1) {

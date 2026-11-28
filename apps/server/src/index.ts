@@ -25,7 +25,9 @@ import { FinancingService } from './financing.ts';
 import { BrokerManager } from './brokers.ts';
 import { ReplayManager } from './replay.ts';
 import { Bridge } from './bridge.ts';
-import { loadGlossary, loadLessons, loadScenarios } from './content.ts';
+import { deskSnapshot } from './desk.ts';
+import { loadEdges, loadGlossary, loadLessons, loadScenarios } from './content.ts';
+import { edgeData } from './edgedata.ts';
 
 export interface ServerOptions {
   port?: number;
@@ -101,7 +103,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const s = new Set<string>(repo.kvGet<string[]>('watchlist', []));
     for (const w of clientWatch.values()) for (const x of w) s.add(x);
     for (const x of brokers.symbolsInUse()) s.add(x);
-    if (brokers.liveBrokers().some((b) => b.account.settings.showPkr)) s.add('USDPKR');
+    // always subscribed: PSX instruments are quoted in PKR and the engine converts them to
+    // the USD account via USD{ccy}. Without the rate it silently falls back to 1:1.
+    s.add('USDPKR');
     hub.setWanted([...s]);
   };
   bus.on('accounts_changed', () => recomputeWanted());
@@ -304,6 +308,10 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   });
   app.get('/api/glossary', async () => loadGlossary());
   app.get('/api/scenarios', async () => loadScenarios());
+  app.get('/api/edges', async () => loadEdges());
+  // free primary-source datasets the library points at (COT, Reg SHO threshold list).
+  // `?refresh=1` forces a refetch; otherwise served from cache with its original timestamp.
+  app.get('/api/edge-data', async (req: any) => edgeData.get(req.query?.refresh === '1'));
 
   // replay
   app.get('/api/replay', async () => ({ state: replay.current, history: replay.history(), restore: replay.restore }));
@@ -345,6 +353,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     return { ok: true };
   });
   app.get('/api/state', async () => bridge.buildState());
+  // the coach's Desk: views + calls scored live against candles (cached 5 min; ?fresh=1 to rescore)
+  let deskCache: { at: number; data: unknown } | null = null;
+  app.get('/api/desk', async (req: any) => {
+    if (!deskCache || req.query?.fresh || Date.now() - deskCache.at > 300_000) deskCache = { at: Date.now(), data: await deskSnapshot(hub) };
+    return deskCache.data;
+  });
   app.post('/api/snapshots', async (req: any) => {
     const { reqId, tradeId, kind = 'manual', symbol = '', png, unavailable } = req.body ?? {};
     if (unavailable) {

@@ -35,6 +35,6 @@ Flips bullish only on: daily close > 3,880 **and** a higher low after it.
 
 ## Log
 - 2026-11-22: Dossier opened. Calls #1, #2 logged.
-- 2026-11-25: Bounce stalled at 3691 (Nov 23), $9 short of Call #1 target. Back to 3535, testing Fri low 3503. Day call #5 logged.
+- 2026-11-25: Bounce stalled at 3691 (Nov 23), $9 short of Call #1 target. Back to 3535, testing Fri low 3503. Day call #13 logged (#5 in the old log).
 - 2026-11-25 18:50: Core PCE 3.3% (hot). Gold 3,508 low on the print, sitting on 3,487–3,510 confluence (2025 ATH + daily lower BB + Fri low).
-- 2026-11-25 19:00: SSL sweep to 3496.3 on PCE, rejected. FRVP Nov 20→: POC 3621, VAH 3678, VAL 3555. Nov 10 leg FRVP: POC 3873, VAL 3616. Weekly plan + calls #10/#11.
+- 2026-11-25 19:00: SSL sweep to 3496.3 on PCE, rejected. FRVP Nov 20→: POC 3621, VAH 3678, VAL 3555. Nov 10 leg FRVP: POC 3873, VAL 3616. Weekly plan + calls #18/#19 (#10/#11 in the old log).

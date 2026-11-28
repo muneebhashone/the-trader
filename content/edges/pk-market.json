@@ -1,0 +1,25 @@
+[
+  {
+    "id": "psx-frontier-plumbing",
+    "title": "PSX: thin books, price limits, and the frontier discount",
+    "subtitle": "A cash market with circuit breakers, concentrated in a few names, priced in a depreciating currency",
+    "category": "structure",
+    "tier": 1,
+    "markets": ["stocks"],
+    "who": "Local brokers and a small pool of institutional money; foreign participation is episodic rather than structural.",
+    "gist": "On a frontier exchange the binding constraints are liquidity, daily price limits and the currency — not the quality of your chart reading.",
+    "mechanism": "The Pakistan Stock Exchange is a frontier market. Three structural features dominate how it trades:\n\n- **Individual scrips carry daily price limits / circuit breakers.** A limit is a queue, not a price: on a limit-down day you cannot get out at any price you choose, and the next session opens from wherever the trapped flow clears.\n- **The index is concentrated.** KSE-100 performance is driven by a handful of banks, oil and gas, cement and fertiliser names. A 'market' view is effectively a view on those few sectors, and their weight dominates any breadth measure.\n- **Retail is a cash market.** Margin financing exists but is restricted, so most participants cannot lever and cannot short. That removes the forced-selling and squeeze dynamics you get in leveraged markets — and removes the fuel that makes rallies violent.\n\nCurrency sits underneath all of it: returns in PKR and returns in USD are different assets, and a flat local chart can be a losing trade in dollar terms.",
+    "exploit": "Trade the constraints rather than the pattern:\n\n- **Size to the queue, not the spread.** If a position is more than a fraction of a day's traded volume in that scrip, your exit is the limit, not your stop. Whole shares and cash-only sizing (as this app models it) are not limitations to work around — they are the market.\n- **Treat a circuit breaker as gap risk, not a stop.** A stop placed inside a locked limit does not fill; the market gaps to where the queue clears. Position so the gap is survivable.\n- **Think in USD if your capital is USD.** Track the PKR chart and the USD chart side by side; the divergence is the honest measure of what you earned.\n- **Index classification is a flow event.** Pakistan's MSCI reclassification history shows that index-provider decisions move passive money mechanically, independent of earnings — the same forced-buyer logic as any index rebalance, just with far less liquidity to absorb it.",
+    "decay": "The structural features — limits, concentration, thin books — are durable and are exactly why the market is cheap. The specific opportunities decay as local participation deepens and as index classifications change, which is a policy event rather than a gradual erosion.",
+    "risk": "The dominant risk is liquidity, not volatility: you can be right about value and still be unable to exit at that value. Currency depreciation is the second; a stock can compound in PKR and lose money for a dollar-based investor. And circuit breakers make risk management discontinuous.",
+    "difficulty": "medium",
+    "capital": "small",
+    "halfLife": "permanent",
+    "tags": ["PSX", "frontier", "liquidity", "circuit-breakers", "PKR"],
+    "live": ["psx"],
+    "sources": [
+      { "label": "PSX data portal", "url": "https://dps.psx.com.pk/" },
+      { "label": "MSCI index classification", "url": "https://www.msci.com/index-methodology" }
+    ]
+  }
+]

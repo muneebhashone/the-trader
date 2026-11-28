@@ -442,3 +442,28 @@ describe('commodity sessions', () => {
     expect(resolveInstrument('COPPER').market).toBe('commodity');
   });
 });
+
+describe('PSX PKR conversion', () => {
+  // ccyToUsd() falls back to 1 when it cannot find a rate, which would quietly price a
+  // 310 PKR share as $310 instead of about $1.12. These lock the conversion in.
+  it('converts a PKR notional to USD through USDPKR', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('USDPKR', 276.0, 276.2));
+    const usd = b.notionalUsd(resolveInstrument('OGDC'), 100, 310.1);
+    expect(usd).toBeCloseTo((100 * 310.1) / 276.1, 2);
+  });
+
+  it('never treats PKR as USD when the rate is present', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('USDPKR', 276.0, 276.2));
+    const usd = b.notionalUsd(resolveInstrument('OGDC'), 1, 310);
+    expect(usd).toBeGreaterThan(1);
+    expect(usd).toBeLessThan(2);
+  });
+
+  it('matches the direction of the USDJPY inverse (1/USDPKR, not USDPKR)', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('USDPKR', 200, 200)); // clean number so an inverted rate is obvious
+    expect(b.notionalUsd(resolveInstrument('OGDC'), 1, 200)).toBeCloseTo(1, 6);
+  });
+});

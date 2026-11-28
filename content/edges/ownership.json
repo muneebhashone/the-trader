@@ -1,0 +1,44 @@
+[
+  {
+    "id": "13f-lag-and-misuse",
+    "title": "13F: the 45-day-old snapshot everyone trades as if it were live",
+    "subtitle": "Quarterly institutional holdings, published with a lag, and hedged beyond recognition",
+    "category": "data",
+    "tier": 1,
+    "markets": ["stocks"],
+    "who": "Everyone with a 'follow the smart money' dashboard. Very few read the instructions.",
+    "gist": "13F filings reveal long positions 45 days after quarter-end, exclude shorts and most derivatives, and are therefore a distorted photograph of a portfolio that has already changed.",
+    "mechanism": "Institutional investment managers above a size threshold file a 13F within 45 days of quarter-end, disclosing long positions in reportable securities.\n\nThree structural distortions make the naive read wrong:\n\n1. **The lag.** At publication, the position is at minimum 45 days old and may be months stale.\n2. **Shorts are invisible.** A fund that is long 10m shares and short 9m via swaps or options appears as a 10m-share long. Many 'conviction longs' are hedges.\n3. **Derivatives are partial.** Options and swaps may be reported separately or not at all, so the economic exposure can be the reverse of the reported position.\n\nSo a 13F is a legal disclosure, not a portfolio. Its value is in *changes across periods* and in *cross-sectional clustering*, not in any single snapshot.",
+    "exploit": "Use it the way it actually works:\n\n- **track changes across several quarters** for a manager with a long holding period. A new position built over two or three filings is a real position; a one-quarter appearance may be a hedge.\n- **cluster across many funds**: a name appearing in several value-oriented 13Fs for the first time in the same quarter is a genuine signal, because it is unlikely all of them hedged identically.\n- **cross-check the price path**: if the stock has already run 40% since the filing date, you are late. The trade is to find names where the filing is recent, the price has *not* moved, and the buyer is a manager with a durable style.\n\nThe honest use is as a **screen for ideas**, then do the work yourself. It is a filing, not an endorsement.",
+    "decay": "Permanent — the lag and the omissions are baked into the rule, not a bug that will be fixed. Competition has increased on the obvious screens, which pushes the edge toward change-detection and cross-fund clustering.",
+    "risk": "The classic error is treating a 13F as current conviction. A manager can be 100% out of the position by the time you read it. And a reported long may be the hedge leg of a much larger short.",
+    "difficulty": "low",
+    "capital": "none",
+    "halfLife": "permanent",
+    "tags": ["ownership", "filings", "smart-money"],
+    "sources": [
+      { "label": "EDGAR 13F filings", "url": "https://www.sec.gov/edgar/search/#/forms=13F-HR" }
+    ]
+  },
+  {
+    "id": "13d-activist-stakes",
+    "title": "13D activist stakes and the disclosure window",
+    "subtitle": "The moment intent becomes public, the trade is over — the edge is predicting it",
+    "category": "data",
+    "tier": 2,
+    "markets": ["stocks"],
+    "who": "Activist funds, and the event-driven desks that try to anticipate them.",
+    "gist": "Crossing 5% with activist intent requires a 13D filing, which is the starting gun; the money is made between the accumulation and the filing.",
+    "mechanism": "An investor crossing 5% of a class with a control intent must file a 13D. The 2023-24 amendments shortened the window to five business days (from ten calendar days) and clarified that cash-settled derivatives count toward the threshold — closing much of the historic loophole where funds accumulated quietly using swaps.\n\nBefore the deadline, the fund is buying. After it, everyone knows and the price gaps. The tradeable edge therefore sits in the **pre-filing period**: identifying the conditions that attract activists and accumulating ahead of the announcement.",
+    "exploit": "Build a pre-activist screen from the characteristics activists actually target:\n\n- underperforming segments inside a conglomerate (sum-of-the-parts discount)\n- high cash, low leverage, poor capital allocation\n- recent management turnover or a failed strategic process\n- a 5%+ holder who is already public and unhappy\n- small enough that a fund can take a meaningful stake\n\nThen watch for the tell-tale pre-filing tape: unusual volume, small steady accumulation, and options activity in longer-dated calls. The **post-filing gap** is usually too fast to chase; the second trade is the multi-year campaign, which is a governance and catalyst analysis rather than an event trade.",
+    "decay": "The disclosure window has been tightened repeatedly, compressing the pre-filing window and making the edge harder — which is exactly why prediction, not reaction, is the remaining edge.",
+    "risk": "Most 5% holders are passive, and 13G (passive) filings are common. Assuming activism is the standard mistake. And with the window now five days, the gap can occur before you can react — you must be positioned beforehand.",
+    "difficulty": "medium",
+    "capital": "medium",
+    "halfLife": "permanent",
+    "tags": ["ownership", "activist", "event-driven"],
+    "sources": [
+      { "label": "SEC Schedule 13D/G amendments", "url": "https://www.sec.gov/news/press-release/2023-219" }
+    ]
+  }
+]
