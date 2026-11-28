@@ -270,6 +270,8 @@ export interface OptionQuote {
   underlyingPrice: number;
   /** spot / index price */
   indexPrice: number;
+  /** equity without a dividend schedule: the continuous yield its IVs were solved with (b = r − q) */
+  dividendYield?: number;
   /** equity: the projected cash dividends (unix s, $/share) inside this option's life that its IVs were solved with */
   dividends?: { time: number; amount: number }[];
   openInterest: number;

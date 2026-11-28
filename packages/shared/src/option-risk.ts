@@ -32,6 +32,8 @@ export interface OptionRiskLeg {
   style: 'crypto' | 'equity';
   /** equity: cash dividends before expiry, years from now */
   dividends?: { t: number; amount: number }[];
+  /** equity without a schedule: continuous dividend yield (b = r − q), the same one its IV was solved with */
+  q?: number;
 }
 
 const DAY_T = 1 / 365;
@@ -44,7 +46,7 @@ export function legValue(leg: OptionRiskLeg, S: number, T: number, sigma: number
   // time passes by (leg.T − T): dividends move closer by the same amount; paid ones drop out
   const shift = leg.T - T;
   const dividends = leg.dividends?.map((d) => ({ t: d.t - shift, amount: d.amount })).filter((d) => d.t > 0 && d.t <= T);
-  const p = { S, K: leg.strike, T, r: leg.r, sigma: s, type: leg.type };
+  const p = { S, K: leg.strike, T, r: leg.r, b: dividends?.length ? leg.r : leg.r - (leg.q ?? 0), sigma: s, type: leg.type };
   // value only (revaluation runs this hundreds of times): BAW, or the Leisen–Reimer tree when a dividend falls before expiry
   return dividends?.length ? binomialAmerican(p, { steps: DIVIDEND_TREE_STEPS, dividends }).price : baw(p);
 }

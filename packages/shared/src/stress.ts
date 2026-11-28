@@ -169,10 +169,14 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
       // IV follows the vol index (Deribit DVOL, from 2021) through the window when it has data there; else frozen
       const vi = volIndex[u];
       const vBase = vi?.get(wp.days[0]);
-      const volScale = (i: number) => {
-        const v = vi?.get(wp!.days[i]);
-        return vBase && v ? v / vBase : 1;
-      };
+      // a missing index day carries the last known level (not a snap back to today's vol)
+      const levels: number[] = [];
+      let last = vBase;
+      for (const d of wp.days) {
+        last = vi?.get(d) ?? last;
+        levels.push(last ?? 0);
+      }
+      const volScale = (i: number) => (vBase && levels[i] ? levels[i] / vBase : 1);
       if (vBase) coShocked.add(`${label} in ${cr.id}`);
       const valueAt = (i: number) => {
         const elapsed = (wp!.days[i] - wp!.days[0]) / 365;

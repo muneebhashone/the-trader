@@ -195,7 +195,7 @@ export class OptionsBook {
     if (!S) return this.positions.get(c.symbol)?.avgPrice ?? 0;
     const T = yearsTo(c.expiry, this.broker.now());
     const crypto = c.style === 'crypto';
-    const inputs = { S, T, r: crypto ? 0 : this.o.rate, sigma: q?.markIv ?? this.o.fallbackVol };
+    const inputs = { S, T, r: crypto ? 0 : this.o.rate, b: crypto ? 0 : this.o.rate - (q?.dividends?.length ? 0 : q?.dividendYield ?? 0), sigma: q?.markIv ?? this.o.fallbackVol };
     return crypto ? bsm({ ...inputs, K: c.strike, b: 0, type: c.type }).price : americanPrice(c, { ...inputs, dividends: this.dividends(c, this.broker.now()) }).price;
   }
 
@@ -260,7 +260,7 @@ export class OptionsBook {
       const S = this.spotFor(c, q);
       if (!S || Math.abs(p.qty) < EPS) continue;
       const crypto = c.style === 'crypto';
-      out.push({ symbol: c.symbol, underlying: c.underlying, type: c.type, strike: c.strike, T: yearsTo(c.expiry, now), units: p.qty * c.multiplier, S, sigma: q?.markIv ?? this.o.fallbackVol, r: crypto ? 0 : this.o.rate, style: crypto ? 'crypto' : 'equity', dividends: crypto ? undefined : this.dividends(c, now) });
+      out.push({ symbol: c.symbol, underlying: c.underlying, type: c.type, strike: c.strike, T: yearsTo(c.expiry, now), units: p.qty * c.multiplier, S, sigma: q?.markIv ?? this.o.fallbackVol, r: crypto ? 0 : this.o.rate, style: crypto ? 'crypto' : 'equity', dividends: crypto ? undefined : this.dividends(c, now), q: crypto || q?.dividends?.length ? undefined : q?.dividendYield });
     }
     return out;
   }
@@ -276,7 +276,7 @@ export class OptionsBook {
       if (!S) continue;
       const crypto = c.style === 'crypto';
       const r = crypto ? 0 : this.o.rate;
-      const inputs = { S, T: yearsTo(c.expiry, now), r, sigma: q?.markIv ?? this.o.fallbackVol };
+      const inputs = { S, T: yearsTo(c.expiry, now), r, b: crypto ? 0 : r - (q?.dividends?.length ? 0 : q?.dividendYield ?? 0), sigma: q?.markIv ?? this.o.fallbackVol };
       const g = crypto ? bsm({ ...inputs, K: c.strike, b: 0, type: c.type }) : americanPrice(c, { ...inputs, dividends: this.dividends(c, now) });
       const u = p.qty * c.multiplier;
       const row = out.get(c.underlying) ?? { underlying: c.underlying, delta: 0, gamma: 0, vega: 0, theta: 0, value: 0 };

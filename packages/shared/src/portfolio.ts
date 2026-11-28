@@ -19,12 +19,18 @@ export interface RiskPosition {
 
 export interface PortfolioRisk {
   days: number;
+  /** what one scenario step is: 'calendar day' (crypto only), 'trading day' (stocks / mixed: weekend steps span 3 calendar days) */
+  horizon: 'calendar day' | 'trading day';
   from: number;
   to: number;
   equity: number;
   grossExposure: number;
   netExposure: number;
-  /** 1-day loss not exceeded on 95% / 99% of days, USD (positive = loss) */
+  /**
+   * One-trading-day loss not exceeded on 95% / 99% of days, USD (positive = loss). Each scenario is one step of the
+   * asset's own history: a calendar day for crypto, a trading day for stocks (Friday to Monday is one step of 3
+   * calendar days, and options age 3 days in it). `horizon` says which applied.
+   */
   var95: number;
   var99: number;
   /** average loss on the worst 2.5% of days (Basel's ES 97.5) */
@@ -203,7 +209,7 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     const var99DeltaOnly = tailVar(deltaBook, 0.99);
     optionsOut = {
       method: groups.every((g) => g.coShocked > 0)
-        ? "full revaluation: each leg repriced at S(1+r) after that scenario's calendar gap, with implied vol scaled by that day's move in the vol index (Deribit DVOL), so a crash brings its vol spike (BSM on the forward for crypto; BAW or a dividend tree for equity)"
+        ? `full revaluation: each leg repriced at S(1+r) after that scenario's calendar gap, with every leg's implied vol multiplied by that day's ratio in Deribit's 30-day DVOL index (β = 1, the same multiplier on every strike and expiry: no skew or term-structure dynamics) on ${groups.map((g) => `${g.coShocked}/${days.length} days for ${g.u}`).join(', ')}, frozen on the rest; BSM on the forward`
         : `full revaluation: each leg repriced at S(1+r) after that scenario's calendar gap (BSM on the forward for crypto; BAW or a dividend tree for equity); implied vol ${groups.some((g) => g.coShocked > 0) ? `moves with Deribit DVOL for ${groups.filter((g) => g.coShocked > 0).map((g) => g.u).join(', ')} and is` : 'is'} frozen at today's for ${groups.filter((g) => !g.coShocked).map((g) => g.u).join(', ')} (no free IV history), so a crash there comes without its vol spike: see vegaStress`,
       legs: legs.length,
       groups: groups.map((g) => ({
@@ -227,7 +233,11 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
       warnings.push(`options make the tail ${var99 > var99DeltaOnly ? 'fatter' : 'thinner'} than delta says: full-revaluation 99% VaR ${var99.toFixed(0)} vs ${var99DeltaOnly.toFixed(0)} delta-only (convexity, net of ${groups.reduce((a, g) => a + g.theta, 0).toFixed(0)}/day of theta)`);
     const worstVega = Math.min(...optionsOut.vegaStress.map((v) => v.pnl));
     if (equity > 0 && -worstVega / equity > 0.02)
-      warnings.push(`a 10-point move in implied vol costs ${(-worstVega).toFixed(0)} (${((-worstVega / equity) * 100).toFixed(1)}% of equity); VaR holds vol fixed, so this is on top`);
+      warnings.push(
+        groups.some((g) => !g.coShocked)
+          ? `a 10-point move in implied vol costs ${(-worstVega).toFixed(0)} (${((-worstVega / equity) * 100).toFixed(1)}% of equity); VaR holds vol fixed for ${groups.filter((g) => !g.coShocked).map((g) => g.u).join(', ')}, so for those this is on top`
+          : `what-if: a 10-point move in implied vol from today costs ${(-worstVega).toFixed(0)} (${((-worstVega / equity) * 100).toFixed(1)}% of equity). VaR already moves vol with DVOL history, so this is a separate scenario, not an add-on`,
+      );
   }
 
   const validation = validateVar(pnl);
@@ -243,6 +253,7 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     from: days.length ? days[0] * DAY : 0,
     to: days.length ? days[days.length - 1] * DAY : 0,
     equity,
+    horizon: days.some((d, i) => i > 0 && d - days[i - 1] > 1.5) ? 'trading day' : 'calendar day',
     grossExposure: gross,
     netExposure: net,
     var95,

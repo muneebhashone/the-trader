@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type OptionRiskLeg, legDelta, legPnl, portfolioRisk, stressTest, vegaStress } from '../src/index.ts';
+import { type OptionRiskLeg, baw, legDelta, legPnl, legValue, portfolioRisk, stressTest, vegaStress } from '../src/index.ts';
 
 const DAY = 86400;
 function history(n: number, seed = 3, vol = 0.03) {
@@ -108,5 +108,12 @@ describe('options in VaR (full revaluation)', () => {
     expect(co.var99).toBeGreaterThan(frozen.var99);
     expect(co.options!.method).toMatch(/DVOL/);
     expect(frozen.options!.method).toMatch(/frozen/);
+  });
+
+  it('labels the horizon, and an equity leg without a schedule revalues at the yield its IV was solved with', () => {
+    const r = portfolioRisk([], { BTCUSDT: history(300) }, 100_000, [leg({})]);
+    expect(r.horizon).toBe('calendar day');
+    const l = leg({ underlying: 'SPY', style: 'equity', type: 'call', strike: 600, S: 600, r: 0.04, sigma: 0.2, T: 0.5, q: 0.013 });
+    expect(legValue(l, 600, 0.5, 0.2)).toBeCloseTo(baw({ S: 600, K: 600, T: 0.5, r: 0.04, b: 0.04 - 0.013, sigma: 0.2, type: 'call' }), 10);
   });
 });

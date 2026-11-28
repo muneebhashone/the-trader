@@ -59,7 +59,10 @@ export interface CpcvResult {
   chosen: { params: Params; times: number }[];
   pbo: { pbo: number; degradationSlope: number; probLoss: number; combinations: number } | null;
   best: { params: Params; sharpe: number; trades: number } | null;
+  /** DSR against the effective number of independent trials (drives the verdict) */
   deflatedSharpe: number | null;
+  /** DSR against the raw trial count: the conservative bound */
+  deflatedSharpeRawTrials: number | null;
   /** annualised Sharpe the best of N worthless configs reaches by luck */
   luckSharpe: number;
   /** MinBTL uses the effective number of independent trials: correlated configs are not separate tries */
@@ -173,13 +176,16 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
 
   const empty = (why: string): CpcvResult => ({
     configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, chosen: [], pbo: null, best: null, effectiveConfigs: cols.length, purge: 0,
-    deflatedSharpe: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: 0, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
+    deflatedSharpe: null, deflatedSharpeRawTrials: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: 0, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
   });
   if (!cols.length) return empty(`no configuration made ${opts.minTrades ?? 10}+ trades`);
 
   // ---- CPCV paths
   const allHolds = cols.flatMap((c) => c.holds);
-  const purge = Math.min(Math.floor(T / (4 * N)), opts.purge ?? Math.max(5, Math.ceil(q(allHolds, 0.95))));
+  const wantPurge = opts.purge ?? Math.max(5, Math.ceil(q(allHolds, 0.95)));
+  const purge = Math.min(Math.floor(T / (4 * N)), wantPurge);
+  // the cap binds when holds are long relative to the blocks: trades can then straddle train/test, so likely-real is withheld
+  const purgeCapped = purge < wantPurge;
   const { splits, bounds } = cpcvSplits(T, { groups: N, testGroups: k, purge, embargo: (opts.embargo ?? 0.01) + purge / T });
   const sliceRets = (c: (typeof cols)[number], ranges: [number, number][]) => ranges.flatMap(([a, b]) => Array.from(c.rets.subarray(a, b)));
   const pick = splits.map((s) => {
@@ -228,9 +234,6 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   }
   const bestCol = cols.reduce((a, c) => (c.sharpe > a.sharpe ? c : a), cols[0]);
   const srVar = (prior ? statsVariance(mergeStats(prior, trialStats)) : null) ?? moments(cols.map((c) => c.srBar)).std ** 2;
-  // DSR deflates by the raw trial count (conservative: correlated trials are counted in full)
-  const dsr = deflatedSharpe(Array.from(bestCol.rets.subarray(1)), Ntr, srVar);
-  const luckSharpe = expectedMaxSharpe(Ntr, srVar) * ann;
   const haveYears = barsPerYear > 0 ? T / barsPerYear : 0;
   // effective number of independent configs: participation ratio of the correlation matrix, M² / Σ ρ²
   const z = cols.map((c) => {
@@ -250,6 +253,11 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   // floored at the number of distinct configs the splits actually chose and at 2, so MinBTL can never round to 0 years
   const distinctChosen = new Set(chosen.map((c) => JSON.stringify(c.params))).size;
   const nEff = Math.max(2, distinctChosen, Math.round(effectiveConfigs + (prior?.n ?? 0) * (effectiveConfigs / Math.max(1, cols.length))));
+  // DSR deflates by the effective number of independent trials (Bailey & López de Prado 2014: correlated trials are
+  // not independent draws); the raw-count DSR is reported beside it as the conservative bound
+  const dsr = deflatedSharpe(Array.from(bestCol.rets.subarray(1)), nEff, srVar);
+  const dsrRaw = deflatedSharpe(Array.from(bestCol.rets.subarray(1)), Ntr, srVar);
+  const luckSharpe = expectedMaxSharpe(nEff, srVar) * ann;
   const minYears = minBacktestLength(nEff, bestCol.sharpe);
   const minBtl = bestCol.sharpe > 0 ? { years: minYears, haveYears, ok: haveYears >= minYears, effectiveTrials: nEff } : null;
   let spa: CpcvResult['spa'] = null;
@@ -261,7 +269,12 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   }
 
   // ---- vs buy-and-hold: alpha (returns minus β × the asset), judged by SPA
+  // buy-and-hold pays one round trip too: 10 bp in on the first bar, 10 bp out on the last
   const hold = holdSeries();
+  if (hold.length > 2) {
+    hold[1] -= 0.001;
+    hold[hold.length - 1] -= 0.001;
+  }
   const holdSharpe = sharpeOf(hold.slice(1)) * ann;
   const hm = hold.reduce((a, x) => a + x, 0) / T;
   const hv = hold.reduce((a, x) => a + (x - hm) ** 2, 0);
@@ -281,7 +294,8 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   const med = q(pathSharpes, 0.5);
   const P = pboOut?.pbo ?? null;
   if (P !== null) reasons.push(`PBO ${(P * 100).toFixed(0)}%: the in-sample winner ranks below median out of sample in ${(P * 100).toFixed(0)}% of ${pboOut!.combinations} splits`);
-  if (dsr !== null) reasons.push(`Deflated Sharpe ${(dsr * 100).toFixed(0)}% against ${Ntr} trials (luck alone reaches SR ${luckSharpe.toFixed(2)})`);
+  if (dsr !== null) reasons.push(`Deflated Sharpe ${(dsr * 100).toFixed(0)}% against ${nEff} effective trials (${Ntr} raw: ${dsrRaw === null ? 'n/a' : `${(dsrRaw * 100).toFixed(0)}%`}); luck alone reaches SR ${luckSharpe.toFixed(2)}`);
+  if (purgeCapped) reasons.push(`purge capped at ${purge} bars (a quarter of a block) though the 95th-percentile hold is longer: trades straddle train and test, so likely-real is withheld; use fewer groups or more data`);
   reasons.push(`CPCV: median OOS Sharpe ${med.toFixed(2)} over ${paths.length} paths (5–95%: ${q(pathSharpes, 0.05).toFixed(2)} to ${q(pathSharpes, 0.95).toFixed(2)})`);
   if (minBtl && !minBtl.ok) reasons.push(`MinBTL: ${nEff} effective trials (of ${Ntr} raw) need ${minBtl.years.toFixed(1)} years of data for SR ${bestCol.sharpe.toFixed(2)} to mean anything; this sample has ${haveYears.toFixed(1)}`);
   if (spa) reasons.push(`Hansen SPA p = ${spa.pValue.toFixed(2)} for "some config beats cash"`);
@@ -291,8 +305,9 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   // likely-real needs every test to agree, including SPA rejecting against cash and an alpha over holding.
   let verdict: CpcvVerdict = 'inconclusive';
   const spaOk = spa !== null && spa.pValue < 0.05;
-  if (med <= 0 || (P !== null && P > 0.5 && (dsr === null || dsr < 0.5))) verdict = 'likely-overfit';
-  else if (P !== null && P < 0.2 && dsr !== null && dsr > 0.95 && med > 0 && (minBtl?.ok ?? false) && spaOk && (vsHold?.beats ?? false)) verdict = 'likely-real';
+  // A positive out-of-sample median is never called overfit: it is at most inconclusive.
+  if (med <= 0) verdict = 'likely-overfit';
+  else if (P !== null && P < 0.2 && dsr !== null && dsr > 0.95 && (minBtl?.ok ?? false) && spaOk && (vsHold?.beats ?? false) && !purgeCapped) verdict = 'likely-real';
   if (P !== null && P > 0.5 && verdict !== 'likely-overfit') reasons.push('PBO above ½ blocks likely-real: the in-sample winner is not reliably the out-of-sample winner');
   if (cols.length < 2) reasons.push('only one configuration traded: PBO needs a search to judge');
 
@@ -310,6 +325,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     pbo: pboOut,
     best: { params: bestCol.params, sharpe: bestCol.sharpe, trades: bestCol.trades },
     deflatedSharpe: dsr,
+    deflatedSharpeRawTrials: dsrRaw,
     luckSharpe,
     minBtl,
     spa,
