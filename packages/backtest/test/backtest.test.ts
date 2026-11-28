@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { type Candle, resolveInstrument, deflatedSharpe, expectedMaxSharpe, normCdf, normInv, probabilisticSharpe, seededRng, bootstrapMeanCI, monteCarloTrades } from '@trader/shared';
 import {
   BUILTIN_STRATEGIES,
@@ -6,6 +9,7 @@ import {
   donchianBreakout,
   gridFromSpecs,
   liquidityModel,
+  loadCsv,
   lookaheadAudit,
   optimize,
   runBacktest,
@@ -18,6 +22,24 @@ import {
 
 const DAY = 86400;
 const T0 = Date.UTC(2020, 0, 1) / 1000;
+
+it('reports CSV quality and refuses duplicate or unsorted timestamps', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-csv-'));
+  const file = path.join(dir, 'bars.csv');
+  try {
+    const header = 'time,open,high,low,close,volume\n';
+    fs.writeFileSync(file, header + '2020-01-01T00:00:00Z,1,2,1,2,10\n1578009600,0,1,2,1,10\n');
+    const data = loadCsv(file, '1d');
+    expect(data.source).toBe(`csv:${file}`);
+    expect(data.warnings[0]).toContain('1 gaps');
+    expect(data.warnings[0]).toContain('1 rows with non-positive');
+    expect(data.warnings[0]).toContain('1 rows with high < low');
+    fs.writeFileSync(file, header + '1,1,2,1,2,10\n1,1,2,1,2,10\n');
+    expect(() => loadCsv(file, '1d')).toThrow(/duplicate/);
+    fs.writeFileSync(file, header + '2,1,2,1,2,10\n1,1,2,1,2,10\n');
+    expect(() => loadCsv(file, '1d')).toThrow(/unsorted/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 
 it('exposes only asset bars closed by the main bar close', () => {
   const main = walk(12);

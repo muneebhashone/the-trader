@@ -18,6 +18,7 @@ import {
   formatWalkForward,
   gridFromSpecs,
   loadHistory,
+  loadCsv,
   loadStrategyAssets,
   lookaheadAudit,
   optimize,
@@ -44,7 +45,7 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
   backtest <STRATEGY> <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--set k=v,k=v]
            [--risk 0.01] [--balance 10000] [--leverage L] [--spread X] [--slippage off|realistic|harsh]
            [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--no-impact] [--no-dividends] [--perp] [--calibrated]
-           [--ticks [DAYS]] [--queue F|off] [--trades N] [--audit] [--csv file]
+           [--ticks [DAYS]] [--queue F|off] [--trades N] [--audit] [--csv file] [--data file.csv]
                                 Full report: return, CAGR, Sharpe/Sortino/Calmar, drawdown, PSR, bootstrap CI of
                                 expectancy, Monte Carlo of drawdown and ruin, buy-and-hold benchmark, warnings.
                                 --magnify walks each bar with real lower-timeframe bars (resolves stop-vs-target).
@@ -163,7 +164,10 @@ async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Fla
   const from = parseTime(flags.from);
   const to = parseTime(flags.to);
   const limit = num(flags, 'limit') ?? (from === undefined ? 5000 : undefined);
-  const { candles, sources } = await loadHistory(fetch, symbol, tf, { from, to, limit });
+  const own = typeof flags.data === 'string' ? loadCsv(flags.data, tf) : undefined;
+  const loaded = own ? { candles: own.candles.filter(c => (from === undefined || c.time >= from) && (to === undefined || c.time <= to)), sources: [own.source] } : await loadHistory(fetch, symbol, tf, { from, to, limit });
+  const { candles, sources } = loaded;
+  const warnings = own?.warnings ?? [];
   if (candles.length < 50) throw new Error(`only ${candles.length} ${tf} bars of ${symbol} available — try a longer range or a higher timeframe`);
   let magnifier: Candle[] | undefined;
   if (flags.magnify && flags.magnify !== true) {
@@ -186,7 +190,7 @@ async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Fla
     process.stderr.write(`tick replay: ${r.tape.length.toLocaleString()} print steps over ${r.days.length} day(s)\n`);
     ticks = r.tape;
   }
-  return { candles, sources, magnifier, ticks };
+  return { candles, sources, magnifier, ticks, warnings };
 }
 
 function writeCsv(file: string, r: BacktestResult) {
@@ -219,7 +223,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const [name, symbol, tf = '1d'] = pos;
       if (!name || !symbol) throw new Error('usage: backtest <STRATEGY> <SYMBOL> <tf>  (see `strategies`)');
       const strategy = await findStrategy(name, STRATEGY_DIR);
-      const { candles, sources, magnifier, ticks } = await data(fetch(), symbol, tf, flags);
+      const { candles, sources, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
       const inst = resolveInstrument(symbol);
       const params = parseSet(flags.set);
       const unknown = Object.keys(params).filter((k) => !(k in strategy.params));
@@ -228,11 +232,12 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const assets = await loadStrategyAssets(fetch(), strategy, tf, candles);
       const opts = { symbol: inst.symbol, tf, params, inst: fin.inst, financing: fin.financing, fx: fin.fx, assets, dividends: fin.dividends, config: { ...configFrom(flags), magnifier, ticks, queueFactor: queueOf(flags) } };
       const r = runBacktest(candles, strategy, opts);
+      r.warnings.push(...warnings);
       const audit = flags.audit ? lookaheadAudit(candles, strategy, opts) : undefined;
       if (flags.csv && flags.csv !== true) writeCsv(String(flags.csv), r);
       const showTrades = num(flags, 'trades') ?? 0;
       return (
-        out({ ...r, sources, audit, equity: flags.full ? r.equity : undefined, signals: undefined }, () => {
+        out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, audit, equity: flags.full ? r.equity : undefined, signals: undefined }, () => {
           console.log(formatBacktest(r));
           console.log(`  data: ${sources.join(', ')}${fin.financing ? ` · financing: ${fin.financing.source}` : ''}${Object.keys(fin.fx).length ? ` · fx ${Object.keys(fin.fx).join(', ')}` : ''}`);
           if (audit) {
@@ -258,7 +263,8 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const [name, symbol, tf = '1d'] = pos;
       if (!name || !symbol) throw new Error(`usage: ${cmd} <STRATEGY> <SYMBOL> <tf>`);
       const strategy = await findStrategy(name, STRATEGY_DIR);
-      const { candles, sources, magnifier, ticks } = await data(fetch(), symbol, tf, flags);
+      const { candles, sources, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
+      for (const warning of warnings) process.stderr.write(`${warning}\n`);
       const inst = resolveInstrument(symbol);
       const fixed = parseSet(flags.set);
       let space: SearchSpace = gridFromSpecs(strategy, flags.only && flags.only !== true ? String(flags.only).split(',') : undefined, fixed);
@@ -318,9 +324,11 @@ export async function backtestFromArgs(pos: string[], flags: Flags, fetch: Candl
   const [name, symbol, tf = '1d'] = pos;
   if (!name || !symbol) throw new Error('usage: --backtest <STRATEGY> <SYMBOL> [tf]');
   const strategy = await findStrategy(name, STRATEGY_DIR);
-  const { candles } = await data(fetch, symbol, tf, flags);
+  const { candles, warnings } = await data(fetch, symbol, tf, flags);
   const inst = resolveInstrument(symbol);
   const fin = await financingFor(fetch, symbol, candles, flags);
   const assets = await loadStrategyAssets(fetch, strategy, tf, candles);
-  return runBacktest(candles, strategy, { symbol: inst.symbol, tf, params: parseSet(flags.set), inst: fin.inst, financing: fin.financing, fx: fin.fx, assets, dividends: fin.dividends, config: configFrom(flags) });
+  const result = runBacktest(candles, strategy, { symbol: inst.symbol, tf, params: parseSet(flags.set), inst: fin.inst, financing: fin.financing, fx: fin.fx, assets, dividends: fin.dividends, config: configFrom(flags) });
+  result.warnings.push(...warnings);
+  return result;
 }

@@ -55,6 +55,7 @@ async function main() {
   const base = { symbol: job.symbol, tf: job.tf, params: job.params, inst: job.inst, fx: job.fx, assets: job.assets, financing: fin(job.financing), dividends: job.dividends, config: { ...job.config, magnifier: job.magnifier } };
   if (job.mode === 'backtest') {
     const r = runBacktest(job.candles, strategy, base);
+    r.warnings.push(...(job.dataWarnings ?? []));
     const audit = job.audit ? lookaheadAudit(job.candles, strategy, base) : undefined;
     return { kind: 'backtest', result: { ...r, signals: undefined }, verdict: backtestVerdict(r), audit };
   }
