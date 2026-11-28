@@ -297,7 +297,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     .describe('what-if: proposed option trades, fully revalued with the book (same pricing, calendar gap and DVOL rule as held options)');
   const optQ = (a?: { symbol: string; qty: number }[]) => a?.map((x) => `${x.symbol}:${x.qty}`).join(',');
 
-  tool('risk_book', "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).", { accountId: acctId, add: adds, addOptions: optAdds }, RO, async ({ accountId, add, addOptions }) =>
+  tool('risk_book', "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. Quote `quoted` (the backtest-recommended model's VaR, FHS or HS): previews use the same number. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).", { accountId: acctId, add: adds, addOptions: optAdds }, RO, async ({ accountId, add, addOptions }) =>
     text(envelope('GET /api/risk', await api.get('risk', { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 120_000))),
   );
   tool('risk_stress', "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book.", { accountId: acctId, add: adds, addOptions: optAdds }, RO, async ({ accountId, add, addOptions }) =>
@@ -402,8 +402,10 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
             const scenRows = (scen?.results ?? scen?.scenarios ?? []).filter((r: any) => r.complete !== false);
             const worstScen = scenRows.reduce((w: any, r: any) => (!w || (r.pnlUsd ?? r.pnl) < (w.pnlUsd ?? w.pnl) ? r : w), null);
             risk = {
-              var95: { before: before.var95, after: after.var95 },
-              var99: { before: before.var99, after: after.var99 },
+              model: `${after.quoted?.model ?? 'HS'} (the backtest-recommended model, same as risk_book)`,
+              var95: { before: before.quoted?.var95 ?? before.var95, after: after.quoted?.var95 ?? after.var95 },
+              var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
+              var99Hs: { before: before.var99, after: after.var99 },
               es975: { before: before.es975, after: after.es975 },
               worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
               worstScenarioAfter: worstScen && { name: worstScen.name, pnl: worstScen.pnlUsd ?? worstScen.pnl },
@@ -451,10 +453,13 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
         try {
           const [before, after] = await Promise.all([api.get('risk', { accountId }, 120_000), api.get('risk', { accountId, add: `${p.symbol}:${signed}` }, 120_000)]);
           risk = {
-            var95Before: before.var95,
-            var95After: after.var95,
+            model: `${after.quoted?.model ?? 'HS'} (the backtest-recommended model, same as risk_book)`,
+            var95Before: before.quoted?.var95 ?? before.var95,
+            var95After: after.quoted?.var95 ?? after.var95,
+            var99Before: before.quoted?.var99 ?? before.var99,
+            var99After: after.quoted?.var99 ?? after.var99,
             es975After: after.es975,
-            var95AfterPctEquity: after.equity > 0 ? after.var95 / after.equity : null,
+            var95AfterPctEquity: after.equity > 0 ? (after.quoted?.var95 ?? after.var95) / after.equity : null,
             diversification: after.diversification,
             warnings: after.warnings,
           };

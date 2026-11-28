@@ -28,6 +28,11 @@ export interface OptionPosition {
   openedAt: number;
   realized: number;
   fees: number;
+  /**
+   * where P&L attribution starts: the opening fill's spot / IV / price, or, for a leg opened before fills recorded
+   * them, the first mark the book saw afterwards (attribution then covers only the time since)
+   */
+  anchor?: { spot: number; iv: number; price: number; time: number; source: 'fill' | 'first-mark' };
 }
 
 export interface OptionOrder {
@@ -366,34 +371,39 @@ export class OptionsBook {
    */
   attribution() {
     const now = this.broker.now();
-    const out: { symbol: string; pnl: number; delta: number; gamma: number; vega: number; theta: number; residual: number; from: { spot: number; iv: number; time: number }; to: { spot: number; iv: number } }[] = [];
+    const out: { symbol: string; since: string; anchor: 'fill' | 'first-mark'; pnl: number; delta: number; gamma: number; vega: number; theta: number; residual: number; from: { spot: number; iv: number; time: number }; to: { spot: number; iv: number } }[] = [];
     const missing: string[] = [];
     for (const p of this.positions.values()) {
       const c = p.contract;
-      const open = [...this.fills].reverse().find((f) => f.symbol === p.symbol && f.kind === 'trade' && f.time >= p.openedAt - 1e-6 && f.spot != null && f.iv != null);
       const q = this.market.quote(c.symbol);
       const S1 = this.spotFor(c, q);
       const iv1 = q?.markIv;
       const mark = this.mark(c);
-      if (!open || !S1 || iv1 == null || mark == null) {
+      if (!S1 || iv1 == null || mark == null) {
         missing.push(p.symbol);
         continue;
       }
+      if (!p.anchor) {
+        const open = [...this.fills].reverse().find((f) => f.symbol === p.symbol && f.kind === 'trade' && f.time >= p.openedAt - 1e-6 && f.spot != null && f.iv != null);
+        // first mark: the leg predates recorded fill greeks, so attribution starts now and says so
+        p.anchor = open ? { spot: open.spot!, iv: open.iv!, price: p.avgPrice, time: open.time, source: 'fill' } : { spot: S1, iv: iv1, price: mark, time: now, source: 'first-mark' };
+      }
+      const a = p.anchor;
       const crypto = c.style === 'crypto';
       const r = crypto ? 0 : this.o.rate;
-      const g = bsm({ S: open.spot!, K: c.strike, T: yearsTo(c.expiry, open.time), r, b: crypto ? 0 : r, sigma: open.iv!, type: c.type });
+      const g = bsm({ S: a.spot, K: c.strike, T: yearsTo(c.expiry, a.time), r, b: crypto ? 0 : r, sigma: a.iv, type: c.type });
       const u = p.qty * c.multiplier;
-      const dS = S1 - open.spot!;
-      const dVolPts = (iv1 - open.iv!) * 100;
-      const dDays = (now - open.time) / 86400;
-      const pnl = u * (mark - p.avgPrice);
+      const dS = S1 - a.spot;
+      const dVolPts = (iv1 - a.iv) * 100;
+      const dDays = (now - a.time) / 86400;
+      const pnl = u * (mark - a.price);
       const delta = u * g.delta * dS;
       const gamma = 0.5 * u * g.gamma * dS * dS;
       const vega = (u * g.vega * dVolPts) / 100;
       const theta = (u * g.theta * dDays) / 365;
-      out.push({ symbol: p.symbol, pnl, delta, gamma, vega, theta, residual: pnl - delta - gamma - vega - theta, from: { spot: open.spot!, iv: open.iv!, time: open.time }, to: { spot: S1, iv: iv1 } });
+      out.push({ symbol: p.symbol, since: new Date(a.time * 1000).toISOString(), anchor: a.source, pnl, delta, gamma, vega, theta, residual: pnl - delta - gamma - vega - theta, from: { spot: a.spot, iv: a.iv, time: a.time }, to: { spot: S1, iv: iv1 } });
     }
-    return { legs: out, missing, method: 'Taylor expansion at the opening fill (BSM greeks at its spot and IV); residual = higher-order terms + spread paid at entry + greeks drifting along the path' };
+    return { legs: out, missing, method: 'Taylor expansion at the anchor (the opening fill, or the first mark for legs opened before fills recorded spot/IV: those cover only the time since `since`; BSM greeks at its spot and IV); residual = higher-order terms + spread paid at entry + greeks drifting along the path' };
   }
 
   /** Book greeks per underlying (delta/gamma in units of underlying, vega per vol point, theta per day, USD). */
@@ -580,7 +590,9 @@ export class OptionsBook {
     let p = this.positions.get(c.symbol);
     let realized = 0;
     if (!p) {
-      p = { symbol: c.symbol, contract: c, qty: signed, avgPrice: price, openedAt: now, realized: 0, fees: 0 };
+      const q0 = this.market.quote(c.symbol);
+      const s0 = this.spotFor(c, q0);
+      p = { symbol: c.symbol, contract: c, qty: signed, avgPrice: price, openedAt: now, realized: 0, fees: 0, ...(s0 && q0?.markIv != null ? { anchor: { spot: s0, iv: q0.markIv, price, time: now, source: 'fill' as const } } : {}) };
       this.positions.set(c.symbol, p);
     } else if (Math.sign(p.qty) === Math.sign(signed)) {
       p.avgPrice = (Math.abs(p.qty) * p.avgPrice + Math.abs(signed) * price) / (Math.abs(p.qty) + Math.abs(signed));
@@ -594,6 +606,7 @@ export class OptionsBook {
         p.qty = Math.sign(signed) * rest;
         p.avgPrice = price;
         p.openedAt = now;
+        p.anchor = undefined; // a flipped position starts its attribution again
       }
     }
     p.qty = Number(p.qty.toFixed(8));

@@ -257,7 +257,11 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
         feesSinceReset: -sum((r) => r.reason === 'option_fee'),
         fillsSinceReset: book.fills.filter((f) => f.time > cut).length,
         tca: book.tca(cut),
-        attribution: book.attribution(),
+        attribution: (() => {
+          const a = book.attribution();
+          if (a.legs.some((l) => l.anchor === 'first-mark')) save(accountId); // keep first-mark anchors across restarts
+          return a;
+        })(),
       };
     },
     /** Fully-revalued legs for proposed option trades (fresh chains loaded first); see OptionsBook.proposedLegs. */

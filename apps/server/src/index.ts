@@ -230,7 +230,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const since = last?.time ?? 0;
     return {
       options: derivatives.optionsSummary(id, since),
-      lastReset: last ? { time: new Date(last.time * 1000).toISOString(), finalBalance: last.finalBalance, finalEquity: last.finalEquity, note: 'equity and P&L restart here; what happened before is in the reset row (GET /api/accounts/:id/resets)' } : null,
+      lastReset: last ? { time: new Date(last.time * 1000).toISOString(), finalBalance: last.finalBalance, finalEquity: last.finalEquity, runPnl: last.finalEquity - brokers.get(id).account.startingBalance, note: 'equity and P&L restart here; what happened before is in the reset row (GET /api/accounts/:id/resets)' } : null,
     };
   };
   app.get('/api/accounts', async () => ({

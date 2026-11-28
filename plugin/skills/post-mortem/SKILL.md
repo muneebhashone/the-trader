@@ -9,6 +9,7 @@ Output: `bridge/desk/reports/<YYYY-MM-DD>-postmortem-<day|week>.md` and a 5-line
 
 ## Steps
 1. **What happened:** `journal_trades` for the period (closed and open) and `journal_stats` with `days`: net P&L, trades, win rate, expectancy in R, profit factor, max drawdown, rule breaches, mistake flags (no stop, moved stop, oversize, revenge size).
+1b. **Options and resets:** `journal_stats.options` (realised, fees, fills since the last reset, and the greeks attribution of each open leg: delta / gamma / vega / theta / residual; legs anchored at `first-mark` cover only the time since `since`), `journal_tca.options` (spread paid vs mid + fees as % of premium). If `journal_stats.lastReset` falls in the period, report its `runPnl`: money made or lost before the reset is still the period's result, even though equity restarted.
 2. **Where the money came from:** group by setup (from trade notes), symbol, side and hour. Expectancy and count per group; groups with fewer than 30 trades are "too few to tell".
 3. **What it cost:** `journal_tca`: total implementation shortfall split into delay, half-spread, impact and fees, as bp and as a % of gross P&L. Name the most expensive habit (market orders into wide spreads, chasing, trading the open).
 4. **Was it skill or beta:** for a week or longer, `journal_benchmark` (alpha with its t-stat, beta) and `journal_attribution` (FF5 + momentum). A t-stat under 2 is "not distinguishable from zero"; say it.

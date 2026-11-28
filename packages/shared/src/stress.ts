@@ -118,6 +118,7 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
   const results: StressResult[] = [];
   const proxiedAny = new Set<string>();
   const coShocked = new Set<string>();
+  const expiredIn: string[] = [];
   for (const cr of crises) {
     const from = day(cr.from);
     const to = day(cr.to);
@@ -186,12 +187,23 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
       }
       const volScale = (i: number) => (vBase && levels[i] ? levels[i] / vBase : 1);
       if (vBase) coShocked.add(`${label} in ${cr.id}`);
+      // a leg that expires inside the window settles at intrinsic on its expiry day and is cash from then on:
+      // it does not keep tracking the price (the window's later moves do not reach an expired option)
+      const settleIdx = ls.map((l) => {
+        const i = wp!.days.findIndex((d) => (d - wp!.days[0]) / 365 >= l.T);
+        return i < 0 ? Infinity : i;
+      });
       const valueAt = (i: number) => {
-        const elapsed = (wp!.days[i] - wp!.days[0]) / 365;
-        const k = wp!.px[i] / wp!.px[0];
         const m = volScale(i);
-        return ls.reduce((a, l, j) => a + l.units * (legValue(l, l.S * k, Math.max(0, l.T - elapsed), l.sigma * m) - v0[j]), 0);
+        return ls.reduce((a, l, j) => {
+          const at = Math.min(i, settleIdx[j]);
+          const elapsed = (wp!.days[at] - wp!.days[0]) / 365;
+          const k = wp!.px[at] / wp!.px[0];
+          return a + l.units * (legValue(l, l.S * k, Math.max(0, l.T - elapsed), l.sigma * (at === i ? m : volScale(at))) - v0[j]);
+        }, 0);
       };
+      const firstSettle = Math.min(...settleIdx);
+      if (Number.isFinite(firstSettle)) expiredIn.push(`${label} in ${cr.id}: expire ${Math.round((wp.days[firstSettle] - wp.days[0]))} days into a ${Math.round(wp.days.at(-1)! - wp.days[0])}-day window, settled at intrinsic then (the rest of the window does not move them)`);
       const ser = new Map<number, number>();
       for (let i = 1; i < wp.days.length; i++) ser.set(wp.days[i], valueAt(i));
       series.push(ser);
@@ -240,6 +252,8 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
         ? `Options are repriced along each path. Implied vol moves with Deribit's 30-day DVOL where it has history (β = 1, one multiplier on every strike and expiry: ${[...coShocked].join(', ')}); elsewhere (pre-2021 crises, equity options) it is held at today's, so short options lose more there than shown: see the vega stress.`
         : "Options are repriced along each path at today's implied vol. In a real crash vol jumps too, so short options lose more than shown; see the vega stress in the risk report.",
     );
+  if (expiredIn.length)
+    warnings.push(`Options that expire inside a window are held to expiry (no roll), settled at intrinsic on that day, and held as cash after: ${expiredIn.join('; ')}. For a spread that often makes the window's result its max loss; re-run with a later expiry to see a rolled hedge.`);
   return { equity, results, warnings };
 }
 
