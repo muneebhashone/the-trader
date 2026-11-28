@@ -80,6 +80,10 @@ export interface Instrument {
    * 'margin' = stock margin interest / borrow fee; 'none' = no real rate available, nothing charged.
    */
   financing?: 'swap' | 'funding' | 'margin' | 'none';
+  /** industry / sector (PSX names carry the PSX sector) */
+  sector?: string;
+  /** a perpetual swap: pays/receives funding even at 1× (spot crypto at 1× does not) */
+  perp?: boolean;
   /** days charged per rollover, indexed by New York weekday (0 = Sun … 6 = Sat), e.g. Wed = 3 */
   swapDays?: number[];
   fundingIntervalSec?: number;
@@ -224,6 +228,13 @@ export interface AccountSettings {
    * Live quotes always use the real bid/ask, where a touch is a genuine cross.
    */
   limitFill?: 'touch' | 'through';
+  /**
+   * Square-root market impact for taker fills when no live order book is walked:
+   * price moves against you by y × σ_daily × √(qty / ADV), from volume and volatility known before
+   * the fill. Orders adding more than `maxParticipation` of ADV are refused (there is no liquidity
+   * for them at any sane price). Stocks, PSX and crypto only — FX/CFD volume is not real volume.
+   */
+  impact?: { enabled: boolean; y: number; maxParticipation: number };
   rules?: TradingRules;
   stopOutLevel: number; // margin level fraction, e.g. 0.5
   marginCallLevel: number; // e.g. 1.0

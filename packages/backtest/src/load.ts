@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { type Candle, tfSeconds } from '@trader/shared';
+import { type Candle, type Instrument, resolveInstrument, tfSeconds } from '@trader/shared';
 import { runBacktest, type RunOptions } from './engine.ts';
 import { BUILTIN_STRATEGIES } from './strategies.ts';
+import { BUILTIN_PORTFOLIO_STRATEGIES } from './portfolio-strategies.ts';
+import { isPortfolioStrategy, type PortfolioOptions, type PortfolioStrategy, runPortfolioBacktest } from './portfolio.ts';
 import type { Strategy } from './types.ts';
 
 export type CandleFetcher = (symbol: string, tf: string, range: { from?: number; to?: number; limit?: number }) => Promise<{ candles: Candle[]; source: string }>;
@@ -40,27 +42,32 @@ export function isStrategy(x: unknown): x is Strategy {
 }
 
 /** User strategies: every .ts/.js file in `dir` whose default export (or `strategy` export) is a Strategy. */
-export async function loadUserStrategies(dir: string): Promise<{ strategies: Strategy[]; errors: { file: string; error: string }[] }> {
+export async function loadUserStrategies(dir: string): Promise<{ strategies: Strategy[]; portfolios: PortfolioStrategy[]; errors: { file: string; error: string }[] }> {
   const strategies: Strategy[] = [];
+  const portfolios: PortfolioStrategy[] = [];
   const errors: { file: string; error: string }[] = [];
-  if (!fs.existsSync(dir)) return { strategies, errors };
+  if (!fs.existsSync(dir)) return { strategies, portfolios, errors };
   for (const f of fs.readdirSync(dir).sort()) {
     if (!/\.(ts|js|mjs)$/.test(f) || f.endsWith('.d.ts') || f.startsWith('_')) continue;
     const file = path.join(dir, f);
     try {
       const mod = await import(pathToFileURL(file).href + `?t=${fs.statSync(file).mtimeMs}`);
       const s = mod.default ?? mod.strategy;
-      if (!isStrategy(s)) throw new Error('no default export with { name, params, onBar }');
+      if (isPortfolioStrategy(s)) {
+        portfolios.push({ ...s, description: s.description ?? '', source: file });
+        continue;
+      }
+      if (!isStrategy(s)) throw new Error("no default export with { name, params, onBar } (or { kind: 'portfolio', onRebalance })");
       strategies.push({ ...s, description: s.description ?? '', source: file } as Strategy);
     } catch (e) {
       errors.push({ file, error: (e as Error).message });
     }
   }
-  return { strategies, errors };
+  return { strategies, portfolios, errors };
 }
 
 export async function allStrategies(userDir?: string) {
-  const user = userDir ? await loadUserStrategies(userDir) : { strategies: [], errors: [] };
+  const user = userDir ? await loadUserStrategies(userDir) : { strategies: [], portfolios: [], errors: [] };
   const byName = new Map<string, Strategy & { builtin?: boolean }>();
   for (const s of BUILTIN_STRATEGIES) byName.set(s.name, { ...s, builtin: true });
   for (const s of user.strategies) byName.set(s.name, s); // a user strategy may shadow a built-in
@@ -140,3 +147,72 @@ export function lookaheadAudit(candles: Candle[], strategy: Strategy<any>, opts:
   mismatches.sort((x, y) => x.bar - y.bar);
   return { ok: mismatches.length === 0, checked, mismatches: mismatches.slice(0, 10) };
 }
+
+export async function allPortfolioStrategies(userDir?: string) {
+  const user = userDir ? await loadUserStrategies(userDir) : { strategies: [], portfolios: [], errors: [] };
+  const byName = new Map<string, PortfolioStrategy & { builtin?: boolean }>();
+  for (const s of BUILTIN_PORTFOLIO_STRATEGIES) byName.set(s.name, { ...s, builtin: true });
+  for (const s of user.portfolios) byName.set(s.name, s);
+  return { strategies: [...byName.values()], errors: user.errors };
+}
+
+export async function findPortfolioStrategy(name: string, userDir?: string): Promise<PortfolioStrategy> {
+  const { strategies } = await allPortfolioStrategies(userDir);
+  const s = strategies.find((x) => x.name === name);
+  if (!s) throw new Error(`unknown portfolio strategy "${name}". Available: ${strategies.map((x) => x.name).join(', ')}`);
+  return s;
+}
+
+/**
+ * Portfolio lookahead audit: the target weights chosen at time t must not change when the data after t
+ * is removed. Compares every rebalance up to each cut.
+ */
+export function portfolioLookaheadAudit(data: Record<string, Candle[]>, strategy: PortfolioStrategy<any>, opts: PortfolioOptions, cuts = [0.5, 0.7, 0.9]) {
+  const full = runPortfolioBacktest(data, strategy, { ...opts, config: { ...opts.config, fast: true } });
+  const times = [...new Set(Object.values(data).flatMap((cs) => cs.map((c) => c.time)))].sort((a, b) => a - b);
+  const mismatches: { time: number; full?: string; truncated?: string }[] = [];
+  let checked = 0;
+  const key = (w: Record<string, number>) => Object.entries(w).filter(([, v]) => v !== 0).map(([k, v]) => `${k}:${v.toFixed(6)}`).sort().join(' ');
+  for (const f of cuts) {
+    const cutT = times[Math.floor(times.length * f)];
+    const part = runPortfolioBacktest(Object.fromEntries(Object.entries(data).map(([s, cs]) => [s, cs.filter((c) => c.time < cutT)])), strategy, { ...opts, config: { ...opts.config, fast: true } });
+    const a = new Map(full.weights.filter((x) => x.time <= cutT).map((x) => [x.time, key(x.w)]));
+    const b = new Map(part.weights.filter((x) => x.time <= cutT).map((x) => [x.time, key(x.w)]));
+    for (const t of new Set([...a.keys(), ...b.keys()])) {
+      checked++;
+      if (a.get(t) !== b.get(t) && !mismatches.some((m) => m.time === t)) mismatches.push({ time: t, full: a.get(t), truncated: b.get(t) });
+    }
+  }
+  return { ok: mismatches.length === 0, checked, mismatches: mismatches.sort((x, y) => x.time - y.time).slice(0, 20) };
+}
+
+/** --perp: trade crypto as the USDT perpetual swap (pays/receives the real 8-hourly funding) */
+export function tradedInstrument(symbol: string, opts: { perp?: boolean } = {}): Instrument {
+  const inst = resolveInstrument(symbol);
+  if (opts.perp && inst.market === 'crypto') return { ...inst, perp: true, financing: 'funding', fundingIntervalSec: 28800, financingSource: 'perpetual swap: historical funding' };
+  // spot FX and metals roll at 17:00 New York: model the swap from historical policy rates
+  if (inst.market === 'forex' && (inst.financing ?? 'none') === 'none') return { ...inst, financing: 'swap', financingSource: 'historical policy-rate carry' };
+  return inst;
+}
+
+/** USD conversion history for each non-USD quote currency among `symbols` (USDJPY, GBPUSD, USDPKR, …) */
+export async function conversionSeries(fetch: CandleFetcher, symbols: string[], from: number, to: number): Promise<{ fx: Record<string, Candle[]>; missing: string[] }> {
+  const fx: Record<string, Candle[]> = {};
+  const missing: string[] = [];
+  const quotes = new Set(symbols.map((s) => resolveInstrument(s)).filter((i) => !['USD', 'USDT', 'USDC', 'FDUSD'].includes(i.quote) && !(i.base === 'USD')).map((i) => i.quote));
+  for (const q of quotes) {
+    if (symbols.includes(`USD${q}`) || symbols.includes(`${q}USD`)) continue;
+    let got = false;
+    for (const pair of [`USD${q}`, `${q}USD`]) {
+      const r = await loadHistory(fetch, pair, '1d', { from: from - 10 * 86400, to }).catch(() => null);
+      if (r && r.candles.length > 5) {
+        fx[pair] = r.candles;
+        got = true;
+        break;
+      }
+    }
+    if (!got) missing.push(q);
+  }
+  return { fx, missing };
+}
+

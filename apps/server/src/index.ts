@@ -13,6 +13,7 @@ import {
   DEFAULT_WATCHLIST,
   bookRisk,
   computeReadiness,
+  psxCapitalGainsTax,
   computeStats,
   isValidTf,
   resolveInstrument,
@@ -275,7 +276,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const since = req.query.days ? Date.now() / 1000 - Number(req.query.days) * 86400 : undefined;
     const trades = repo.queryTrades({ accountId, run, since, mode: req.query.mode });
     const notes = repo.allNotes();
-    return { accountId, run, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance) };
+    return { accountId, run, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
   });
 
   // portfolio risk of the open book (historical VaR / ES, correlations, worst days); ?add=SYM:usd,… tests a trade

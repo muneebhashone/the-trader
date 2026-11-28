@@ -37,7 +37,16 @@ export interface BrokerOptions {
   idGen?: (prefix: string) => string;
   /** latest live order book (price levels) for a symbol, if a real depth feed is streaming */
   book?: (symbol: string) => { bids: { price: number; qty: number }[]; asks: { price: number; qty: number }[]; time: number } | undefined;
+  /**
+   * Historical financing: the rate that applied at settlement time `t` (backtests). Overrides the
+   * instrument's fundingRate / swapLong / swapShort for that one event.
+   */
+  financing?: (inst: Instrument, t: number) => { fundingRate?: number; swapLong?: number; swapShort?: number } | undefined;
+  /** average daily volume (in instrument units) and daily volatility (fraction), known before time `t` */
+  liquidity?: (symbol: string, t: number) => { adv: number; dailyVol: number } | undefined;
 }
+
+const IMPACT_MARKETS = new Set(['stock', 'crypto']);
 
 export interface BrokerState {
   account: Account;
@@ -223,7 +232,14 @@ export class Broker {
       }
     }
 
-    if (!req.reduceOnly && req.kind !== 'close' && req.kind !== 'liquidation' && this.increasingQty(inst.symbol, req.side, qty) > 0) this.checkRules(inst, req, qty, ref, t);
+    if (!req.reduceOnly && req.kind !== 'close' && req.kind !== 'liquidation' && this.increasingQty(inst.symbol, req.side, qty) > 0) {
+      this.checkRules(inst, req, qty, ref, t);
+      const imp = this.account.settings.impact;
+      const liq = imp?.enabled && IMPACT_MARKETS.has(inst.market) ? this.opts.liquidity?.(inst.symbol, t) : undefined;
+      if (liq && liq.adv > 0 && qty > imp!.maxParticipation * liq.adv) {
+        throw new OrderError(`${qty} is ${((qty / liq.adv) * 100).toFixed(1)}% of ${inst.display}'s average daily volume (${Math.round(liq.adv)}); orders above ${(imp!.maxParticipation * 100).toFixed(0)}% cannot be filled at a sane price. Split it (TWAP/VWAP) or trade smaller.`);
+      }
+    }
 
     const order: Order = {
       ...req,
@@ -559,11 +575,25 @@ export class Broker {
    */
   private withSlippage(inst: Instrument, q: Quote, o: Order, price: number): number {
     const mode = this.account.settings.slippage;
-    if (mode === 'off') return price;
     let px = price;
     const live = (q.kind ?? 'live') === 'live';
     const book = live ? this.opts.book?.(inst.symbol) : undefined;
     const fresh = book && Math.abs(Date.now() - book.time) < 5000;
+    const imp = this.account.settings.impact;
+    if (!(book && fresh) && imp?.enabled && IMPACT_MARKETS.has(inst.market)) {
+      const liq = this.opts.liquidity?.(inst.symbol, q.time);
+      const left = o.qty - o.filledQty;
+      if (liq && liq.adv > 0 && liq.dailyVol > 0 && left > 0) {
+        const frac = Math.min(0.5, imp.y * liq.dailyVol * Math.sqrt(left / liq.adv));
+        // below 0.1 bp it is noise, not impact
+        if (frac >= 1e-5) px = o.side === 'buy' ? px * (1 + frac) : px * (1 - frac);
+      }
+    }
+    if (mode === 'off') {
+      // ideal fills: no spread walk, no harsh penalty — but size still moves a thin market
+      const f0 = 10 ** inst.pricePrecision;
+      return px === price ? price : o.side === 'buy' ? Math.ceil(px * f0 - 1e-9) / f0 : Math.floor(px * f0 + 1e-9) / f0;
+    }
     if (book && fresh) {
       const levels = o.side === 'buy' ? book.asks : book.bids;
       let left = o.qty - o.filledQty;
@@ -850,7 +880,7 @@ export class Broker {
     }
     if (model === 'funding') {
       // spot crypto (no leverage) has no funding; perps and CFD-style metals/energy always do
-      if (inst.market === 'crypto' && pos.leverage <= 1) return;
+      if (inst.market === 'crypto' && pos.leverage <= 1 && !inst.perp) return;
       this.nextRollover[pos.symbol] = this.nextFundingAfter(inst, t);
     } else if (model === 'swap') this.nextRollover[pos.symbol] = nextForexRollover(t);
     else this.nextRollover[pos.symbol] = nextStockRollover(t);
@@ -885,16 +915,18 @@ export class Broker {
         } else if (model === 'swap') {
           const wd = zonedParts(next, 'America/New_York').weekday;
           const days = inst.swapDays ? inst.swapDays[wd] ?? 0 : inst.market === 'commodity' ? commodityRolloverDays(next) : rolloverDays(next);
-          amount = notional * ((pos.qty > 0 ? inst.swapLong : inst.swapShort) / 365) * days;
+          const h = this.opts.financing?.(inst, next);
+          amount = notional * ((pos.qty > 0 ? h?.swapLong ?? inst.swapLong : h?.swapShort ?? inst.swapShort) / 365) * days;
           label = 'swap';
           next = nextForexRollover(next);
         } else if (model === 'funding') {
-          amount = -Math.sign(pos.qty) * notional * (inst.fundingRate ?? 0);
+          amount = -Math.sign(pos.qty) * notional * (this.opts.financing?.(inst, next)?.fundingRate ?? inst.fundingRate ?? 0);
           label = 'funding';
           next = this.nextFundingAfter(inst, next);
         } else {
           // stock margin: interest on the borrowed portion only (Alpaca accrues on a 360-day year)
-          if (pos.qty > 0) amount = notional * (1 - 1 / pos.leverage) * (inst.swapLong / 360);
+          const hm = this.opts.financing?.(inst, next);
+          if (pos.qty > 0) amount = notional * (1 - 1 / pos.leverage) * ((hm?.swapLong ?? inst.swapLong) / 360);
           else amount = notional * (inst.swapShort / 360);
           label = pos.qty > 0 ? 'margin interest' : 'borrow fee';
           next = nextStockRollover(next);

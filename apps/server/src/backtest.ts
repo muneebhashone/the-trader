@@ -1,11 +1,39 @@
 import { Worker } from 'node:worker_threads';
-import { allStrategies, type BacktestConfig, gridFromSpecs, loadHistory, type Objective, OBJECTIVES, type Params, type SearchSpace, spaceSize } from '@trader/backtest';
-import type { MarketHub } from '@trader/data';
-import { type Candle, isValidTf, resolveInstrument, tfSeconds } from '@trader/shared';
+import {
+  allPortfolioStrategies,
+  allStrategies,
+  type BacktestConfig,
+  conversionSeries,
+  gridFromSpecs,
+  loadHistory,
+  type Objective,
+  OBJECTIVES,
+  type Params,
+  resolveUniverse,
+  type SearchSpace,
+  spaceSize,
+  tradedInstrument,
+  UNIVERSES,
+} from '@trader/backtest';
+import { type FinancingData, historicalFinancing, type MarketHub } from '@trader/data';
+import { type Candle, type Instrument, isValidTf, resolveInstrument, tfSeconds } from '@trader/shared';
 import { STRATEGY_DIR } from './paths.ts';
 
+export interface FinancingPayload {
+  data: FinancingData;
+  source: string;
+  note?: string;
+}
+
 export interface BacktestJob {
-  mode: 'backtest' | 'optimize' | 'walkforward';
+  mode: 'backtest' | 'optimize' | 'walkforward' | 'portfolio' | 'portfolio-optimize' | 'portfolio-walkforward';
+  /** portfolio modes: candles per symbol */
+  universe?: Record<string, Candle[]>;
+  instruments?: Record<string, Instrument>;
+  financingBySymbol?: Record<string, FinancingPayload>;
+  inst?: Instrument;
+  financing?: FinancingPayload;
+  fx?: Record<string, Candle[]>;
   strategy: string;
   strategyDir: string;
   symbol: string;
@@ -28,7 +56,12 @@ export interface BacktestJob {
 export interface BacktestRequest {
   mode?: BacktestJob['mode'];
   strategy: string;
-  symbol: string;
+  /** single-symbol modes */
+  symbol?: string;
+  /** portfolio modes: "@crypto" or "BTCUSDT,ETHUSDT,…" */
+  universe?: string;
+  /** model crypto as the perpetual swap with its historical funding */
+  perp?: boolean;
   tf?: string;
   from?: number;
   to?: number;
@@ -56,63 +89,101 @@ export class BacktestService {
 
   async strategies() {
     const { strategies, errors } = await allStrategies(STRATEGY_DIR);
+    const portfolios = await allPortfolioStrategies(STRATEGY_DIR);
     return {
       dir: STRATEGY_DIR,
       errors,
       objectives: OBJECTIVES,
       strategies: strategies.map((s) => ({ name: s.name, description: s.description, builtin: !!(s as any).builtin, params: s.params })),
+      portfolioStrategies: portfolios.strategies.map((s) => ({ name: s.name, description: s.description, builtin: !!(s as any).builtin, params: s.params })),
+      universes: Object.fromEntries(Object.entries(UNIVERSES).map(([k, u]) => [k, { description: u.description, symbols: u.symbols }])),
     };
   }
 
-  async run(req: BacktestRequest, id = String(Date.now())) {
-    const mode = req.mode ?? 'backtest';
-    const tf = req.tf ?? '1d';
-    if (!req.strategy || !req.symbol) throw new Error('strategy and symbol required');
-    if (!isValidTf(tf)) throw new Error(`invalid timeframe ${tf}`);
-    if (this.running >= 2) throw new Error('two backtests are already running — wait for one to finish');
-    const inst = resolveInstrument(req.symbol);
+  private async financing(inst: Instrument, candles: Candle[]): Promise<FinancingPayload | undefined> {
+    if (!candles.length) return undefined;
+    const h = await historicalFinancing(inst, candles[0].time, candles[candles.length - 1].time).catch(() => null);
+    return h ? { data: h.data, source: h.source, note: h.note } : undefined;
+  }
+
+  private async runPortfolio(req: BacktestRequest, id: string, mode: BacktestJob['mode'], tf: string) {
+    const symbols = resolveUniverse(req.universe ?? '');
+    if (symbols.length < 2) throw new Error('a portfolio needs at least two symbols');
+    if (symbols.length > 120) throw new Error('at most 120 symbols per portfolio');
     const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
-    const { candles, sources } = await loadHistory(fetch, inst.symbol, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 5000 : undefined });
-    if (candles.length < 50) throw new Error(`only ${candles.length} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
-    let magnifier: Candle[] | undefined;
-    if (req.magnify) {
-      if (!(tfSeconds(req.magnify) < tfSeconds(tf))) throw new Error('the magnifier timeframe must be lower than the test timeframe');
-      magnifier = (await loadHistory(fetch, inst.symbol, req.magnify, { from: candles[0].time, to: candles[candles.length - 1].time + tfSeconds(tf) })).candles;
-    }
+    const universe: Record<string, Candle[]> = {};
+    const skipped: string[] = [];
+    const sources = new Set<string>();
+    let next = 0;
+    let loaded = 0;
+    await Promise.all(
+      Array.from({ length: 4 }, async () => {
+        while (next < symbols.length) {
+          const s = symbols[next++];
+          try {
+            const r = await loadHistory(fetch, s, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 3000 : undefined });
+            if (r.candles.length < 30) throw new Error(`${r.candles.length} bars`);
+            universe[resolveInstrument(s).symbol] = r.candles;
+            r.sources.forEach((x) => sources.add(x));
+          } catch (e) {
+            skipped.push(`${s}: ${(e as Error).message.slice(0, 80)}`);
+          }
+          this.onProgress(id, { done: ++loaded, total: symbols.length, stage: 'loading' } as never);
+        }
+      }),
+    );
+    if (Object.keys(universe).length < 2) throw new Error(`not enough data: ${skipped.join('; ')}`);
+    const all = Object.values(universe).flat();
+    const { fx } = await conversionSeries(fetch, Object.keys(universe), Math.min(...all.map((c) => c.time)), Math.max(...all.map((c) => c.time)));
+    const instruments = Object.fromEntries(Object.keys(universe).map((s) => [s, tradedInstrument(s, { perp: req.perp })]));
+    const financingBySymbol: Record<string, FinancingPayload> = {};
+    if (req.config?.financing !== false)
+      for (const s of Object.keys(universe)) {
+        const f = await this.financing(instruments[s], universe[s]);
+        if (f) financingBySymbol[s] = f;
+      }
     let space: SearchSpace | undefined;
-    if (mode !== 'backtest') {
-      const { strategies } = await allStrategies(STRATEGY_DIR);
-      const s = strategies.find((x) => x.name === req.strategy);
-      if (!s) throw new Error(`unknown strategy ${req.strategy}`);
-      space = gridFromSpecs(s, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
+    if (mode !== 'portfolio') {
+      const { strategies } = await allPortfolioStrategies(STRATEGY_DIR);
+      const st = strategies.find((x) => x.name === req.strategy);
+      if (!st) throw new Error(`unknown portfolio strategy ${req.strategy}`);
+      space = gridFromSpecs(st, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
     }
     const job: BacktestJob = {
       mode,
       strategy: req.strategy,
       strategyDir: STRATEGY_DIR,
-      symbol: inst.symbol,
+      symbol: '',
       tf,
       params: req.params ?? {},
       config: req.config ?? {},
-      candles,
-      magnifier,
+      candles: [],
+      universe,
+      instruments,
+      financingBySymbol,
+      fx,
       audit: req.audit,
       space,
       objective: req.objective,
-      minTrades: req.minTrades,
+      minTrades: req.minTrades ?? 10,
       maxDrawdown: req.maxDrawdown,
-      maxTrials: Math.min(req.maxTrials ?? 1000, 5000),
+      maxTrials: Math.min(req.maxTrials ?? 300, 2000),
       folds: req.folds,
       oosFraction: req.oosFraction,
       anchored: req.anchored,
     };
+    const out = await this.spawn(job, id);
+    return { id, sources: [...sources], skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
+  }
+
+  private async spawn(job: BacktestJob, id: string): Promise<any> {
     this.running++;
     try {
-      const out = await new Promise<any>((resolve, reject) => {
+      return await new Promise<any>((resolve, reject) => {
         const w = new Worker(new URL('./backtest-worker.ts', import.meta.url), { workerData: job, execArgv: ['--import', 'tsx'] });
         const timer = setTimeout(() => {
           w.terminate();
-          reject(new Error('backtest timed out after 10 minutes — narrow the grid or the date range'));
+          reject(new Error('backtest timed out after 10 minutes — narrow the grid, the universe or the date range'));
         }, 600_000);
         w.on('message', (m) => {
           if (m.progress) this.onProgress(id, m.progress);
@@ -131,9 +202,64 @@ export class BacktestService {
           reject(e);
         });
       });
-      return { id, sources, bars: candles.length, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, ...out };
     } finally {
       this.running--;
     }
+  }
+
+  async run(req: BacktestRequest, id = String(Date.now())) {
+    const mode = req.mode ?? 'backtest';
+    const tf = req.tf ?? '1d';
+    if (!isValidTf(tf)) throw new Error(`invalid timeframe ${tf}`);
+    if (this.running >= 2) throw new Error('two backtests are already running — wait for one to finish');
+    if (mode.startsWith('portfolio')) {
+      if (!req.strategy || !req.universe) throw new Error('strategy and universe required');
+      return this.runPortfolio(req, id, mode, tf);
+    }
+    if (!req.strategy || !req.symbol) throw new Error('strategy and symbol required');
+    const inst = resolveInstrument(req.symbol);
+    const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
+    const { candles, sources } = await loadHistory(fetch, inst.symbol, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 5000 : undefined });
+    if (candles.length < 50) throw new Error(`only ${candles.length} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
+    let magnifier: Candle[] | undefined;
+    if (req.magnify) {
+      if (!(tfSeconds(req.magnify) < tfSeconds(tf))) throw new Error('the magnifier timeframe must be lower than the test timeframe');
+      magnifier = (await loadHistory(fetch, inst.symbol, req.magnify, { from: candles[0].time, to: candles[candles.length - 1].time + tfSeconds(tf) })).candles;
+    }
+    let space: SearchSpace | undefined;
+    if (mode !== 'backtest') {
+      const { strategies } = await allStrategies(STRATEGY_DIR);
+      const s = strategies.find((x) => x.name === req.strategy);
+      if (!s) throw new Error(`unknown strategy ${req.strategy}`);
+      space = gridFromSpecs(s, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
+    }
+    const traded = tradedInstrument(inst.symbol, { perp: req.perp });
+    const { fx } = await conversionSeries(fetch, [inst.symbol], candles[0].time, candles[candles.length - 1].time);
+    const financing = req.config?.financing === false ? undefined : await this.financing(traded, candles);
+    const job: BacktestJob = {
+      mode,
+      inst: traded,
+      fx,
+      financing,
+      strategy: req.strategy,
+      strategyDir: STRATEGY_DIR,
+      symbol: inst.symbol,
+      tf,
+      params: req.params ?? {},
+      config: req.config ?? {},
+      candles,
+      magnifier,
+      audit: req.audit,
+      space,
+      objective: req.objective,
+      minTrades: req.minTrades,
+      maxDrawdown: req.maxDrawdown,
+      maxTrials: Math.min(req.maxTrials ?? 1000, 5000),
+      folds: req.folds,
+      oosFraction: req.oosFraction,
+      anchored: req.anchored,
+    };
+    const out = await this.spawn(job, id);
+    return { id, sources, bars: candles.length, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
   }
 }
