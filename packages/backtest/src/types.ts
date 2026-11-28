@@ -128,6 +128,8 @@ export interface BacktestConfig {
   magnifier?: Candle[];
   /** first bar index allowed to open trades (walk-forward uses this to keep warm-up out of the test) */
   tradeFrom?: number;
+  /** extra adverse slippage per market, bp, fitted from real broker fills (see `trader calibrate`) */
+  calibration?: Partial<Record<import('@trader/shared').Market, number>>;
   /** close any open position at the last bar (default true) */
   closeAtEnd?: boolean;
   /** skip the per-trade Monte Carlo and bootstrap (faster, used inside the optimiser) */
@@ -197,7 +199,7 @@ export interface BacktestResult {
   tf: string;
   from: number;
   to: number;
-  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread'>> & { spread: number; magnifier: boolean; financingSource?: string };
+  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread' | 'calibration'>> & { spread: number; magnifier: boolean; financingSource?: string; calibration?: BacktestConfig['calibration'] };
   metrics: BacktestMetrics;
   trades: BacktestTrade[];
   equity: EquityPoint[];
@@ -205,4 +207,10 @@ export interface BacktestResult {
   /** every buy/sell/exit call, by the bar that made it (used by the lookahead audit) */
   signals: { bar: number; action: string }[];
   warnings: string[];
+  /** state at the last bar before any end-of-run close: open position, resting orders, equity */
+  final?: {
+    position: { qty: number; avgPrice: number; sl?: number; tp?: number } | null;
+    orders: { side: 'buy' | 'sell'; type: string; qty: number; price?: number; stopPrice?: number; kind?: string; reduceOnly?: boolean; stopLoss?: number; takeProfit?: number }[];
+    equity: number;
+  };
 }

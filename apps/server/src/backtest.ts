@@ -18,6 +18,7 @@ import {
 import { type FinancingData, historicalFinancing, type MarketHub } from '@trader/data';
 import { type Candle, type Instrument, isValidTf, resolveInstrument, tfSeconds } from '@trader/shared';
 import { STRATEGY_DIR } from './paths.ts';
+import * as repo from './repo.ts';
 
 export interface FinancingPayload {
   data: FinancingData;
@@ -54,6 +55,8 @@ export interface BacktestJob {
 }
 
 export interface BacktestRequest {
+  /** apply the cost calibration fitted from real broker fills (`trader calibrate --apply`) */
+  calibrated?: boolean;
   mode?: BacktestJob['mode'];
   strategy: string;
   /** single-symbol modes */
@@ -156,7 +159,7 @@ export class BacktestService {
       symbol: '',
       tf,
       params: req.params ?? {},
-      config: req.config ?? {},
+      config: { ...(req.config ?? {}), calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined },
       candles: [],
       universe,
       instruments,
@@ -246,7 +249,7 @@ export class BacktestService {
       symbol: inst.symbol,
       tf,
       params: req.params ?? {},
-      config: req.config ?? {},
+      config: { ...(req.config ?? {}), calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined },
       candles,
       magnifier,
       audit: req.audit,

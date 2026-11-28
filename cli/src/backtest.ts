@@ -30,6 +30,7 @@ import { type Candle, resolveInstrument, tfSeconds } from '@trader/shared';
 import { conversionSeries, tradedInstrument } from '@trader/backtest';
 const asTraded = (s: string, flags: Flags) => tradedInstrument(s, { perp: !!flags.perp });
 import { STRATEGY_DIR } from '../../apps/server/src/paths.ts';
+import * as repo from '../../apps/server/src/repo.ts';
 
 export { STRATEGY_DIR };
 
@@ -38,7 +39,7 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
   strategies                    Built-in and your own strategies (./strategies/*.ts) with their parameters
   backtest <STRATEGY> <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--set k=v,k=v]
            [--risk 0.01] [--balance 10000] [--leverage L] [--spread X] [--slippage off|realistic|harsh]
-           [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--no-impact] [--perp]
+           [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--no-impact] [--perp] [--calibrated]
            [--trades N] [--audit] [--csv file]
                                 Full report: return, CAGR, Sharpe/Sortino/Calmar, drawdown, PSR, bootstrap CI of
                                 expectancy, Monte Carlo of drawdown and ruin, buy-and-hold benchmark, warnings.
@@ -116,6 +117,8 @@ function configFrom(flags: Flags): BacktestConfig {
     fill,
     financing: !flags['no-financing'],
     impact: !flags['no-impact'],
+    // costs fitted from real broker fills (`trader calibrate --apply`)
+    calibration: flags.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined,
   };
 }
 

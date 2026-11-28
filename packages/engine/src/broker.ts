@@ -631,6 +631,8 @@ export class Broker {
       const spread = Math.max(q.ask - q.bid, 0) || inst.defaultSpread;
       px = o.side === 'buy' ? px + spread : px - spread;
     }
+    const cal = this.account.settings.calibration?.[inst.market];
+    if (cal && cal > 0) px = o.side === 'buy' ? px * (1 + cal / 1e4) : px * (1 - cal / 1e4);
     const f = 10 ** inst.pricePrecision;
     return o.side === 'buy' ? Math.ceil(px * f - 1e-9) / f : Math.floor(px * f + 1e-9) / f;
   }

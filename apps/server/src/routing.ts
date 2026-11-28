@@ -58,6 +58,63 @@ export interface Venue {
   submit(o: VenueOrder): Promise<VenueFill>;
   order(id: string): Promise<VenueFill>;
   cancel(id: string): Promise<void>;
+  openOrders(): Promise<VenueOpenOrder[]>;
+  /** the venue's own top of book right now */
+  quote(symbol: string): Promise<{ bid: number; ask: number }>;
+  /** cancel every open order at this venue */
+  cancelAll(): Promise<number>;
+  /** stream order events; returns a stop function. Reconnects by itself. */
+  stream(on: (e: VenueEvent) => void): () => void;
+}
+
+export interface VenueOpenOrder {
+  id: string;
+  clientId?: string;
+  symbol: string;
+  side: Side;
+  qty: number;
+  filledQty: number;
+  type: string;
+  price?: number;
+}
+
+/** A normalised order event from a broker stream. */
+export interface VenueEvent {
+  venue: VenueId;
+  env: 'paper' | 'live';
+  kind: 'fill' | 'partial_fill' | 'canceled' | 'rejected' | 'new' | 'other' | 'connected' | 'disconnected';
+  orderId?: string;
+  clientId?: string;
+  symbol?: string;
+  side?: Side;
+  /** this execution's quantity and price (fills) */
+  qty?: number;
+  price?: number;
+  time: number;
+  raw?: unknown;
+}
+
+/** Keep a stream alive: run `connect` and reconnect with backoff whenever it ends. */
+function keepAlive(name: string, connect: (signal: AbortSignal, onUp: () => void) => Promise<void>, notify: (up: boolean, err?: string) => void): () => void {
+  const ctl = new AbortController();
+  let delay = 1000;
+  (async () => {
+    while (!ctl.signal.aborted) {
+      try {
+        await connect(ctl.signal, () => {
+          delay = 1000;
+          notify(true);
+        });
+        if (!ctl.signal.aborted) notify(false, `${name} stream ended`);
+      } catch (e) {
+        if (!ctl.signal.aborted) notify(false, (e as Error).message);
+      }
+      if (ctl.signal.aborted) break;
+      await new Promise((r) => setTimeout(r, delay));
+      delay = Math.min(delay * 2, 60000);
+    }
+  })();
+  return () => ctl.abort();
 }
 
 const liveAllowed = () => process.env.TRADER_ROUTE_LIVE === '1';
@@ -90,6 +147,17 @@ function prepare(o: VenueOrder, integerUnits: boolean): VenueOrder {
 }
 
 // ---------------------------------------------------------------- Alpaca
+
+/**
+ * Alpaca symbol → ours. Alpaca writes crypto as "BTC/USD" in orders and streams but "BTCUSD" in positions;
+ * both are our BTCUSDT (the app quotes crypto against USDT). Stocks are unchanged.
+ */
+export function fromAlpacaSymbol(sym: string, assetClass?: string): string {
+  const s = String(sym);
+  if (s.includes('/')) return s.replace('/', '').replace(/USD$/, 'USDT');
+  if (assetClass === 'crypto' && /USD$/.test(s)) return s.replace(/USD$/, 'USDT');
+  return s;
+}
 
 /** BTCUSDT → BTC/USD (Alpaca crypto trades against USD) */
 function alpacaSymbol(inst: Instrument): string {
@@ -124,7 +192,7 @@ export class AlpacaVenue implements Venue {
   }
   async positions() {
     const ps = await http<any[]>(`${this.base}/v2/positions`, { headers: this.headers });
-    return ps.map((p) => ({ symbol: String(p.symbol).replace('/', ''), qty: Number(p.qty) * (p.side === 'short' ? -1 : 1), avgPrice: Number(p.avg_entry_price), unrealized: Number(p.unrealized_pl) }));
+    return ps.map((p) => ({ symbol: fromAlpacaSymbol(p.symbol, p.asset_class), qty: Number(p.qty) * (p.side === 'short' ? -1 : 1), avgPrice: Number(p.avg_entry_price), unrealized: Number(p.unrealized_pl) }));
   }
   private toFill(o: any, inst: Instrument): VenueFill {
     return { venue: 'alpaca', env: this.env, id: o.id, status: o.status, symbol: inst.symbol, side: o.side, qty: Number(o.qty ?? o.notional ?? 0), filledQty: Number(o.filled_qty ?? 0), avgPrice: o.filled_avg_price ? Number(o.filled_avg_price) : undefined, raw: o };
@@ -153,11 +221,87 @@ export class AlpacaVenue implements Venue {
   }
   async order(id: string): Promise<VenueFill> {
     const r = await http<any>(`${this.base}/v2/orders/${encodeURIComponent(id)}`, { headers: this.headers });
-    return this.toFill(r, resolveInstrument(String(r.symbol).replace('/', '') + (String(r.symbol).includes('/') ? 'T' : '')));
+    return this.toFill(r, resolveInstrument(fromAlpacaSymbol(r.symbol, r.asset_class)));
   }
   async cancel(id: string) {
     await http(`${this.base}/v2/orders/${encodeURIComponent(id)}`, { method: 'DELETE', headers: this.headers });
   }
+  async quote(symbol: string): Promise<{ bid: number; ask: number }> {
+    const inst = resolveInstrument(symbol);
+    const data = 'https://data.alpaca.markets';
+    if (inst.market === 'crypto') {
+      const s = alpacaSymbol(inst);
+      const r = await http<any>(`${data}/v1beta3/crypto/us/latest/quotes?symbols=${encodeURIComponent(s)}`, { headers: this.headers });
+      const q = r.quotes?.[s];
+      return { bid: Number(q?.bp), ask: Number(q?.ap) };
+    }
+    const r = await http<any>(`${data}/v2/stocks/${encodeURIComponent(inst.symbol)}/quotes/latest`, { headers: this.headers });
+    return { bid: Number(r.quote?.bp), ask: Number(r.quote?.ap) };
+  }
+  async openOrders(): Promise<VenueOpenOrder[]> {
+    const os = await http<any[]>(`${this.base}/v2/orders?status=open&limit=500`, { headers: this.headers });
+    return os.map((o) => ({ id: o.id, clientId: o.client_order_id, symbol: fromAlpacaSymbol(o.symbol, o.asset_class), side: o.side, qty: Number(o.qty), filledQty: Number(o.filled_qty ?? 0), type: o.type, price: o.limit_price ? Number(o.limit_price) : undefined }));
+  }
+  async cancelAll(): Promise<number> {
+    const r = await http<any[]>(`${this.base}/v2/orders`, { method: 'DELETE', headers: this.headers });
+    return Array.isArray(r) ? r.length : 0;
+  }
+  stream(on: (e: VenueEvent) => void): () => void {
+    const env = this.env;
+    const url = this.base.replace('https://', 'wss://') + '/stream';
+    return keepAlive(
+      'alpaca',
+      (signal, up) =>
+        new Promise<void>((resolve, reject) => {
+          const ws = new WebSocket(url);
+          signal.addEventListener('abort', () => ws.close());
+          ws.onopen = () => ws.send(JSON.stringify({ action: 'auth', key: process.env.ALPACA_KEY_ID, secret: process.env.ALPACA_SECRET }));
+          ws.onerror = () => reject(new Error('alpaca stream error'));
+          ws.onclose = () => resolve();
+          ws.onmessage = async (m) => {
+            const text = typeof m.data === 'string' ? m.data : m.data instanceof Blob ? await m.data.text() : Buffer.from(m.data as ArrayBuffer).toString('utf8');
+            let msg: any;
+            try {
+              msg = JSON.parse(text);
+            } catch {
+              return;
+            }
+            if (msg.stream === 'authorization') {
+              if (msg.data?.status === 'authorized') {
+                ws.send(JSON.stringify({ action: 'listen', data: { streams: ['trade_updates'] } }));
+                up();
+                on({ venue: 'alpaca', env, kind: 'connected', time: Date.now() / 1000 });
+              } else reject(new Error(`alpaca stream auth: ${msg.data?.status}`));
+              return;
+            }
+            if (msg.stream !== 'trade_updates') return;
+            on(alpacaEvent(msg.data, env));
+          };
+        }),
+      (isUp, err) => !isUp && on({ venue: 'alpaca', env, kind: 'disconnected', time: Date.now() / 1000, raw: err }),
+    );
+  }
+}
+
+/** trade_updates payload → VenueEvent */
+export function alpacaEvent(d: any, env: 'paper' | 'live'): VenueEvent {
+  const o = d?.order ?? {};
+  const k = String(d?.event ?? '');
+  const kind: VenueEvent['kind'] = k === 'fill' ? 'fill' : k === 'partial_fill' ? 'partial_fill' : k === 'canceled' || k === 'expired' ? 'canceled' : k === 'rejected' ? 'rejected' : k === 'new' || k === 'accepted' ? 'new' : 'other';
+  const sym = String(o.symbol ?? '');
+  return {
+    venue: 'alpaca',
+    env,
+    kind,
+    orderId: o.id,
+    clientId: o.client_order_id,
+    symbol: fromAlpacaSymbol(sym, o.asset_class),
+    side: o.side,
+    qty: d?.qty !== undefined ? Number(d.qty) : undefined,
+    price: d?.price !== undefined ? Number(d.price) : undefined,
+    time: d?.timestamp ? Date.parse(d.timestamp) / 1000 : Date.now() / 1000,
+    raw: d,
+  };
 }
 
 // ---------------------------------------------------------------- OANDA
@@ -290,6 +434,93 @@ export class OandaVenue implements Venue {
     const id = await this.account();
     await http(`${this.base}/v3/accounts/${id}/orders/${encodeURIComponent(oid)}/cancel`, { method: 'PUT', headers: this.headers });
   }
+  async quote(symbol: string): Promise<{ bid: number; ask: number }> {
+    const id = await this.account();
+    const r = await http<any>(`${this.base}/v3/accounts/${id}/pricing?instruments=${oandaInstrument(resolveInstrument(symbol))}`, { headers: this.headers });
+    const p = r.prices?.[0];
+    return { bid: Number(p?.bids?.[0]?.price), ask: Number(p?.asks?.[0]?.price) };
+  }
+  async openOrders(): Promise<VenueOpenOrder[]> {
+    const id = await this.account();
+    const r = await http<any>(`${this.base}/v3/accounts/${id}/pendingOrders`, { headers: this.headers });
+    // dependent orders (TAKE_PROFIT / STOP_LOSS on a trade) have no instrument of their own
+    return (r.orders ?? [])
+      .filter((o: any) => o.instrument)
+      .map((o: any) => ({ id: String(o.id), clientId: o.clientExtensions?.id, symbol: String(o.instrument).replace('_', ''), side: Number(o.units) >= 0 ? 'buy' : 'sell', qty: Math.abs(Number(o.units)), filledQty: 0, type: String(o.type).toLowerCase(), price: o.price ? Number(o.price) : undefined }));
+  }
+  async cancelAll(): Promise<number> {
+    const os = await this.openOrders();
+    let n = 0;
+    for (const o of os) {
+      try {
+        await this.cancel(o.id);
+        n++;
+      } catch {
+        /* already gone */
+      }
+    }
+    return n;
+  }
+  stream(on: (e: VenueEvent) => void): () => void {
+    const env = this.env;
+    const host = this.env === 'live' ? 'https://stream-fxtrade.oanda.com' : 'https://stream-fxpractice.oanda.com';
+    return keepAlive(
+      'oanda',
+      async (signal, up) => {
+        const id = await this.account();
+        const r = await fetch(`${host}/v3/accounts/${id}/transactions/stream`, { headers: this.headers, signal });
+        if (!r.ok || !r.body) throw new Error(`oanda stream ${r.status}`);
+        up();
+        on({ venue: 'oanda', env, kind: 'connected', time: Date.now() / 1000 });
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        let lastBeat = Date.now();
+        // OANDA sends a heartbeat every 5 s; silence for 30 s means the connection is dead
+        const watchdog = setInterval(() => Date.now() - lastBeat > 30000 && reader.cancel().catch(() => {}), 5000);
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            let nl: number;
+            while ((nl = buf.indexOf('\n')) >= 0) {
+              const line = buf.slice(0, nl).trim();
+              buf = buf.slice(nl + 1);
+              if (!line) continue;
+              lastBeat = Date.now();
+              let t: any;
+              try {
+                t = JSON.parse(line);
+              } catch {
+                continue;
+              }
+              const e = oandaEvent(t, env);
+              if (e) on(e);
+            }
+          }
+        } finally {
+          clearInterval(watchdog);
+        }
+      },
+      (isUp, err) => !isUp && on({ venue: 'oanda', env, kind: 'disconnected', time: Date.now() / 1000, raw: err }),
+    );
+  }
+}
+
+/** transaction stream line → VenueEvent (heartbeats and account-only transactions are dropped) */
+export function oandaEvent(t: any, env: 'paper' | 'live'): VenueEvent | null {
+  if (!t || t.type === 'HEARTBEAT') return null;
+  const time = t.time ? Number(String(t.time).split('.')[0]) || Date.parse(t.time) / 1000 : Date.now() / 1000;
+  const sym = t.instrument ? String(t.instrument).replace('_', '') : undefined;
+  if (t.type === 'ORDER_FILL') {
+    const units = Number(t.units);
+    return { venue: 'oanda', env, kind: 'fill', orderId: String(t.orderID), clientId: t.clientOrderID, symbol: sym, side: units >= 0 ? 'buy' : 'sell', qty: Math.abs(units), price: oandaFillPrice(t), time, raw: t };
+  }
+  if (t.type === 'ORDER_CANCEL') return { venue: 'oanda', env, kind: 'canceled', orderId: String(t.orderID), clientId: t.clientOrderID, time, raw: t };
+  if (/_ORDER_REJECT$/.test(t.type)) return { venue: 'oanda', env, kind: 'rejected', symbol: sym, time, raw: t };
+  if (/_ORDER$/.test(t.type)) return { venue: 'oanda', env, kind: 'new', orderId: String(t.id), clientId: t.clientExtensions?.id, symbol: sym, time, raw: t };
+  return null;
 }
 
 // ---------------------------------------------------------------- router
@@ -305,14 +536,48 @@ export interface ShadowRecord {
   env: 'paper' | 'live';
   venueOrderId?: string;
   venuePrice?: number;
-  /** venue price worse than sim price, in basis points (positive = the sim flattered you) */
+  /** each venue's own mid when the order went out: sim (our feed) and the broker */
+  simMid?: number;
+  venueMid?: number;
+  /** slippage vs own mid, bp, adverse positive */
+  simSlipBps?: number;
+  venueSlipBps?: number;
+  /**
+   * How much worse the broker's execution was than the simulator's, in bp (positive = the sim flattered you).
+   * Measured as slippage against each venue's OWN mid, so a price difference between venues (BTC/USDT on
+   * Binance vs BTC/USD on Alpaca, a different FX feed) is basis, not execution, and is excluded.
+   */
   diffBps?: number;
+  /** the raw fill-price gap, basis included (for reference only) */
+  rawDiffBps?: number;
   error?: string;
+}
+
+/** Pre-route checks and the audit trail; implemented by the OMS (oms.ts). */
+export interface RouteGate {
+  /** throw to refuse the order (limits, kill switch) */
+  before(o: VenueOrder, v: Venue, source: 'direct' | 'shadow'): Promise<void>;
+  after(o: VenueOrder, v: Venue, source: 'direct' | 'shadow', result: { fill?: VenueFill; error?: string }): void;
 }
 
 export class Router {
   venues: Venue[] = [new AlpacaVenue(), new OandaVenue()];
+  gate?: RouteGate;
   constructor(private store: { get: () => ShadowRecord[]; set: (r: ShadowRecord[]) => void }) {}
+
+  /** every order to a broker goes through here: limits, kill switch, audit */
+  private async send(v: Venue, o: VenueOrder, source: 'direct' | 'shadow'): Promise<VenueFill> {
+    const ready = prepare(o, v.id === 'oanda');
+    await this.gate?.before(ready, v, source);
+    try {
+      const fill = await v.submit(ready);
+      this.gate?.after(ready, v, source, { fill });
+      return fill;
+    } catch (e) {
+      this.gate?.after(ready, v, source, { error: (e as Error).message });
+      throw e;
+    }
+  }
 
   venueFor(inst: Instrument): Venue | undefined {
     return this.venues.find((v) => v.configured() && v.supports(inst));
@@ -327,14 +592,14 @@ export class Router {
     const v = venueId ? this.venues.find((x) => x.id === venueId) : this.venueFor(inst);
     if (!v) throw new Error(`no configured broker trades ${inst.display} (Alpaca: US stocks and crypto; OANDA: FX and metals)`);
     if (!v.configured()) throw new Error(`${v.id} is not configured`);
-    return v.submit(o);
+    return this.send(v, o, 'direct');
   }
 
   /** Mirror one paper fill to the broker's paper account and log both prices. */
-  async shadow(accountId: string, fill: { symbol: string; side: Side; qty: number; price: number; time: number }): Promise<ShadowRecord> {
+  async shadow(accountId: string, fill: { symbol: string; side: Side; qty: number; price: number; time: number; simMid?: number }): Promise<ShadowRecord> {
     const inst = resolveInstrument(fill.symbol);
     const v = this.venueFor(inst);
-    const rec: ShadowRecord = { time: fill.time, accountId, symbol: inst.symbol, side: fill.side, qty: fill.qty, simPrice: fill.price, venue: v?.id ?? 'alpaca', env: v?.env ?? 'paper' };
+    const rec: ShadowRecord = { time: fill.time, accountId, symbol: inst.symbol, side: fill.side, qty: fill.qty, simPrice: fill.price, simMid: fill.simMid, venue: v?.id ?? 'alpaca', env: v?.env ?? 'paper' };
     if (!v) {
       rec.error = `no configured broker trades ${inst.display}`;
       return this.log(rec);
@@ -348,7 +613,25 @@ export class Router {
       return this.log(rec);
     }
     try {
-      let f = await v.submit({ symbol: inst.symbol, side: fill.side, qty: fill.qty, type: 'market' });
+      // the broker's own mid right before the order, to separate execution from venue basis
+      try {
+        const q = await v.quote(inst.symbol);
+        if (q.bid > 0 && q.ask > 0) rec.venueMid = (q.bid + q.ask) / 2;
+      } catch {
+        /* no quote: only the raw gap is recorded */
+      }
+      // a reducing fill closes at most what the broker holds: brokers that take fees in the coin (Alpaca
+      // crypto) leave slightly less than was bought, and selling the full amount would be rejected
+      let qty = fill.qty;
+      try {
+        const held = (await v.positions()).find((p) => p.symbol === inst.symbol)?.qty ?? 0;
+        const reduces = (fill.side === 'sell' && held > 0) || (fill.side === 'buy' && held < 0);
+        if (reduces && qty > Math.abs(held)) qty = Math.abs(held);
+      } catch {
+        /* positions unavailable: send as is */
+      }
+      rec.qty = qty;
+      let f = await this.send(v, { symbol: inst.symbol, side: fill.side, qty, type: 'market' }, 'shadow');
       // Alpaca acknowledges first and fills a moment later
       for (let i = 0; i < 6 && f.avgPrice === undefined && f.status !== 'rejected' && f.status !== 'canceled'; i++) {
         await new Promise((r) => setTimeout(r, 500));
@@ -356,8 +639,15 @@ export class Router {
       }
       rec.venueOrderId = f.id;
       rec.venuePrice = f.avgPrice;
-      if (f.avgPrice !== undefined) rec.diffBps = ((fill.side === 'buy' ? f.avgPrice - fill.price : fill.price - f.avgPrice) / fill.price) * 1e4;
-      else rec.error = `not filled (${f.status})`;
+      if (f.avgPrice !== undefined) {
+        const sgn = fill.side === 'buy' ? 1 : -1;
+        rec.rawDiffBps = (sgn * (f.avgPrice - fill.price) / fill.price) * 1e4;
+        if (rec.venueMid && rec.simMid) {
+          rec.simSlipBps = (sgn * (fill.price - rec.simMid) / rec.simMid) * 1e4;
+          rec.venueSlipBps = (sgn * (f.avgPrice - rec.venueMid) / rec.venueMid) * 1e4;
+          rec.diffBps = rec.venueSlipBps - rec.simSlipBps;
+        } else rec.error = 'no venue quote: execution gap not separable from basis (raw gap logged, excluded from calibration)';
+      } else rec.error = `not filled (${f.status})`;
     } catch (e) {
       rec.error = (e as Error).message;
     }
@@ -369,6 +659,11 @@ export class Router {
     all.push(r);
     this.store.set(all.slice(-1000));
     return r;
+  }
+
+  /** every mirrored fill (the shadow log keeps the latest 1000) */
+  shadowRows(): ShadowRecord[] {
+    return this.store.get();
   }
 
   shadowLog(accountId?: string) {

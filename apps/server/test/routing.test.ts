@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AlpacaVenue, OandaVenue, Router, type ShadowRecord } from '../src/routing.ts';
+import { AlpacaVenue, OandaVenue, Router, fromAlpacaSymbol, type ShadowRecord } from '../src/routing.ts';
 
 /** Record every request and answer from a table — no network, no real orders. */
 function mockFetch(routes: Record<string, (body: any) => unknown>) {
@@ -8,7 +8,7 @@ function mockFetch(routes: Record<string, (body: any) => unknown>) {
     const method = init.method ?? 'GET';
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method, url, body, headers: init.headers as Record<string, string> });
-    const key = Object.keys(routes).find((k) => `${method} ${url}`.includes(k));
+    const key = Object.keys(routes).filter((k) => `${method} ${url}`.includes(k)).sort((a, b) => b.length - a.length)[0];
     if (!key) return new Response(JSON.stringify({ message: 'not found' }), { status: 404 });
     return new Response(JSON.stringify(routes[key](body)), { status: 200 });
   });
@@ -27,6 +27,12 @@ afterEach(() => {
 });
 
 describe('broker routing', () => {
+  it('maps every Alpaca spelling of a coin to ours', () => {
+    expect(fromAlpacaSymbol('BTC/USD')).toBe('BTCUSDT');
+    expect(fromAlpacaSymbol('BTCUSD', 'crypto')).toBe('BTCUSDT');
+    expect(fromAlpacaSymbol('AAPL', 'us_equity')).toBe('AAPL');
+  });
+
   it('is unconfigured without keys and paper by default', async () => {
     const a = new AlpacaVenue();
     expect(a.configured()).toBe(false);
@@ -100,12 +106,19 @@ describe('broker routing', () => {
     mockFetch({
       'GET https://api-fxpractice.oanda.com/v3/accounts': () => ({ accounts: [{ id: '101-1' }] }),
       'POST https://api-fxpractice.oanda.com/v3/accounts/101-1/orders': (b) => ({ orderFillTransaction: { orderID: '9', units: b.order.units, tradeOpened: { units: b.order.units, price: '1.1001' } } }),
+      // the broker's own book is 1 pip higher than our feed (basis), and it fills at its ask
+      'GET https://api-fxpractice.oanda.com/v3/accounts/101-1/pricing': () => ({ prices: [{ bids: [{ price: '1.10005' }], asks: [{ price: '1.10015' }] }] }),
+      'GET https://api-fxpractice.oanda.com/v3/accounts/101-1/openPositions': () => ({ positions: [] }),
     });
     let log: ShadowRecord[] = [];
     const r = new Router({ get: () => log, set: (x) => (log = x) });
-    const rec = await r.shadow('acc1', { symbol: 'EURUSD', side: 'buy', qty: 1000, price: 1.1, time: 1 });
+    // sim: mid 1.09995, filled at its ask 1.1 → 0.45 bp of slippage
+    const rec = await r.shadow('acc1', { symbol: 'EURUSD', side: 'buy', qty: 1000, price: 1.1, time: 1, simMid: 1.09995 });
     expect(rec.venue).toBe('oanda');
-    expect(rec.diffBps).toBeCloseTo(0.909, 2); // broker paid 1 pip more than the sim
+    expect(rec.rawDiffBps).toBeCloseTo(0.909, 2); // raw: 1 pip apart, but that is venue basis
+    // broker: mid 1.1001, filled at 1.1001 → 0 bp; execution gap = 0 - 0.45 → the sim was conservative
+    expect(rec.venueSlipBps).toBeCloseTo(0, 4);
+    expect(rec.diffBps).toBeCloseTo(-0.4545, 3);
     const none = await r.shadow('acc1', { symbol: 'AAPL', side: 'buy', qty: 1, price: 190, time: 2 });
     expect(none.error).toMatch(/no configured broker/);
     const s = r.shadowLog('acc1');
