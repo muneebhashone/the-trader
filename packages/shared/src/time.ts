@@ -294,3 +294,19 @@ export function formatTime(tSec: number, tz = DEFAULT_TZ, withDate = true): stri
   if (!withDate) return hm;
   return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')} ${hm}`;
 }
+
+/** The next time (≥ t) the session's regular market is open, to the minute; t itself if open now. */
+export function nextOpen(session: SessionKind, tSec: number): number {
+  if (isMarketOpen(session, tSec)) return tSec;
+  // coarse 15-minute scan up to 10 days ahead, then refine to the minute
+  let t = Math.floor(tSec / 60) * 60;
+  for (let i = 0; i < 960; i++) {
+    const n = t + 900;
+    if (isMarketOpen(session, n)) {
+      for (let m = t + 60; m <= n; m += 60) if (isMarketOpen(session, m)) return Math.max(tSec, m);
+      return n;
+    }
+    t = n;
+  }
+  return tSec;
+}

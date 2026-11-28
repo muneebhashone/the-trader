@@ -26,7 +26,7 @@ export interface ChartConfig {
 
 export type Tool = 'cursor' | DrawingType | 'eraser';
 export type RightTab = 'trade' | 'book' | 'learn' | 'coach';
-export type BottomTab = 'positions' | 'orders' | 'history' | 'journal' | 'stats' | 'account';
+export type BottomTab = 'positions' | 'orders' | 'history' | 'journal' | 'stats' | 'risk' | 'account';
 
 export interface OrderDraft {
   side?: 'buy' | 'sell';
@@ -101,6 +101,8 @@ interface State extends UiPrefs {
   edgeOpen: boolean;
   /** Strategy Lab: backtest / optimise / walk-forward */
   backtestOpen: boolean;
+  /** bumped on every execution-algo event (TWAP/VWAP progress) */
+  algosVersion: number;
   set: (p: Partial<State>) => void;
 }
 
@@ -141,6 +143,7 @@ export const useStore = create<State>((set) => ({
   palette: false,
   edgeOpen: false,
   backtestOpen: false,
+  algosVersion: 0,
   charts: defaultCharts(),
   layout: 1,
   activeChart: 0,

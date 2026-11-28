@@ -1,3 +1,4 @@
+import { liquidityModel } from '@trader/backtest';
 import { Broker, DEFAULT_SETTINGS } from '@trader/engine';
 import type { MarketHub } from '@trader/data';
 import {
@@ -86,6 +87,27 @@ export class BrokerManager {
     // live brokers get usd conversion from the hub's latest quotes
   }
 
+  /**
+   * Average daily volume and daily volatility for market impact, from the last 20 complete daily bars.
+   * Synchronous for the broker: a miss starts a background fetch and returns nothing this time (the
+   * fill then has no impact, as before). Refreshed every 6 hours.
+   */
+  private liq = new Map<string, { at: number; v?: { adv: number; dailyVol: number }; loading?: boolean }>();
+  private liquidity(symbol: string): { adv: number; dailyVol: number } | undefined {
+    const now = Date.now();
+    const hit = this.liq.get(symbol);
+    if (hit && (hit.loading || now - hit.at < 6 * 3600_000)) return hit.v;
+    this.liq.set(symbol, { at: now, v: hit?.v, loading: true });
+    this.hub
+      .getCandles(symbol, '1d', { limit: 40 })
+      .then(({ candles }) => {
+        const v = candles.length > 6 ? liquidityModel(candles)(Math.floor(now / 1000)) : undefined;
+        this.liq.set(symbol, { at: Date.now(), v });
+      })
+      .catch(() => this.liq.set(symbol, { at: Date.now(), v: hit?.v }));
+    return hit?.v;
+  }
+
   private load(a: repo.AccountRow) {
     const meta = repo.kvGet<any>(`broker:${a.id}`, {});
     const settings: AccountSettings = { ...DEFAULT_SETTINGS, ...a.settings, defaultLeverage: { ...DEFAULT_SETTINGS.defaultLeverage, ...a.settings.defaultLeverage }, maxLeverage: { ...DEFAULT_SETTINGS.maxLeverage, ...a.settings.maxLeverage } };
@@ -100,10 +122,12 @@ export class BrokerManager {
         nextRollover: meta.nextRollover ?? {},
         time: meta.time ?? 0,
         discipline: meta.discipline,
+        algos: meta.algos,
       },
       {
         instrument: (sym) => this.instrument(sym),
         book: (sym) => this.hub.latestBook(sym),
+        liquidity: (sym) => this.liquidity(sym),
         now: a.mode === 'live' ? () => this.now() : undefined,
         usdRate: (ccy) => {
           const d = this.hub.lastQuote(`${ccy}USD`) ?? this.hub.lastQuote(`${ccy}USDT`);
@@ -167,6 +191,7 @@ export class BrokerManager {
       case 'fill':
         repo.insertFill(e.fill);
         this.bus.broadcast({ t: 'event', accountId, e });
+        this.bus.emit('fill', { accountId, fill: e.fill, mode: this.brokers.get(accountId)?.account.mode, route: this.brokers.get(accountId)?.account.settings.route });
         break;
       case 'position':
         repo.savePosition(accountId, e.symbol, e.position);
@@ -190,6 +215,7 @@ export class BrokerManager {
       case 'margin_call':
       case 'liquidation':
       case 'notice':
+      case 'algo':
         this.bus.broadcast({ t: 'event', accountId, e });
         break;
     }
@@ -206,7 +232,7 @@ export class BrokerManager {
         const b = this.brokers.get(accountId);
         if (!b) return;
         const s = b.serialize();
-        repo.kvSet(`broker:${accountId}`, { lastClosed: s.lastClosed, nextRollover: s.nextRollover, time: s.time, discipline: s.discipline });
+        repo.kvSet(`broker:${accountId}`, { lastClosed: s.lastClosed, nextRollover: s.nextRollover, time: s.time, discipline: s.discipline, algos: s.algos });
       }, 500),
     );
   }

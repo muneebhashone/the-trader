@@ -429,6 +429,47 @@ function SettingsForm({ a }: { a: AccountView }) {
         </label>
       </div>
       <RulesEditor rules={d.rules ?? DEFAULT_RULES} onChange={(rules) => upd({ rules })} />
+      {a.account.mode === 'live' && <BrokerBridge accountId={a.account.id} shadow={!!d.route?.shadow} onShadow={(v) => upd({ route: { ...(d.route ?? { shadow: false }), shadow: v } })} />}
+    </div>
+  );
+}
+
+/**
+ * Broker bridge: mirror this paper account's fills to a real broker's paper account (Alpaca / OANDA)
+ * and compare fill prices — a running audit of how realistic the simulator is.
+ */
+function BrokerBridge({ accountId, shadow, onShadow }: { accountId: string; shadow: boolean; onShadow: (v: boolean) => void }) {
+  const st = useAsync(() => get<{ liveAllowed: boolean; venues: { venue: string; env: string; ok: boolean; error?: string; account?: { id: string; currency: string; equity: number } }[] }>('/route/status'), []);
+  const log = useAsync(() => get<{ fills: number; errors: number; meanDiffBps: number | null; verdict: string; bySymbol: { symbol: string; n: number; meanDiffBps: number }[] }>(`/route/shadow?accountId=${accountId}`), [accountId, shadow]);
+  const anyOk = st.data?.venues.some((v) => v.ok);
+  return (
+    <div className="mt-3 rounded p-2.5" style={{ border: '1px solid var(--border)' }}>
+      <div className="flex items-center gap-2">
+        <span style={{ fontWeight: 600 }}>Broker bridge</span>
+        <span className="faint text-[11px]">{st.data?.liveAllowed ? 'LIVE routing allowed' : 'paper / practice only'}</span>
+      </div>
+      <div className="mt-1 flex flex-wrap gap-3 text-[11.5px]">
+        {st.data?.venues.map((v) => (
+          <span key={v.venue} className={v.ok ? 'up' : 'muted'} title={v.error}>
+            {v.venue} ({v.env}): {v.ok ? `connected · ${v.account?.currency} ${v.account?.equity.toFixed(0)}` : v.error ?? 'not ready'}
+          </span>
+        ))}
+        {st.error && <span className="down">{st.error}</span>}
+      </div>
+      <label className="mt-2 flex items-center gap-1.5" title="Every fill on this paper account is also sent as a market order to the broker's paper account; both prices are logged.">
+        <input type="checkbox" checked={shadow} disabled={!anyOk && !shadow} onChange={(e) => onShadow(e.target.checked)} />
+        Shadow fills to the broker's paper account (Alpaca: US stocks & crypto · OANDA: FX & metals)
+      </label>
+      {log.data && log.data.fills + log.data.errors > 0 && (
+        <div className="mt-2 text-[11.5px]">
+          <div>{log.data.verdict}</div>
+          <div className="faint">
+            {log.data.fills} mirrored fills{log.data.errors ? `, ${log.data.errors} not mirrored` : ''}
+            {log.data.bySymbol.length > 0 && ' · ' + log.data.bySymbol.map((b) => `${b.symbol} ${b.meanDiffBps >= 0 ? '+' : ''}${b.meanDiffBps.toFixed(1)} bp (${b.n})`).join(' · ')}
+          </div>
+        </div>
+      )}
+      <div className="faint mt-1 text-[10.5px]">Keys: ALPACA_KEY_ID / ALPACA_SECRET, OANDA_TOKEN (practice). Real-money routing needs TRADER_ROUTE_LIVE=1 and is never used by shadow mode.</div>
     </div>
   );
 }
