@@ -27,7 +27,7 @@ const fin = (f?: FinancingPayload) => (f ? financingFrom(f.data, f.source, f.not
 const job = workerData as BacktestJob;
 
 async function portfolio() {
-  const strategy = await findPortfolioStrategy(job.strategy, job.strategyDir);
+  const strategy = await findPortfolioStrategy(job.strategyPath ?? job.strategy, job.strategyDir);
   const progress = (d: number, t: number) => parentPort?.postMessage({ progress: { done: d, total: t } });
   const financing = Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, fin(f)!]));
   const mem = job.membership ? new Map(job.membership.intervals) : undefined;
@@ -55,7 +55,7 @@ async function portfolio() {
 
 async function main() {
   if (job.mode.startsWith('portfolio') || (job.mode === 'cpcv' && job.universe)) return portfolio();
-  const strategy = await findStrategy(job.strategy, job.strategyDir);
+  const strategy = await findStrategy(job.strategyPath ?? job.strategy, job.strategyDir);
   const base = { symbol: job.symbol, tf: job.tf, params: job.params, inst: job.inst, fx: job.fx, assets: job.assets, financing: fin(job.financing), dividends: job.dividends, config: { ...job.config, magnifier: job.magnifier } };
   if (job.mode === 'backtest') {
     const r = runBacktest(job.candles, strategy, base);
