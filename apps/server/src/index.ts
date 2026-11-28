@@ -45,6 +45,7 @@ import { loadEdges, loadGlossary, loadLessons, loadScenarios } from './content.t
 import { edgeData } from './edgedata.ts';
 import { BacktestService } from './backtest.ts';
 import { registerDerivatives } from './derivatives-routes.ts';
+import { registerScenarioRoutes } from './scenario-routes.ts';
 
 export interface ServerOptions {
   port?: number;
@@ -360,6 +361,10 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   });
 
   const derivatives = registerDerivatives(app, { brokers, hub, bus, acct });
+
+  // Scenario histories use only the public, key-free providers even when the main hub has broker credentials.
+  const scenarioHub = new MarketHub({ noStreams: true, noTradingView: true });
+  registerScenarioRoutes(app, { acct, broker: (id) => brokers.get(id), optionLegs: derivatives.scenarioOptionLegs, optionPositions: derivatives.optionPositions, getCandles: (s, tf, range) => scenarioHub.getCandles(s, tf, range) });
 
   app.get('/api/events', async (req: any, reply) => {
     const q = req.query ?? {};
@@ -697,6 +702,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       oms.stopStreams();
       replay.pause();
       hub.stop();
+      scenarioHub.stop();
       financing.stop();
       bridge.stop();
       await app.close();

@@ -1,0 +1,89 @@
+import type { FastifyInstance } from 'fastify';
+import { BUILTIN_SCENARIOS, type Candle, type OptionRiskLeg, type ScenarioShock, resolveInstrument, scenarioShock, usdPer } from '@trader/shared';
+
+interface Deps {
+  acct(id?: string): string;
+  broker(id: string): { account: { mode: string }; positions: Map<string, { symbol: string; qty: number }>; summary(): { equity: number } };
+  optionLegs(id: string): OptionRiskLeg[];
+  optionPositions(id: string): { symbol: string; contract: { underlying: string } }[];
+  getCandles(symbol: string, tf: string, range: { limit?: number }): Promise<{ candles: Candle[]; source: string }>;
+}
+const symbolPattern = /^[A-Z0-9^=._/-]{1,40}$/i;
+const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+
+/** Strictly validate client-supplied shocks; return 400 instead of quietly omitting malformed moves. */
+function validateShocks(raw: unknown): ScenarioShock[] {
+  if (!Array.isArray(raw) || raw.length > 50) throw new Error('shocks must be an array of at most 50 scenarios');
+  return raw.map((s: unknown) => {
+    if (!record(s) || typeof s.name !== 'string' || !s.name.trim() || s.name.length > 120 || !record(s.moves)) throw new Error('each shock needs a name and moves object');
+    const moves = Object.entries(s.moves);
+    if (moves.length > 8 || moves.some(([key, value]) => !symbolPattern.test(key) || typeof value !== 'number' || !Number.isFinite(value) || value < -1)) throw new Error('moves must contain at most eight valid symbols with finite decimal returns >= -1');
+    if (s.ivShift !== undefined && (typeof s.ivShift !== 'number' || !Number.isFinite(s.ivShift))) throw new Error('ivShift must be finite volatility points');
+    if (s.ivShifts !== undefined && (!record(s.ivShifts) || Object.entries(s.ivShifts).some(([key, value]) => !symbolPattern.test(key) || typeof value !== 'number' || !Number.isFinite(value)))) throw new Error('ivShifts must map underlying symbols to finite volatility points');
+    const names = moves.map(([key]) => key.toUpperCase());
+    if (new Set(names).size !== names.length) throw new Error('duplicate factor symbols');
+    return { name: s.name.trim(), moves: Object.fromEntries(moves.map(([key, value]) => [key.toUpperCase(), value as number])), ivShift: s.ivShift as number | undefined, ivShifts: s.ivShifts as Record<string, number> | undefined };
+  });
+}
+
+export function registerScenarioRoutes(app: FastifyInstance, d: Deps) {
+  app.post('/api/risk/scenarios', async (req: any, reply) => {
+    const body = req.body ?? {};
+    let shocks: ScenarioShock[];
+    try {
+      if (!record(body) || (body.includeBuiltins !== undefined && typeof body.includeBuiltins !== 'boolean')) throw new Error('invalid request');
+      shocks = [...(body.includeBuiltins === false ? [] : BUILTIN_SCENARIOS), ...validateShocks(body.shocks ?? [])];
+      if (body.add !== undefined && (!Array.isArray(body.add) || body.add.length > 50 || body.add.some((p: unknown) => !record(p) || typeof p.symbol !== 'string' || !symbolPattern.test(p.symbol) || typeof p.usd !== 'number' || !Number.isFinite(p.usd)))) throw new Error('add must contain positions with symbol and finite USD exposure');
+    } catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
+    const accountId = d.acct(typeof body.accountId === 'string' ? body.accountId : undefined);
+    const b = d.broker(accountId);
+    const legs = b.account.mode === 'live' ? d.optionLegs(accountId) : [];
+    const heldOptions = b.account.mode === 'live' ? d.optionPositions(accountId) : [];
+    const unpricedOptions = heldOptions.filter((p) => !legs.some((l) => l.symbol === p.symbol)).map((p) => ({ symbol: p.symbol, underlying: p.contract.underlying }));
+    const extra = (body.add ?? []) as { symbol: string; usd: number }[];
+    const symbols = [...new Set([...b.positions.values()].map((p) => p.symbol).concat(extra.map((p) => p.symbol.toUpperCase()), legs.map((l) => l.underlying), shocks.flatMap((s) => Object.keys(s.moves))))];
+    const cache = new Map<string, Promise<{ candles: Candle[]; source: string }>>();
+    const fetch = (symbol: string, _tf: string, _range: { limit?: number }) => {
+      if (!cache.has(symbol)) cache.set(symbol, d.getCandles(symbol, '1d', { limit: 501 }));
+      return cache.get(symbol)!;
+    };
+    const history: Record<string, Candle[]> = {};
+    const sources: { symbol: string; source: string; bars?: number; from?: number; to?: number; quoteTime?: number }[] = [];
+    const warnings: string[] = [];
+    for (const leg of legs) {
+      if (leg.source) sources.push({ symbol: leg.symbol, source: leg.source, quoteTime: leg.quoteTime });
+      if (leg.quoteTime && Date.now() / 1000 - leg.quoteTime > 300) warnings.push(`${leg.symbol}: option quote is older than five minutes (possibly a closed market).`);
+    }
+    const load = async (symbol: string) => {
+      try {
+        const result = await fetch(symbol, '1d', { limit: 501 });
+        const candles = result.candles.slice(-501);
+        if (!candles.length) throw new Error('no daily bars');
+        history[symbol.toUpperCase()] = candles;
+        sources.push({ symbol, source: result.source, bars: candles.length, from: candles[0].time, to: candles.at(-1)?.time });
+        if (Date.now() / 1000 - candles[candles.length - 1].time > 7 * 86400) warnings.push(`${symbol}: latest daily bar is over seven days old.`);
+      } catch (e) { warnings.push(`${symbol}: daily history unavailable: ${(e as Error).message}`); }
+    };
+    await Promise.all(symbols.map(load));
+    const positions: { symbol: string; exposureUsd: number | null }[] = [];
+    for (const p of b.positions.values()) {
+      const inst = resolveInstrument(p.symbol);
+      const close = history[p.symbol.toUpperCase()]?.at(-1)?.close;
+      let exposureUsd: number | null = null;
+      if (close && Number.isFinite(close) && close > 0) {
+        try { exposureUsd = p.qty * close * await usdPer(inst.quote, async (s, tf, range) => { const result = await fetch(s, tf, range); if (!sources.some((v) => v.symbol === s)) sources.push({ symbol: s, source: result.source, bars: result.candles.length }); return result; }); }
+        catch (e) { warnings.push(`${p.symbol}: USD conversion unavailable: ${(e as Error).message}`); }
+      }
+      if (exposureUsd === null) warnings.push(`${p.symbol}: unable to value position in USD`);
+      positions.push({ symbol: p.symbol.toUpperCase(), exposureUsd });
+    }
+    for (const p of extra) {
+      const symbol = p.symbol.toUpperCase();
+      const existing = positions.find((x) => x.symbol === symbol);
+      if (existing && existing.exposureUsd !== null) existing.exposureUsd += p.usd;
+      else positions.push({ symbol, exposureUsd: p.usd });
+    }
+    const report = scenarioShock({ positions, options: legs, unpricedOptions }, history, b.summary().equity, shocks);
+    return { accountId, ...report, sources, warnings: [...report.warnings, ...warnings] };
+  });
+}
