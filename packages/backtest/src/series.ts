@@ -31,6 +31,7 @@ export function seriesView(
     return v;
   };
   const at = (s: Series, back = 0): number | null => {
+    if (!Number.isInteger(back) || back < 0) throw new Error('lookahead: back must be a non-negative integer');
     const k = barOf() - back;
     return k >= 0 && k < s.length ? s[k] : null;
   };

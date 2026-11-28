@@ -10,6 +10,15 @@ import type { Strategy } from './types.ts';
 
 export type CandleFetcher = (symbol: string, tf: string, range: { from?: number; to?: number; limit?: number }) => Promise<{ candles: Candle[]; source: string }>;
 
+export async function loadStrategyAssets(fetch: CandleFetcher, strategy: Strategy<any>, tf: string, candles: Candle[]): Promise<Record<string, Candle[]>> {
+  if (!candles.length) return {};
+  const entries = await Promise.all((strategy.assets ?? []).map(async symbol => {
+    const r = await loadHistory(fetch, symbol, tf, { from: candles[0].time - tfSeconds(tf) * 5, to: candles[candles.length - 1].time + tfSeconds(tf) });
+    return [symbol, r.candles] as const;
+  }));
+  return Object.fromEntries(entries);
+}
+
 /**
  * Fetch a long history by paging forward from `from` (providers cap one request at ~20k bars).
  * Without `from`, fetches the most recent `limit` bars.

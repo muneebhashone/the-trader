@@ -11,7 +11,7 @@ import { DEFAULT_RULES, DEFAULT_SETTINGS } from '@trader/engine';
  * Drift report: the backtest of the same period is the prediction; the paper account is what happened with
  * live quotes, real spread and real timing. Their gap is the forward-test result.
  */
-import { allStrategies, loadHistory, runBacktest, type BacktestResult, warmupBars, defaultParams } from '@trader/backtest';
+import { allStrategies, loadHistory, loadStrategyAssets, runBacktest, type BacktestResult, warmupBars, defaultParams } from '@trader/backtest';
 import type { MarketHub } from '@trader/data';
 import { type Candle, resolveInstrument, tfSeconds } from '@trader/shared';
 import type { BrokerManager } from './brokers.ts';
@@ -196,12 +196,15 @@ export class StrategyRunner {
     // the new bar, known only by its opening price (= the live price now)
     const openBar: Candle = { time: lastClosed.time + tf, open: price, high: price, low: price, close: price, volume: 0 };
     const series = [...closed, openBar];
+    const fetchAsset = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
+    const assets = await loadStrategyAssets(fetchAsset, strategy, spec.tf, closed);
     let tradeFrom = series.findIndex((c) => c.time >= spec.startedAt);
     if (tradeFrom < 0) tradeFrom = series.length - 1;
     const res = runBacktest(series, strategy, {
       symbol: inst.symbol,
       tf: spec.tf,
       params: spec.params,
+      assets,
       config: { balance: spec.balance, risk: spec.risk, tradeFrom, closeAtEnd: false },
     });
     this.last.set(spec.id, res);

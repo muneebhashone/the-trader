@@ -18,6 +18,7 @@ import {
   formatWalkForward,
   gridFromSpecs,
   loadHistory,
+  loadStrategyAssets,
   lookaheadAudit,
   optimize,
   runBacktest,
@@ -224,7 +225,8 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const unknown = Object.keys(params).filter((k) => !(k in strategy.params));
       if (unknown.length) throw new Error(`unknown parameter(s) ${unknown.join(', ')} for ${strategy.name}`);
       const fin = await financingFor(fetch(), symbol, candles, flags);
-      const opts = { symbol: inst.symbol, tf, params, inst: fin.inst, financing: fin.financing, fx: fin.fx, dividends: fin.dividends, config: { ...configFrom(flags), magnifier, ticks, queueFactor: queueOf(flags) } };
+      const assets = await loadStrategyAssets(fetch(), strategy, tf, candles);
+      const opts = { symbol: inst.symbol, tf, params, inst: fin.inst, financing: fin.financing, fx: fin.fx, assets, dividends: fin.dividends, config: { ...configFrom(flags), magnifier, ticks, queueFactor: queueOf(flags) } };
       const r = runBacktest(candles, strategy, opts);
       const audit = flags.audit ? lookaheadAudit(candles, strategy, opts) : undefined;
       if (flags.csv && flags.csv !== true) writeCsv(String(flags.csv), r);
@@ -266,12 +268,14 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const size = spaceSize(space);
       const maxTrials = num(flags, 'max-trials') ?? 2000;
       const fin = await financingFor(fetch(), symbol, candles, flags);
+      const assets = await loadStrategyAssets(fetch(), strategy, tf, candles);
       const opts = {
         symbol: inst.symbol,
         tf,
         inst: fin.inst,
         financing: fin.financing,
         fx: fin.fx,
+        assets,
         dividends: fin.dividends,
         params: { ...defaultParams(strategy), ...fixed },
         config: { ...configFrom(flags), magnifier, ticks, queueFactor: queueOf(flags) },
@@ -317,5 +321,6 @@ export async function backtestFromArgs(pos: string[], flags: Flags, fetch: Candl
   const { candles } = await data(fetch, symbol, tf, flags);
   const inst = resolveInstrument(symbol);
   const fin = await financingFor(fetch, symbol, candles, flags);
-  return runBacktest(candles, strategy, { symbol: inst.symbol, tf, params: parseSet(flags.set), inst: fin.inst, financing: fin.financing, fx: fin.fx, dividends: fin.dividends, config: configFrom(flags) });
+  const assets = await loadStrategyAssets(fetch, strategy, tf, candles);
+  return runBacktest(candles, strategy, { symbol: inst.symbol, tf, params: parseSet(flags.set), inst: fin.inst, financing: fin.financing, fx: fin.fx, assets, dividends: fin.dividends, config: configFrom(flags) });
 }
