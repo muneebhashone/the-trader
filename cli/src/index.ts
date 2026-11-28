@@ -25,6 +25,7 @@ import {
   marketStructure,
   resolveInstrument,
   tfSeconds,
+  DEFAULT_WATCHLIST,
 } from '@trader/shared';
 import { type RenderLevel, renderChart } from './render.ts';
 import { liquidityPools, volumeProfile } from './analysis.ts';
@@ -33,7 +34,7 @@ import * as repo from '@trader/server/repo';
 import { loadInfisicalSecrets, tradingViewCredentials } from '../../apps/server/src/secrets.ts';
 import { CONTENT_DIR, INBOX_DIR, ROOT, SNAPSHOT_DIR, STATE_FILE } from '../../apps/server/src/paths.ts';
 import { loadEdges } from '../../apps/server/src/content.ts';
-import { edgeData } from '../../apps/server/src/edgedata.ts';
+import { edgeData, presentEdge } from '../../apps/server/src/edgedata.ts';
 import { deskSnapshot, saveResolutions } from '../../apps/server/src/desk.ts';
 import { BACKTEST_HELP, backtestCommand } from './backtest.ts';
 import { PORTFOLIO_HELP, portfolioCommand } from './portfolio.ts';
@@ -202,9 +203,9 @@ const HELP = `the-trader CLI (coach tools)
                                 The unfair-advantage library. No query lists everything (id, tier, category,
                                 title). A query that matches one entry prints it in full. Categories: data,
                                 structure, access, flows, playbooks, china, russia, illegal.
-  edge-live [--refresh]         The live datasets the edge entries point at: CFTC positioning
-                                (gold, silver, WTI, BTC, ES) with crowding percentiles, and today's
-                                Reg SHO threshold list (plus anything on your watchlist). Cached 6h.
+  edge-live [--refresh]         CFTC COT and TFF with freshness (current, delayed-by-holiday, or
+                                stale), spot crypto ETF flows, Reg SHO, fails-to-deliver, PSX.
+                                Ranked to the watchlist. Cached 6h.
   lessons                       Lesson & mission progress
   inbox                         Validate coach-inbox files and show errors
   paths                         Where everything lives
@@ -894,14 +895,16 @@ ${r.next}`);
 
     case 'edge-live': {
       openDb();
-      const d = await edgeData.get(!!flags.refresh);
+      const watch = repo.kvGet<string[]>('watchlist', DEFAULT_WATCHLIST) ?? [];
+      const d = presentEdge(await edgeData.get(!!flags.refresh), watch);
       return out(d, () => {
         console.log(`Edge live data — fetched ${formatTime(d.fetchedAt)} (PKT), cached 6h\n`);
+        if (d.cot.freshness) console.log(d.cot.freshness.note);
         if (d.cot.error) console.log(`CFTC: ${d.cot.error}`);
         else {
-          console.log(`CFTC positioning, report ${d.cot.asOf} (3-day lag is structural). Net = non-commercial long - short.`);
+          console.log(`CFTC positioning, report ${d.cot.asOf}. Net = non-commercial long - short.`);
           table(
-            d.cot.rows.map((r) => ({
+            d.relevant.cot.map((r) => ({
               contract: r.label,
               net: r.net,
               pctOi: r.netPctOi.toFixed(1),
@@ -910,6 +913,33 @@ ${r.next}`);
               crowding: r.crowded ?? '',
             })),
           );
+          if (d.other.cot.length) console.log(`Other contracts: ${d.other.cot.map((r) => r.label).join(', ')}.`);
+        }
+        if (d.tff.error) console.log(`TFF: ${d.tff.error}`);
+        else if (d.tff.rows.length) {
+          const shown = d.relevant.tff.length ? d.relevant.tff : d.tff.rows;
+          console.log(`\nCFTC Traders in Financial Futures, report ${d.tff.asOf}${d.relevant.tff.length ? '' : ' (not in this book)'}. Net = long - short.`);
+          table(
+            shown.flatMap((r) =>
+              (['assetManagers', 'leveragedFunds', 'dealers'] as const).map((side) => ({
+                contract: r.label,
+                side,
+                net: r[side].net,
+                pctOi: r[side].netPctOi.toFixed(1),
+                percentile: r[side].percentile === null ? 'n/a' : `${Math.round(r[side].percentile * 100)}%`,
+                crowding: r[side].crowded ?? '',
+              })),
+            ),
+          );
+        }
+        const flows = d.etfFlows;
+        if (flows?.error) console.log(`ETF flows: ${flows.error}`);
+        else if (flows?.tables.length) {
+          console.log(`\nSpot crypto ETF net flows (${flows.unit}), source ${flows.source}, as of ${flows.asOf}.`);
+          for (const t of flows.tables) {
+            if (t.error) console.log(`${t.asset}: ${t.error}`);
+            else if (t.latest) console.log(`${t.asset} ${t.latest.date}: total ${t.latest.total ?? 'n/a'} (${t.source})`);
+          }
         }
         console.log('');
         if (d.threshold.error) console.log(`Threshold list: ${d.threshold.error}`);

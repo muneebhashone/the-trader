@@ -10,12 +10,13 @@ Output: a one-page brief the trader can read in two minutes, saved to `bridge/de
 ## Rules
 - **Every number carries its source and as-of time** from the tool's `provenance` block. If a quote is `stale`, `delayed` or has a `syntheticSpread`, say so next to the number. A closed market is "closed since <time>", never presented as live.
 - No forecasts without a probability, a level that proves it wrong, and a deadline. Calls go in the desk (`desk_snapshot` shows the scored ones); don't invent a track record.
-- If `market_feeds` shows a provider down or data older than a few minutes during market hours, put that at the very top.
+- If `market_feeds` shows a provider down or data older than a few minutes during market hours, put that at the very top. An instrument listed as unavailable (the venue does not offer it) is not a provider outage: say it once and keep going.
+- `account_state.mode` is the label. `paper (live market data)` is the paper book on live prices. `replay` is the historical book. `storedMode` `live` is that paper book. Never call it real money.
 
 ## Steps (run the independent calls in parallel)
-1. **Book:** `account_state`, `risk_book` (VaR95/ES, tail contributors, "two positions are one bet" warnings), `exec_algos`, `deriv_book` if options are held. Flag positions without a stop and any position whose loss to its stop exceeds 1% of equity.
+1. **Book:** `account_state`, `risk_book` (VaR95/ES, tail contributors, "two positions are one bet" warnings), `exec_algos`, `deriv_book` if options are held. Use `modeLabel` (or `account.mode`, which is already the label). Flag positions without a stop and any position whose loss to its stop exceeds 1% of equity.
 2. **Tape:** `market_scan` (the watchlist by absolute move), `market_macro` (DXY, US2Y/10Y and 2s10s, VIX, SPX/NDX, gold, oil, BTC), `market_feeds`.
-3. **Positioning and plumbing:** `market_positioning` (same payload as `edge-live`, no credentials, works from any folder). CFTC crowding percentiles, the Reg SHO threshold list and fails-to-deliver against the watchlist. Cite the report date (CFTC is Tuesday data published Friday). Pass `refresh: true` only when the 6h cache is too old for the session.
+3. **Positioning and plumbing:** `market_positioning` (same payload as `edge-live`, no credentials, works from any folder). Read `relevant` first. That is the book's underlyings and the watchlist. Pass `relevantTo` only to override that default. `other` is the rest: do not lead a bitcoin book with the Reg SHO threshold sample or the PSX board unless they are in `relevant`. Cite `cot.freshness.status` and `cot.freshness.note` (Tuesday data, normally released Friday 15:30 America/New_York; a federal holiday such as Thanksgiving delays the release). When the book or the watchlist has crypto, cite the TFF rows for CME bitcoin and ether (asset managers, leveraged funds, dealers) with the same percentile treatment as COT. Spot ETF net flows are US$ millions on `etfFlows` (source and as-of on the table). A negative number is an outflow. Pass `refresh: true` only when the 6h cache is too old for the session.
 4. **Event risk:** call `market_events` for the active book and next 14 days. Flag today's macro releases and central-bank decisions (FOMC statement 14:00 America/New_York and the press conference 14:30, BoJ's estimated midday Tokyo window, ECB, BoE, OPEC ministerial when listed) and earnings for held names, and events within each held option's life (extend `to` to the latest expiry). Report estimated dates, source coverage, stale schedule constants, dated fallbacks and outages; never imply coverage you don't have. Read `coverage` to see whether BLS, the FRED API, the FRED public calendar, or the dated snapshot answered.
 5. **Desk calls:** `desk_snapshot`: open calls, those due within 48h, and the Brier score. The snapshot is the server's read of the desk files.
 6. **Desk versus the board, before the brief repeats any desk claim.** `desk_snapshot.contradictions` is this check already done: each row is a claim, the file and view it came from, the board value, and as-of. The session brief prints `Desk contradictions:` from that array. An empty array means the parser found none. It ignores past prints that carry their own date, and targets, invalidations and stops. Open views and calls come from `desk_snapshot` (`views[].summary`, `views[].flip`, `calls[].claim`, `calls[].reasoning`). If the desk folder is on disk (`.claude/skills/trading-coach/desk/`, or `desk/` beside the trading-coach skill), also read `macro.md` and `desk/<asset>.md`. The snapshot does not include those files.
@@ -28,11 +29,11 @@ Output: a one-page brief the trader can read in two minutes, saved to `bridge/de
 ```
 # Pre-market — <date, time PKT / NY>
 Feeds: <ok | issues>
-Book: equity $X · open P&L · VaR95 $Y (Z% eq) · ES97.5 · largest tail contributor
+Book: <paper (live market data) | replay> · equity $X · open P&L · VaR95 $Y (Z% eq) · ES97.5 · largest tail contributor
 Positions: <symbol side size, P&L, stop, risk-to-stop % eq>  (flag NO STOP)
 Overnight: <top movers with % and source/as-of>
 Macro: <one line each: rates, dollar, vol, equities, commodities, crypto>
-Positioning: <crowded longs/shorts with percentile + report date>
+Positioning: <relevant crowded names, percentile, freshness status and report date; TFF and ETF flows when the book has crypto>
 Events today: <known> · Unknown/not covered: <…>
 Contradictions: <claim vs board, or desk dates that disagree> or none
 Desk calls due: <claim, prob, target, invalidation, deadline, progress>
