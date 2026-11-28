@@ -130,11 +130,8 @@ export function scorecard(calls: DeskCall[]): Scorecard {
   const resolved = calls.filter((c) => c.status === 'hit' || c.status === 'miss');
   const hits = resolved.filter((c) => c.status === 'hit').length;
   const brier = resolved.length ? resolved.reduce((s, c) => s + (c.prob - (c.status === 'hit' ? 1 : 0)) ** 2, 0) / resolved.length : null;
-  const edges: [string, number, number][] = [
-    ['50-60%', 0, 0.6],
-    ['60-75%', 0.6, 0.75],
-    ['75%+', 0.75, 1.01],
-  ];
+  // Keep the stated outcome and probability; buckets cover each decile.
+  const edges: [string, number, number][] = Array.from({ length: 10 }, (_, i) => [`${i * 10}-${(i + 1) * 10}%`, i / 10, (i + 1) / 10]);
   return {
     made: calls.filter((c) => c.status !== 'void').length,
     open: calls.filter((c) => !c.status || c.status === 'open').length,
@@ -144,7 +141,7 @@ export function scorecard(calls: DeskCall[]): Scorecard {
     brier,
     expectedHits: resolved.reduce((s, c) => s + c.prob, 0),
     buckets: edges.map(([label, lo, hi]) => {
-      const xs = resolved.filter((c) => c.prob >= lo && c.prob < hi);
+      const xs = resolved.filter((c) => c.prob >= lo && (c.prob < hi || (hi === 1 && c.prob === 1)));
       return { label, n: xs.length, hits: xs.filter((c) => c.status === 'hit').length, avgProb: xs.length ? xs.reduce((s, c) => s + c.prob, 0) / xs.length : 0 };
     }),
   };
