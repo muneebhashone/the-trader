@@ -4,17 +4,13 @@ On `grok-work` (not pushed).
 
 ## What changed
 
-**Deribit expiries.** `market_events` calls Deribit's public `public/get_instruments` for BTC and ETH, `kind=option` and `kind=future`, with no API key. Each expiry in the window is labelled quarterly, monthly, weekly, or daily. `settlement_period` has no quarter value, so a month expiry on the last Friday of March, June, September, or December is labelled quarterly. A live listing is `estimated: false`. An empty result is an answer and does not invent dates. The old last-Friday estimate is used only when both kinds fail, and that coverage row says `fallback`.
+**Desk contradictions.** `deskContradictions` in `packages/shared/src/desk-claims.ts` reads open views and calls. A level claim is flagged only when the sentence names a board instrument and says it is above or below a number, and the live print disagrees. Targets, invalidations, stops, closes, squeezes, flushes, and a number that carries its own date are left alone. Two texts that give different dates for the same event (Fed, CPI, jobs, PCE, GDP, BoJ, ECB, BoE, OPEC) are flagged. The same instant in two zones is not: Dec 10 00:00 PKT and Dec 9 14:00 America/New_York agree. `GET /api/desk` returns `contradictions` (claim, file, view, board value, as-of). The macro board is raced at 3 seconds so a stuck TradingView socket cannot hang the brief. The SessionStart hook prints `Desk contradictions:` when that array is non-empty. Premarket step 6 says the snapshot already did this check. `macro.md` and the dossiers are still not in the snapshot.
 
-**BLS and BEA through FRED.** When bls.gov or bea.gov fails, the calendar tries FRED before the dated snapshot. If `FRED_API_KEY` is set it calls `fred/release/dates` (CPI 10, Employment Situation 50, GDP 53, Personal Income and Outlays 54). The key is not written into events, coverage, or errors. Dates from that feed have no clock, so the time is 8:30 America/New_York, which is the published release time. If the key is missing, or the API misses a series, it tries the public release calendar page. That page states US Central Time, and the event uses the clock on the row. Coverage says which of the two answered. A series neither one answers still uses the dated snapshot, and coverage says so.
+**Event clocks.** Each `market_events` row now has `iso` (UTC), `local` (wall clock in the event's own zone, `YYYY-MM-DD HH:MM Zone`), and `inDays`. FRED's public page stays America/Chicago. A BLS time stamped Z is still shown in America/New_York. Date-only FOMC and OPEC stay UTC.
 
-**Central-bank clocks.** FOMC statement is 14:00 America/New_York and the press conference is 14:30, both on the second day, `estimated: false`. The 2027-10-27 strategy meeting stays date-only: no policy decision is scheduled. BoJ is 12:00 Asia/Tokyo, `estimated: true`, and the title says "decision usually around midday Tokyo, no fixed time". ECB stays 14:15 Europe/Berlin and BoE stays 12:00 Europe/London.
+**Off-hours quotes.** `market_quotes` sets `closedMarket` when the instrument's session is not the regular open, and `wideSpread` when an equity or ETF spread is over 100bp or a major FX spread is over 30bp. Equality at 100bp or 30bp is not wide. Crypto and gold are not judged on the FX line. Provenance lists those symbols and warns `not a tradable price`.
 
-**OPEC+.** Two ministerial dates are on the calendar, kind `opec`, date only, `estimated: false`: the 41st ONOMM on 2026-06-07 and the 42nd on 2026-11-29. Source is the 41st press statement, https://www.opec.org/pr-detail/605-7-june-2026.html. Point 8 of that statement sets the 42nd. Point 3 says the JMMC meets every two months and gives no dates, so no JMMC dates were added.
-
-**Positioning from any folder.** `GET /api/edge-data` was already the payload `edge-live` prints: CFTC COT, the Reg SHO threshold list, SEC fails-to-deliver, and the PSX snapshot. It takes no credentials. There was no MCP tool for it. `market_positioning` now calls that route (`refresh: true` sends `refresh=1`). The premarket skill uses `market_positioning` instead of `npm run -s trader -- edge-live`.
-
-**Premarket contradictions.** Before the brief repeats desk claims, step 6 compares open views and calls (`desk_snapshot`, and `macro.md` / `desk/<asset>.md` when those files are on disk) with `market_macro` / `market_quotes` and `market_events`. "Above X" is contradicted when the board's last is at or below X, and "below X" when it is at or above X. A past print that carries its own date stays a past print. Targets, invalidations, and stops are conditions. Dates for the same event that name different instants, or a desk date the calendar does not list, go on the `Contradictions` line.
+**Payoff value.** `greeks.value` is the structure's current mark in USD (signed). The old mark-minus-entry figure is `greeks.pnl`. `greeks.valuePerUnit` is each leg's model price per share or coin, before the contract multiplier. The options panel was not changed.
 
 ## Tests
 
@@ -23,13 +19,12 @@ Mock fetch only. No test opens the network.
 - `npm run plugin` — rebuilt
 - `npm run -s typecheck` — pass
 - `npm run -s plugin:check` — plugin is up to date
-- `npx vitest run` — 48 files, 417 tests, all passed
-- `npx vitest run packages/data/test/event-calendar.test.ts` — 9 tests passed again after the OPEC coverage sentence was tightened
+- `npx vitest run` — 50 files, 439 tests, all passed
+
+Fixture desk text covers the 5% yield, DXY at 105, BTC 60k, VIX 20, the skips, the dated print beside a live claim, a missing board, Fed Dec 9 vs Dec 10, the PKT/New York pair, and a resolved call. The hook is spawned against a local server. Quote flags use a frozen Saturday and a Wednesday regular session.
 
 ## What I could not verify
 
-- No live `get_instruments` call from this machine. Quarterly vs monthly is inferred from the expiry date, as above.
-- No live FRED API or FRED calendar fetch from this machine. An earlier local request to FRED was reset; the page parser follows the public page's "All times are US Central Time" line and `/release?rid=` rows. Tests use fixtures, including a 9:00 Central clock so it cannot pass if the code ignores the row and stamps 8:30 New York.
-- The OPEC Bulletin was not opened. The two dates rest on the 7 June 2026 press statement (the page is the 41st, and the URL is dated 7 June 2026) and on point 8 for 29 November 2026. Same-day reports from OPEC's own account, SPA, and Shana also date the 41st to 7 June 2026. JMMC still has no dated list.
-- `edge-live` does not print a FINRA daily short-volume series. That feed was not added. The Reg SHO threshold list is the FINRA-related list the command does print, and `market_positioning` returns it.
-- The premarket contradiction step is skill text. Nothing executes that skill against the desk files.
+- No browser pass. The options panel does not render `greeks.value`, and nothing in the web UI was edited.
+- No live `/api/desk` against TradingView. The snapshot wiring is fail-soft and timed, and the parser tests use fixture strings and a fixture board.
+- No live Alpaca quote. Spread and session flags are computed from the quote and `isMarketOpen`, with the clock injected.

@@ -175,6 +175,7 @@ export async function derivCommand(cmd: string, pos: string[], flags: Flags, out
           for (const l of legs) console.log(`  ${l.qty > 0 ? 'long ' : 'short'} ${Math.abs(l.qty)} ${l.kind === 'option' ? `${l.contract.symbol} @ ${num(l.price)} - model: ${l.contract.style === 'crypto' ? 'european (Black-76)' : 'american (BAW)'}${l.iv ? ` (IV ${pct(l.iv, 0)})` : ''}` : `underlying @ ${num(l.price)}`}`);
           console.log(`\nMax profit ${r.maxProfit === null ? 'unlimited' : usd(r.maxProfit)} · max loss ${r.maxLoss === null ? 'unlimited' : usd(r.maxLoss)} · breakevens ${r.breakevens.map((x) => num(x)).join(', ') || 'none'}`);
           console.log(`Greeks now: Δ ${num(r.greeks.delta, 3)}  Γ ${num(r.greeks.gamma, 5)}  vega ${usd(r.greeks.vega)}/vol pt  theta ${usd(r.greeks.theta)}/day`);
+          console.log(`Mark ${usd(r.greeks.value)}  pnl ${usd(r.greeks.pnl)}`);
           console.log(`\n   price      at expiry   ${days ? `in ${days}d` : 'today'}`.padEnd(40));
           const pts = r.points.filter((p, i, a) => i % Math.max(1, Math.floor(a.length / 18)) === 0 || p.price === spot);
           for (const p of pts) console.log(`${num(p.price).padStart(10)}  ${usd(p.atExpiry).padStart(12)}  ${usd(p.atDate).padStart(12)}${p.price === spot ? '  ◄ spot' : ''}`);

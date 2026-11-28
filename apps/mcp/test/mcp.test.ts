@@ -1,11 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { compact, envelope, provenance } from '../src/provenance.ts';
 import { ConfirmStore } from '../src/confirm.ts';
 import { TraderApi } from '../src/api.ts';
-import { registerTools } from '../src/tools.ts';
+import { annotateQuote, registerTools } from '../src/tools.ts';
 
 describe('provenance', () => {
   it('collects sources, synthetic spreads, delays, stale quotes and warnings', () => {
@@ -25,6 +25,23 @@ describe('provenance', () => {
     expect(p.delayed).toEqual([{ symbol: 'SPY', sec: 900 }]);
     expect(p.stale).toEqual([{ symbol: 'EURUSD', ageSec: 4000 }]);
     expect(p.warnings).toEqual(['Only 10 trades']);
+    expect(p.closedMarket).toBeUndefined();
+    expect(p.wideSpread).toBeUndefined();
+  });
+
+  it('warns that a closed or wide quote is not a tradable price, and ignores a greek value', () => {
+    const p = provenance('GET /api/quotes', [
+      { symbol: 'SPY', bid: 100, ask: 108, spreadBp: 769.23, closedMarket: true, wideSpread: true },
+      { symbol: 'EURUSD', bid: 1.1, ask: 1.1003, spreadBp: 2, closedMarket: true, wideSpread: false },
+      { greeks: { value: -0.55, delta: 0.4 } },
+    ]);
+    expect(p.closedMarket).toEqual(['SPY', 'EURUSD']);
+    expect(p.wideSpread).toEqual(['SPY']);
+    expect(p.warnings).toEqual([
+      'SPY: not a tradable price (session closed, wide spread 769bp)',
+      'EURUSD: not a tradable price (session closed)',
+    ]);
+    expect(p.stale).toEqual([]);
   });
 
   it('downsamples long arrays (keeping first and last), drops only structured keys, and says so', () => {
@@ -106,6 +123,46 @@ const PREVIEW_OK = (body: any) => ({
   notionalUsd: body.qty * 50000,
   riskUsd: body.qty * 1000,
   riskPct: (body.qty * 1000) / 10000,
+});
+
+describe('annotateQuote', () => {
+  afterEach(() => vi.useRealTimers());
+  const at = (iso: string) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(iso));
+    return Date.parse(iso) / 1000;
+  };
+  const q = (symbol: string, bid: number, ask: number, now: number) => annotateQuote({ symbol, bid, ask, time: now }, now);
+
+  it('flags a shut equity session and a spread past the equity or major-FX line', () => {
+    const sat = at('2026-11-28T15:00:00Z');
+    const spySat = q('SPY', 96, 104, sat);
+    expect(spySat.spreadBp).toBeCloseTo(800, 6);
+    expect(spySat.closedMarket).toBe(true);
+    expect(spySat.wideSpread).toBe(true);
+    expect(q('EURUSD', 1.1, 1.104, sat).wideSpread).toBe(true);
+    expect(q('EURUSD', 1.1, 1.104, sat).closedMarket).toBe(true);
+    const btc = q('BTCUSDT', 95000, 105000, sat);
+    expect(btc.spreadBp).toBeCloseTo(1000, 6);
+    expect(btc.closedMarket).toBe(false);
+    expect(btc.wideSpread).toBe(false);
+    expect(q('XAUUSD', 2000, 2200, sat)).toMatchObject({ closedMarket: true, wideSpread: false });
+    expect(q('SPY', 199, 201, sat)).toMatchObject({ closedMarket: true, wideSpread: false });
+    expect(q('EURUSD', 1997, 2003, sat).spreadBp).toBeCloseTo(30, 6);
+    expect(q('EURUSD', 1997, 2003, sat).wideSpread).toBe(false);
+    expect(q('ZZZZ', 96, 104, sat)).toMatchObject({ closedMarket: true, wideSpread: true });
+
+    const wed = at('2026-11-25T15:00:00Z');
+    expect(q('SPY', 96, 104, wed)).toMatchObject({ closedMarket: false, wideSpread: true });
+    expect(q('SPY', 100, 100.02, wed)).toMatchObject({ closedMarket: false, wideSpread: false });
+    expect(q('EURUSD', 1.1, 1.1002, wed)).toMatchObject({ closedMarket: false, wideSpread: false });
+
+    const pre = at('2026-11-25T12:00:00Z');
+    expect(q('SPY', 100, 100.02, pre).closedMarket).toBe(true);
+    expect(q('SPY', 108, 100, sat)).toMatchObject({ wideSpread: false, spreadBp: expect.any(Number) });
+    expect(annotateQuote({ symbol: 'SPY', bid: 0, ask: 108, time: sat }, sat).spreadBp).toBeNull();
+    expect(annotateQuote({ symbol: 'SPY', bid: 0, ask: 108, time: sat }, sat).wideSpread).toBe(false);
+  });
 });
 
 describe('trader-mcp tools', () => {
@@ -254,6 +311,27 @@ describe('trader-mcp tools', () => {
     expect(p.json.data.confirm).toBeUndefined();
     expect(p.json.data.flags.join(' ')).toMatch(/REFUSED: Rule: every new position needs a stop loss/);
     expect(p.json.data.flags.join(' ')).toMatch(/No stop loss/);
+  });
+
+  it('puts closedMarket and wideSpread on the quote and says it is not a tradable price', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-28T15:00:00Z'));
+    try {
+      const { f } = fakeServer({
+        'GET /api/quotes': () => [{ symbol: 'SPY', bid: 100, ask: 108, last: 104, time: Date.now() / 1000, source: 'alpaca' }],
+      });
+      const { client, call } = await connect(new TraderApi('http://t', f));
+      const r = await call('market_quotes', { symbols: ['SPY'] });
+      expect(r.error).toBe(false);
+      expect(r.json.data[0].closedMarket).toBe(true);
+      expect(r.json.data[0].wideSpread).toBe(true);
+      expect(r.json.provenance.warnings.join(' ')).toMatch(/not a tradable price/);
+      expect(r.json.provenance.closedMarket).toEqual(['SPY']);
+      expect(r.json.provenance.wideSpread).toEqual(['SPY']);
+      await client.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reports a stopped server as a readable tool error', async () => {
