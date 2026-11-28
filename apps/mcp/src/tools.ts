@@ -16,6 +16,9 @@ import { TraderApi, TraderHttpError, TraderOffline } from './api.ts';
 import { ConfirmStore } from './confirm.ts';
 import { envelope } from './provenance.ts';
 
+/** Deribit (BTC-27DEC26-100000-C) or OCC (SPY261218C00600000) option symbols */
+const isOptionSymbol = (s: string) => /^[A-Z]+-\d{1,2}[A-Z]{3}\d{2}-[\d.]+-[CP]$/i.test(s) || /^[A-Z.]{1,6}\d{6}[CP]\d{8}$/i.test(s);
+
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 type Result = { content: Content[]; isError?: boolean };
 
@@ -44,7 +47,7 @@ const toUnix = (s?: string) => {
 const RO = { readOnlyHint: true, openWorldHint: true } as const;
 
 export interface PendingExec {
-  kind: 'order' | 'algo';
+  kind: 'order' | 'algo' | 'option';
   body: Record<string, unknown>;
 }
 
@@ -326,6 +329,27 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     orderShape,
     { readOnlyHint: true, openWorldHint: false },
     async ({ accountId, riskPct, algo, ...o }) => {
+      // options go to the options book: its own fees, margin, 24/7 crypto hours, and max loss instead of a stop
+      if (isOptionSymbol(o.symbol)) {
+        if (o.type !== 'market' && o.type !== 'limit') throw new Error('Options take market or limit orders.');
+        if (o.qty === undefined) throw new Error('Give qty in contracts for an option order.');
+        const body = { accountId, symbol: o.symbol, side: o.side, qty: o.qty, type: o.type, limitPrice: o.price };
+        const p = await api.post('options/orders/preview', body);
+        const flags: string[] = [];
+        if (!p.ok) flags.push(`REFUSED: ${p.error}`);
+        if (p.after && !p.after.definedRisk) flags.push(`UNDEFINED RISK: ${p.after.note ?? 'max loss not bounded'}. Size it from the stress and scenario numbers, not a stop.`);
+        if (p.after?.definedRisk && p.after.maxLossUsd !== null) flags.push(`Defined risk: max loss at expiry ${p.after.maxLossUsd.toFixed(0)} USD for the ${p.underlying} options after this trade (premium included); no stop needed.`);
+        if (p.quote?.time && Date.now() / 1000 - p.quote.time > 120) flags.push(`Quote is ${Math.round(Date.now() / 1000 - p.quote.time)}s old.`);
+        if (p.quote && p.quote.bid && p.quote.ask && (p.quote.ask - p.quote.bid) / ((p.quote.ask + p.quote.bid) / 2) > 0.1) flags.push(`Wide market: ${(((p.quote.ask - p.quote.bid) / ((p.quote.ask + p.quote.bid) / 2)) * 100).toFixed(0)}% bid/ask.`);
+        if (p.fillsNow === false) flags.push('Limit is not marketable: it will rest.');
+        const result: Record<string, unknown> = { preview: p, flags, next: 'For the book effect run risk_book / risk_scenarios after placing, or deriv_payoff on the combined legs now.' };
+        if (p.ok) {
+          const summary = `${o.side} ${p.qty} ${p.symbol} ${p.type}${o.price ? ` @ ${o.price}` : ''} (fee ${p.feeUsd.toFixed(2)} USD)`;
+          const pending = store.issue({ kind: 'option', body }, summary);
+          result.confirm = { token: pending.token, expiresInSec: 120, summary, next: 'Ask the trader to confirm, then call exec_place with this token.' };
+        }
+        return text(envelope('POST /api/options/orders/preview', result));
+      }
       const body: Record<string, unknown> = { ...o };
       if (body.qty === undefined) {
         if (!riskPct || o.stopLoss === undefined) throw new Error('Give qty, or riskPct together with stopLoss.');
@@ -385,10 +409,10 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async ({ token }) => {
       const p = store.take(token);
-      const r = p.payload.kind === 'algo' ? await api.post('algos', p.payload.body) : await api.post('orders', p.payload.body);
+      const r = p.payload.kind === 'algo' ? await api.post('algos', p.payload.body) : p.payload.kind === 'option' ? await api.post('options/orders', p.payload.body) : await api.post('orders', p.payload.body);
       const placed = r?.order ?? r?.algo;
       logOrder({ via: 'claude', kind: p.payload.kind, summary: p.summary, id: placed?.id, status: placed?.status, warning: r?.warning, request: p.payload.body });
-      return text(envelope(p.payload.kind === 'algo' ? 'POST /api/algos' : 'POST /api/orders', { placed: p.summary, ...r }));
+      return text(envelope(p.payload.kind === 'algo' ? 'POST /api/algos' : p.payload.kind === 'option' ? 'POST /api/options/orders' : 'POST /api/orders', { placed: p.summary, ...r }));
     },
   );
 

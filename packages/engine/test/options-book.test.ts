@@ -263,3 +263,35 @@ describe('options book: risk legs', () => {
     expect(leg.dividends).toHaveLength(2);
   });
 });
+
+describe('options book: preview', () => {
+  it('previews without trading: touch price, real fee, margin, and max loss of the resulting structure', () => {
+    const { broker, book, set, spot } = setup();
+    spot.set('BTCUSDT', 60000);
+    set('BTC-25DEC26-54000-P', 900, 950);
+    set('BTC-25DEC26-50000-P', 600, 650);
+    book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    const cash = broker.account.balance;
+    const naked = book.previewOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    expect(naked.ok).toBe(true);
+    expect(naked.after!.definedRisk).toBe(true); // a short put's loss is bounded (at S = 0)
+    expect(naked.after!.maxLossUsd).toBeCloseTo(-(2 * 54000 - 2 * 900), 6);
+    const p = book.previewOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
+    expect(p.fillPrice).toBe(650);
+    expect(p.feeUsd).toBeCloseTo(book.fee(parseOption('BTC-25DEC26-50000-P')!, 1, 650), 9);
+    // a put spread: the loss is capped at the strike gap minus the net credit
+    expect(p.after!.maxLossUsd).toBeCloseTo(-(4000 - (900 - 650)), 6);
+    expect(p.marketHours).toMatch(/24\/7/);
+    expect(broker.account.balance).toBe(cash); // nothing happened
+    expect(book.positions.get('BTC-25DEC26-50000-P')).toBeUndefined();
+  });
+  it('a net short call is undefined risk, and too little margin is refused in the preview', () => {
+    const { book, set, spot } = setup(2_000);
+    spot.set('BTCUSDT', 60000);
+    set('BTC-25DEC26-80000-C', 300, 320);
+    const p = book.previewOrder({ symbol: 'BTC-25DEC26-80000-C', side: 'sell', qty: 1 });
+    expect(p.after?.definedRisk ?? false).toBe(false);
+    expect(p.ok).toBe(false);
+    expect(p.error).toMatch(/Insufficient margin/);
+  });
+});

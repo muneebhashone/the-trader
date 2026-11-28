@@ -100,6 +100,47 @@ export interface OptionsBookOptions {
 
 const EPS = 1e-9;
 
+export interface OptionPreview {
+  ok: boolean;
+  error?: string;
+  symbol: string;
+  side: Side;
+  qty: number;
+  type: 'market' | 'limit';
+  style?: 'crypto' | 'equity';
+  underlying?: string;
+  marketHours?: string;
+  fillPrice?: number;
+  fillsNow?: boolean;
+  /** cash now: negative = paid */
+  premiumUsd?: number;
+  feeUsd?: number;
+  marginNeededUsd?: number;
+  freeMarginUsd?: number;
+  quote?: { bid: number | null; ask: number | null; mark: number | null; markIv: number | null; time: number; source: string } | null;
+  /** the position on this underlying after the trade, valued at expiry (premium paid/received included) */
+  after?: { legs: { symbol: string; qty: number }[]; maxLossUsd: number | null; maxGainUsd: number | null; definedRisk: boolean; note?: string };
+}
+
+/**
+ * Max loss / gain at expiry of a set of option positions on one underlying, premium included. Exact when they share
+ * one expiry (the payoff is piecewise linear: extremes at 0, the strikes, or a slope to infinity); with several
+ * expiries it is not reported (later legs still have time value), and that is said.
+ */
+export function expiryPayoff(group: OptionPosition[], spot: number): { maxLossUsd: number | null; maxGainUsd: number | null; definedRisk: boolean; note?: string } {
+  if (!group.length) return { maxLossUsd: 0, maxGainUsd: 0, definedRisk: true };
+  if (new Set(group.map((p) => p.contract.expiry)).size > 1) return { maxLossUsd: null, maxGainUsd: null, definedRisk: false, note: 'legs expire on different dates: max loss at the first expiry depends on the later legs\' time value; see deriv_payoff' };
+  const units = (p: OptionPosition) => p.qty * p.contract.multiplier;
+  const value = (S: number) => group.reduce((a, p) => a + units(p) * ((p.contract.type === 'call' ? Math.max(0, S - p.contract.strike) : Math.max(0, p.contract.strike - S)) - p.avgPrice), 0);
+  const kinks = [0, ...group.map((p) => p.contract.strike), Math.max(spot, ...group.map((p) => p.contract.strike)) * 3];
+  const vals = kinks.map(value);
+  const slopeUp = group.reduce((a, p) => a + (p.contract.type === 'call' ? units(p) : 0), 0);
+  const minV = Math.min(...vals);
+  const maxV = Math.max(...vals);
+  const unboundedLoss = slopeUp < -EPS;
+  return { maxLossUsd: unboundedLoss ? null : Math.min(0, minV), maxGainUsd: slopeUp > EPS ? null : maxV, definedRisk: !unboundedLoss, ...(unboundedLoss ? { note: 'net short calls: the loss is unlimited as the price rises' } : {}) };
+}
+
 export class OptionsBook {
   positions = new Map<string, OptionPosition>();
   orders = new Map<string, OptionOrder>();
@@ -326,6 +367,59 @@ export class OptionsBook {
     this.orders.set(o.id, o);
     this.emit({ type: 'option_order', order: o });
     return o;
+  }
+
+  /**
+   * Everything placeOrder would check, with nothing placed: the fill price at the touch (or the limit), the fee
+   * the book will charge, margin needed vs free, and the position on that underlying after the trade with its max
+   * loss and max gain at expiry. A position whose max loss is finite is defined-risk and needs no stop.
+   */
+  previewOrder(req: { symbol: string; side: Side; qty: number; type?: 'market' | 'limit'; limitPrice?: number }): OptionPreview {
+    const c = parseOption(req.symbol);
+    const base = { symbol: req.symbol, side: req.side, qty: req.qty, type: req.type ?? 'market' } as OptionPreview;
+    const fail = (error: string): OptionPreview => ({ ...base, ok: false, error });
+    if (!c) return fail(`${req.symbol} is not an option symbol (Deribit BTC-27DEC26-100000-C or OCC SPY261218C00600000)`);
+    const now = this.broker.now();
+    if (c.expiry <= now) return fail(`${c.symbol} has expired`);
+    const step = c.style === 'equity' ? 1 : 0.1;
+    const qty = Number((Math.round(req.qty / step) * step).toFixed(8));
+    if (!(qty >= step - EPS)) return fail(`Minimum is ${step} contract${step === 1 ? '' : 's'}`);
+    const type = req.type ?? 'market';
+    const q = this.market.quote(c.symbol);
+    const touch = req.side === 'buy' ? q?.ask : q?.bid;
+    if (type === 'limit' && !(req.limitPrice! > 0)) return fail('Limit price required');
+    const marketable = touch != null && touch > 0 && (type === 'market' || (req.side === 'buy' ? touch <= req.limitPrice! : touch >= req.limitPrice!));
+    if (type === 'market' && !marketable) return fail(`${c.symbol}: no ${req.side === 'buy' ? 'offer' : 'bid'} to trade against right now`);
+    const price = marketable ? touch! : req.limitPrice!;
+    const fee = this.fee(c, qty, price);
+    const after = this.simulate(c, req.side, qty, price);
+    const marginBefore = this.margin();
+    const marginAfter = this.margin(after);
+    const free = this.broker.summary().freeMargin;
+    const need = marginAfter - marginBefore + fee;
+    const group = after.filter((p) => p.contract.underlying === c.underlying && Math.abs(p.qty) > EPS);
+    const pay = expiryPayoff(group, this.spotOf(c) ?? c.strike);
+    const out: OptionPreview = {
+      ...base,
+      symbol: c.symbol,
+      qty,
+      type,
+      ok: true,
+      style: c.style,
+      underlying: c.underlying,
+      // crypto options trade around the clock on Deribit; US equity options follow the exchange session
+      marketHours: c.style === 'crypto' ? '24/7 (Deribit)' : 'US options session',
+      fillPrice: price,
+      fillsNow: marketable,
+      premiumUsd: (req.side === 'buy' ? -1 : 1) * qty * c.multiplier * price,
+      feeUsd: fee,
+      marginNeededUsd: need,
+      freeMarginUsd: free,
+      quote: q ? { bid: q.bid, ask: q.ask, mark: q.mark, markIv: q.markIv, time: q.time, source: q.source } : null,
+      after: { legs: group.map((p) => ({ symbol: p.symbol, qty: p.qty })), ...pay },
+    };
+    if (need > EPS && need > free + 1e-6) return { ...out, ok: false, error: `Insufficient margin: need ${need.toFixed(2)} USD, free ${free.toFixed(2)} USD` };
+    return out;
   }
 
   cancelOrder(id: string): OptionOrder {

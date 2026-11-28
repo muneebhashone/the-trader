@@ -175,6 +175,13 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     return { legs, spot, ...curve, greeks: today.greeks, greeksNow: today.greeks, greeksAtHorizon: at ? curve.greeks : undefined, horizonDays: days ? Number(days) : 0, note: at ? `curve and greeksAtHorizon are ${Number(days)} days from now at the same IVs; greeks / greeksNow are today's` : undefined };
   });
   app.get('/api/options/book', async (req: any) => bookView(d.acct(req.query.accountId)));
+  app.post('/api/options/orders/preview', async (req: any) => {
+    const { accountId, symbol, side, qty, type, limitPrice } = req.body ?? {};
+    const id = d.acct(accountId);
+    const c = parseOption(String(symbol ?? ''));
+    if (c) await chain(c.root, true);
+    return bookFor(id).previewOrder({ symbol: c?.symbol ?? String(symbol ?? ''), side, qty: Number(qty), type, limitPrice: limitPrice === undefined ? undefined : Number(limitPrice) });
+  });
   app.post('/api/options/orders', async (req: any) => {
     const { accountId, symbol, side, qty, type, limitPrice } = req.body ?? {};
     const id = d.acct(accountId);
