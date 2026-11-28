@@ -221,6 +221,17 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     },
   );
 
+  tool('research_runs', 'Recorded Lab runs (newest first): id, mode, strategy, symbols, range, code commit and hash, data and result hashes, headline numbers. Cite the run id in any research memo.', { limit: z.number().int().max(300).default(20) }, RO, async ({ limit }) =>
+    text(envelope('GET /api/lab-runs', await api.get('lab-runs', { limit }))),
+  );
+  tool(
+    'research_replay',
+    'Re-run a recorded Lab run from its stored data snapshot and check the result matches bit for bit; if not, says whether the code changed since. Use it to prove a result before relying on it.',
+    { id: z.string() },
+    { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
+    async ({ id }) => text(envelope('POST /api/lab-runs/:id/replay', await api.post(`lab-runs/${encodeURIComponent(id)}/replay`, {}, 600_000))),
+  );
+
   tool('research_trials', 'The multiple-testing ledger: every optimisation and walk-forward ever run, per dataset, across strategies. Use it to say how many tries a result survived.', {}, RO, async () =>
     text(envelope('GET /api/trials', await api.get('trials'))),
   );

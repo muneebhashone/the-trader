@@ -1,0 +1,44 @@
+{
+  "id": "1795890102070",
+  "createdAt": "2026-11-28T18:21:43.350Z",
+  "mode": "walkforward",
+  "strategy": "donchian-breakout",
+  "symbols": [
+    "ETHUSDT"
+  ],
+  "tf": "1d",
+  "range": [
+    1609459200,
+    1795824000
+  ],
+  "request": {
+    "strategy": "donchian-breakout",
+    "symbol": "ETHUSDT",
+    "tf": "1d",
+    "from": 1609459200,
+    "mode": "walkforward",
+    "optimize": [
+      "entry"
+    ],
+    "folds": 4
+  },
+  "code": {
+    "commit": "0d8aff5",
+    "dirty": false,
+    "hash": "38f651d6a9cc0eb6"
+  },
+  "dataHash": "70929297f217092b",
+  "resultHash": "95d25a91b3f44008",
+  "sources": [
+    "binance"
+  ],
+  "headline": {
+    "kind": "walkforward",
+    "trades": null,
+    "totalReturn": null,
+    "sharpe": null,
+    "maxDrawdown": null,
+    "dsr": null,
+    "efficiency": null
+  }
+}

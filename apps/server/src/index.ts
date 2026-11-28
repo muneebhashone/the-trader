@@ -39,6 +39,7 @@ import { BrokerManager } from './brokers.ts';
 import { ReplayManager } from './replay.ts';
 import { Bridge } from './bridge.ts';
 import { deskSnapshot, saveResolutions } from './desk.ts';
+import { listRuns, loadRun } from './manifest.ts';
 import { loadEdges, loadGlossary, loadLessons, loadScenarios } from './content.ts';
 import { edgeData } from './edgedata.ts';
 import { BacktestService } from './backtest.ts';
@@ -453,6 +454,23 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   app.post('/api/backtest', async (req: any) => {
     try {
       return await backtests.run(req.body ?? {}, req.body?.id);
+    } catch (e) {
+      throw new HttpError(400, (e as Error).message);
+    }
+  });
+
+  // run manifests: every Lab run is recorded with its data snapshot and code fingerprint, and can be replayed
+  app.get('/api/lab-runs', async (req: any) => ({ runs: listRuns(Math.min(Number(req.query?.limit ?? 50), 300)) }));
+  app.get('/api/lab-runs/:id', async (req: any) => {
+    try {
+      return loadRun(req.params.id).manifest;
+    } catch (e) {
+      throw new HttpError(404, (e as Error).message);
+    }
+  });
+  app.post('/api/lab-runs/:id/replay', async (req: any) => {
+    try {
+      return await backtests.replay(req.params.id);
     } catch (e) {
       throw new HttpError(400, (e as Error).message);
     }

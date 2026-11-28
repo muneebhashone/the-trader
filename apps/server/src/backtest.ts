@@ -1,3 +1,4 @@
+import { type ReplayReport, compareReplay, loadRun, recordRun } from './manifest.ts';
 import { Worker } from 'node:worker_threads';
 import {
   allPortfolioStrategies,
@@ -206,8 +207,26 @@ export class BacktestService {
     const coverage = pit ? membershipCoverage(pit.mem, pit.symbols, universe, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
     if (mode !== 'portfolio') job.priorTrials = priorTrials(syms, tf, ...range).stats;
     const out = await this.spawn(job, id);
+    const manifest = this.record(id, req, job, out);
     if (mode !== 'portfolio') recordTrials(syms, tf, req.strategy, mode, ...range, out?.result?.trialStats);
-    return { id, sources: [...sources], coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
+    return { id, manifest, sources: [...sources], coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
+  }
+
+  /** Write the run manifest (never fails the run: a manifest that can't be written is reported, not thrown). */
+  private record(id: string, req: unknown, job: BacktestJob, out: any, sources?: unknown) {
+    try {
+      return recordRun(id, req, job, out, { sources });
+    } catch (e) {
+      return { error: `manifest not written: ${(e as Error).message}` };
+    }
+  }
+
+  /** Re-run a recorded job and check the result matches bit for bit. The trials ledger is not touched. */
+  async replay(id: string): Promise<ReplayReport> {
+    const { manifest, job } = loadRun(id);
+    if (this.running >= 2) throw new Error('two backtests are already running — wait for one to finish');
+    const out = await this.spawn(job, `${id}-replay`);
+    return compareReplay(manifest, out);
   }
 
   private async spawn(job: BacktestJob, id: string): Promise<any> {
@@ -298,8 +317,9 @@ export class BacktestService {
     const range: [number, number] = [candles[0].time, candles[candles.length - 1].time];
     if (mode !== 'backtest') job.priorTrials = priorTrials([inst.symbol], tf, ...range).stats;
     const out = await this.spawn(job, id);
+    const manifest = this.record(id, req, job, out, sources);
     if (mode !== 'backtest') recordTrials([inst.symbol], tf, req.strategy, mode, ...range, out?.result?.trialStats);
-    return { id, sources, bars: candles.length, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
+    return { id, manifest, sources, bars: candles.length, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
   }
 }
 
