@@ -21,10 +21,10 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 3. **Search:** mode `optimize` with `optimize: [...]` over the pre-registered ranges. Report `requestedConfig` metrics and any ineligibility reason alongside the selected winner; record the DSR, the plateau score (is the winner a lone spike?) and N trials.
 4. **Out of sample:** mode `walkforward` (anchored or rolling, ≥5 folds). Report OOS Sharpe/return, walk-forward efficiency and parameter churn. This is where most ideas die; say so if it dies.
 5. **CPCV (the headline):** run `research_run` in mode `cpcv` (same `optimize` list). It takes a `symbol` or a portfolio `universe` (pairs, baskets): portfolio ideas get the same headline test, with equal-weight buy-and-hold of the universe as the alpha benchmark (it only binds when the book is net long). Report:
-   - Show median path Sharpe and walk-forward OOS Sharpe/efficiency together. If `oosBandIsDistribution` is false, put `result.details.oosSharpeBand` 5–95% only in details and state it is not a distribution; otherwise report the band.
+   - Show the labelled path Sharpe statistic and walk-forward OOS Sharpe/efficiency together; one or two paths are not labelled a median. If `oosBandIsDistribution` is false, put `result.details.oosSharpeBand` 5–95% only in details and state it is not a distribution; otherwise report the band.
    - PBO, the Deflated Sharpe and MinBTL; distinguish `configEffectiveN` (correlation-adjusted configurations in this run) from `ledgerEffectiveTrials` (effective trials across this and prior searches, used by DSR and MinBTL).
    - SPA against cash and against hold (`result.vsHold`);
-   - Report `requestedConfig` metrics and its eligibility, and `groupsTried` showing why the purge layout was chosen.
+   - Report `requestedConfig` metrics and its eligibility, and `groupsTried` showing why the purge layout was chosen, `trainingActivity`, and any borderline activity flag.
    - `result.headline.verdict` with every reason, the CPCV OOS band warning and `result.walkForward` OOS Sharpe and efficiency (if omitted, run `research_walkforward` separately). When `purgeCapped`, include `fallbackBootstrap` Sharpe CI and P(Sharpe > 0), block length and the warning that this fallback does not correct for selection; the verdict remains inconclusive.
 
    `likely-overfit` kills the idea. `inconclusive` caps the memo at INCONCLUSIVE. An edge that beats cash but not holding is beta, so say so.
@@ -36,7 +36,7 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 ```
 # <Idea> — research memo (<date>)
 Pre-registration: hypothesis · mechanism / counterparty · data · search space · objective · kill criteria
-Results: baseline | optimised (DSR, plateau, N trials) | walk-forward OOS (eff., churn) | CPCV (median path SR and walk-forward OOS Sharpe/efficiency; band only if a distribution, otherwise in details; configEffectiveN vs ledgerEffectiveTrials, PBO, DSR, MinBTL, SPA vs cash/hold, verdict) | if purge capped: stationary bootstrap Sharpe CI, P(SR>0), block days; no selection correction
+Results: baseline | optimised (DSR, plateau, N trials) | walk-forward OOS (eff., churn) | CPCV (labelled path SR statistic and walk-forward OOS Sharpe/efficiency; band only if a distribution, otherwise in details; configEffectiveN vs ledgerEffectiveTrials, PBO, DSR, MinBTL, SPA vs cash/hold, verdict) | if purge capped: stationary bootstrap Sharpe CI, P(SR>0), block days; no selection correction
 Robustness: other markets · funding · magnifier · cost ×1.5
 Survivorship (PIT portfolio): last / −30% / −100% CAGR, Sharpe, max DD · affected names and member-days · unpriced members · retrospective limitations
 Verdict: KILL | INCONCLUSIVE | PAPER-TRADE   (one line why, against the kill criteria)
@@ -45,4 +45,4 @@ Provenance: data sources, periods, dataHash and replayInputHash, costs model, ca
 ```
 Never call anything "ready for live". The strongest verdict is PAPER-TRADE, then forward-test drift decides.
 
-Use `costMultiplier: 1.5` on `research_run` or `research_walkforward` for the costs x1.5 sensitivity; it scales fees and slippage. Report the sample-scaled eligibility `selectionRule` (each walk-forward fold reports its own threshold); the heuristic does not establish significance. Report the eligibility rule and label ledger strategies marked not loaded.
+Use `costMultiplier: 1.5` on `research_run` or `research_walkforward` for the costs x1.5 sensitivity; it scales fees and slippage. Report the sample-scaled eligibility `selectionRule` (each walk-forward fold reports its own threshold); the requested configuration alone is eligible down to 80% of the threshold with a borderline activity flag; the heuristic does not establish significance. Report the eligibility rule and label ledger strategies marked not loaded.
