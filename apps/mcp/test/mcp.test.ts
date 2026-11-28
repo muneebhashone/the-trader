@@ -186,3 +186,29 @@ describe('trader-mcp tools', () => {
     expect(r.text).toMatch(/not running.*npm run dev/);
   });
 });
+
+describe('provenance: observation time, sample, assumptions, gaps', () => {
+  const now = 1_800_000_000;
+  it('reports the newest observation, the sample span, the model labels and what did not answer', () => {
+    const p = provenance('GET /api/risk', {
+      days: 500,
+      from: now - 500 * 86400,
+      to: now - 86400,
+      horizon: 'calendar day',
+      options: { method: 'full revaluation, frozen IV' },
+      coverage: [{ source: 'https://bls.gov/x.ics', status: 'fallback', detail: 'snapshot' }, { source: 'yahoo', status: 'answered' }],
+      missing: ['XYZ'],
+      positions: [{ symbol: 'BTCUSDT', time: now - 3600, bid: 1, ask: 2 }],
+    }, now);
+    expect(p.asOf).toBe(new Date((now - 3600) * 1000).toISOString());
+    expect(p.sample).toMatchObject({ n: 500, unit: 'days' });
+    expect(p.assumptions).toEqual(expect.arrayContaining(['horizon: calendar day', 'options.method: full revaluation, frozen IV']));
+    expect(p.unavailable).toEqual(expect.arrayContaining(['https://bls.gov/x.ics: fallback (snapshot)', 'XYZ: no data']));
+    expect(p.complete).toBe(true);
+  });
+  it('future events are not observations, and a scan that hits its limit says it is incomplete', () => {
+    expect(provenance('GET /api/events', { events: [{ time: now + 10 * 86400, title: 'CPI' }] }, now).asOf).toBeUndefined();
+    const huge = { rows: Array.from({ length: 300 }, (_, i) => ({ a: Array.from({ length: 40 }, (_, j) => ({ i, j })) })) };
+    expect(provenance('GET /x', huge, now).complete).toBe(false);
+  });
+});
