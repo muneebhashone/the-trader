@@ -55,6 +55,19 @@ describe('run manifests', () => {
     for (const f of [`${id}.json`, `${id}.job.json.gz`]) fs.rmSync(path.join(RUNS_DIR, f));
   });
 
+  it('hashes the same sourced price dataset identically across financing and ordering changes', () => {
+    const candles = series(20);
+    const job = { mode: 'backtest', strategy: 'x', symbol: 'BTCUSDT', tf: '1d', candles, financing: { source: 'one', data: { kind: 'funding', points: [{ time: 1, rate: 0.1 }] } } };
+    const a = recordRun('same-data-a', {}, job, {}, { sources: ['b', 'a'] });
+    const b = recordRun('same-data-b', {}, { ...job, candles: [...candles].reverse(), financing: { source: 'other', data: { kind: 'funding', points: [{ time: 1, rate: 0.2 }] } } }, {}, { sources: ['a', 'b'] });
+    expect(a.dataHash).toBe(b.dataHash); expect(a.replayInputHash).not.toBe(b.replayInputHash);
+    const changed = candles.map((c, i) => i === 5 ? { ...c, close: c.close + 1 } : c);
+    const c = recordRun('same-data-c', {}, { ...job, candles: changed }, {}, { sources: ['a', 'b'] });
+    expect(c.dataHash).not.toBe(a.dataHash);
+    const d = recordRun('same-data-d', {}, job, {}, { sources: ['different'] });
+    expect(d.dataHash).not.toBe(a.dataHash);
+  });
+
   it('refuses path tricks in run ids', () => {
     expect(() => loadRun('../../etc/passwd')).toThrow(/bad run id/);
   });
