@@ -14,6 +14,16 @@ export interface Provenance {
   /** quotes older than the staleness threshold (often just a closed market) */
   stale: { symbol: string; ageSec: number }[];
   warnings: string[];
+  /** newest observation in the data (ISO): a quote's or bar's time, a run's end. Differs from fetchedAt for cached or closed markets */
+  asOf?: string;
+  /** the sample behind the numbers: bars / days / trials, and the span they cover */
+  sample?: { n?: number; unit?: string; from?: string; to?: string };
+  /** model and method labels the server attached (VaR method, horizon, calibration state, pricing model…) */
+  assumptions?: string[];
+  /** sources that fell back or did not answer, and instruments with no data, so a gap is never silent */
+  unavailable?: string[];
+  /** false when the provenance scan hit its size limit: what is listed is real, but there may be more */
+  complete: boolean;
   /** set when large arrays were downsampled to fit the context */
   truncated?: string[];
   notes?: string[];
@@ -29,7 +39,12 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
   const delayed = new Map<string, number>();
   const stale = new Map<string, number>();
   const warnings = new Set<string>();
+  const assumptions = new Set<string>();
+  const unavailable = new Set<string>();
+  let newest = 0;
   let nodes = 0;
+  const unix = (x: unknown) => (typeof x === 'number' && x > 1e9 && x < 1e13 ? (x > 1e11 ? x / 1000 : x) : typeof x === 'string' && /^\d{4}-\d\d-\d\d/.test(x) ? Date.parse(x) / 1000 : NaN);
+  const ASSUME = new Set(['method', 'horizon', 'model', 'pricing', 'assumption', 'assumptions', 'calibrated', 'evidence', 'verdict', 'label']);
 
   const visit = (v: unknown, key: string, parent: Record<string, unknown> | null, depth: number) => {
     if (++nodes > MAX_NODES || depth > 8 || v === null || v === undefined) return;
@@ -49,6 +64,17 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
         const age = nowSec - t;
         if (age > STALE_SEC) stale.set(sym, Math.round(age));
       }
+      // observation time: bars, quotes, events and run ends; not the response's own timestamps of the future
+      for (const k of ['time', 'asOf', 'to', 'updatedAt', 'lastTradeTime']) {
+        const t = unix(o[k]);
+        if (Number.isFinite(t) && t <= nowSec + 3600 && t > newest) newest = t;
+      }
+      // coverage rows (status: fallback / unavailable / error), missing lists
+      if (typeof o.status === 'string' && /^(fallback|unavailable|error|down|failed)$/i.test(o.status) && typeof o.source === 'string') unavailable.add(`${o.source}: ${o.status}${typeof o.detail === 'string' ? ` (${o.detail})` : ''}`);
+      for (const [k, x] of Object.entries(o)) {
+        if (ASSUME.has(k) && (typeof x === 'string' || typeof x === 'boolean') && String(x).length < 400 && depth <= 3) assumptions.add(`${key && key !== k ? `${key}.` : ''}${k}: ${x}`);
+        if ((k === 'missing' || k === 'unavailable') && Array.isArray(x)) for (const m of x) if (typeof m === 'string') unavailable.add(`${m}: no data`);
+      }
       for (const [k, x] of Object.entries(o)) {
         if ((k === 'source' || k === 'quoteSource' || k === 'provider') && typeof x === 'string' && x) sources.add(x);
         else if (k === 'sources' && Array.isArray(x)) for (const s of x) typeof s === 'string' ? sources.add(s) : typeof (s as any)?.source === 'string' && sources.add((s as any).source);
@@ -61,14 +87,30 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
   };
   visit(data, '', null, 0);
 
+  // the sample: top-level counts and span (risk: days/from/to; backtests: bars; trials; candles: length)
+  let sample: Provenance['sample'];
+  const top = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, any>) : null;
+  const inner = top?.result && typeof top.result === 'object' ? top.result : top;
+  if (inner) {
+    const n = [['days', 'days'], ['bars', 'bars'], ['samples', 'samples'], ['n', 'observations'], ['trials', 'trials']].find(([k]) => typeof inner[k] === 'number');
+    const span = (x: unknown) => (Number.isFinite(unix(x)) ? new Date(unix(x) * 1000).toISOString().slice(0, 10) : undefined);
+    if (n || inner.from !== undefined) sample = { n: n ? inner[n[0]] : undefined, unit: n?.[1], from: span(inner.from), to: span(inner.to) };
+    if (Array.isArray(inner.candles)) sample = { n: inner.candles.length, unit: 'bars', from: span(inner.candles[0]?.time), to: span(inner.candles.at(-1)?.time) };
+  }
+
   return {
     endpoint,
     fetchedAt: new Date(nowSec * 1000).toISOString(),
+    ...(newest ? { asOf: new Date(newest * 1000).toISOString() } : {}),
+    ...(sample ? { sample } : {}),
     sources: [...sources].slice(0, 30),
     syntheticSpread: [...synth],
     delayed: [...delayed].map(([symbol, sec]) => ({ symbol, sec })),
     stale: [...stale].map(([symbol, ageSec]) => ({ symbol, ageSec })),
     warnings: [...warnings].slice(0, 50),
+    ...(assumptions.size ? { assumptions: [...assumptions].slice(0, 20) } : {}),
+    ...(unavailable.size ? { unavailable: [...unavailable].slice(0, 30) } : {}),
+    complete: nodes <= MAX_NODES,
   };
 }
 
