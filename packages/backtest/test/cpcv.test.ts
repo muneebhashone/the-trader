@@ -25,6 +25,14 @@ describe('cpcv', () => {
     expect(r.pbo).not.toBeNull();
   }, 120_000);
 
+  it('on a strongly rising market, beating cash is not enough: it must beat buy & hold', () => {
+    const r = cpcv(walk(1200, 3, 0.002), donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 30 });
+    expect(r.vsHold).not.toBeNull();
+    expect(r.vsHold!.holdSharpe).toBeGreaterThan(1);
+    if (!r.vsHold!.beats) expect(r.headline.verdict).not.toBe('likely-real');
+    expect(r.headline.reasons.join(' ')).toMatch(/buy & hold Sharpe/);
+  }, 120_000);
+
   it('is deterministic and counts its trials for the ledger', () => {
     const c = walk(800, 5);
     const a = cpcv(c, donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 12, groups: 4, testGroups: 1 });

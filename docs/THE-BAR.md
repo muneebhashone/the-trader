@@ -46,6 +46,7 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 | R5 | Delisted-stock prices | — | 💰 (members with no free price history are listed, never silently dropped) |
 | R6 | **Forward test**: a Lab strategy runs unchanged on live data on the paper account, and its live results are compared with what the backtest predicted for the same period | `trader run <strategy>`; drift report | ✅ `trader run start`: the same `runBacktest` code drives the paper account bar by bar; `trader run drift` reports gap, tracking error and entry slippage vs the backtest of the same bars |
 | R7 | Factor attribution: returns explained by market, size, value, momentum (Fama–French, free) with alpha and its t-stat | `trader attribution` | ✅ FF5 + momentum, Newey–West t-stats, for the account and for backtests. Backtests are total return (dividends credited on the ex-date, hold reinvests); the account curve uses broker cash, so paid dividends count |
+| R9 | Headline edge test: CPCV paths, PBO, Deflated Sharpe, MinBTL, SPA vs cash and vs buy-and-hold, one verdict | López de Prado AFML ch. 12, Bailey et al. 2014, Hansen 2005 | ✅ `packages/shared/src/overfit.ts`, `packages/backtest/src/cpcv.ts`; `trader cpcv`, Lab/MCP mode `cpcv`; trials go into the ledger. Caveat: configs are simulated once over the full sample and CPCV selects on purged/embargoed per-bar returns, so a trade can straddle a block boundary (purge limits the leakage into selection) |
 | R8 | Multiple-testing ledger: every optimisation run is recorded and the deflation counts all trials ever run on that dataset, not just this one | trials ledger in the DB | ✅ `trials_ledger` (symbols@tf, ≥50% range overlap, across strategies); DSR uses cumulative N and pooled trial variance; `trader trials`, `/api/trials` |
 | R9 | Typed strategy parameters and causal reference assets | grid and mismatched-clock tests | 🟡 numbers, enums and booleans; read-only extra symbols at the same timeframe, loaded by backtest and forward runner. Single-strategy orders still trade the main symbol |
 | R10 | User-supplied price history and provenance | CSV quality tests | 🟡 CSV only, with source and quality warnings; duplicate or unsorted times rejected. Parquet is not supported; gap counts include market closures |
@@ -105,7 +106,7 @@ A type is **ultra-high** only when every free requirement relevant to it is ✅.
 | Beginner | E1–E4, R1, A1 | ✅ ultra-high |
 | Discretionary | E1–E6, A1–A3, O8 | 🟡 one line short: E6 is measured on Alpaca crypto only. FX (OANDA) and US stocks are wired and need market hours plus ≥ 20 samples |
 | PSX | E2, A4 (PSX), R1–R3 | ✅ ultra-high, except PSX point-in-time index membership (no free machine-readable history) |
-| Algo / quant | E1–E9, R1–R8 | 🟡 E6 as above; E9 stays partial because queue depth is inferred from prints (true depth needs L2 history, 💰) |
+| Algo / quant | E1–E9, R1–R9 | 🟡 E6 as above; E9 stays partial because queue depth is inferred from prints (true depth needs L2 history, 💰) |
 | Pro | all of sections 1, 3, 4, 5, 6 | 🟡 E6, E9, G2. Sections 3 (OMS), 4 (analytics) and 5 (derivatives) are fully met |
 
 What would still make each 🟡 a ✅:

@@ -61,6 +61,12 @@ export interface CpcvResult {
   luckSharpe: number;
   minBtl: { years: number; haveYears: number; ok: boolean } | null;
   spa: { pValue: number; pLower: number; pUpper: number } | null;
+  /**
+   * The same questions against buy-and-hold instead of cash: beating cash on a rising market can be beta. A long
+   * strategy that doesn't beat holding has not shown skill, whatever its Sharpe. `beats`: more return than holding
+   * (SPA vs hold, p < 0.1), or a better Sharpe than holding on every CPCV path (the 5% path).
+   */
+  vsHold: { holdSharpe: number; spaPValue: number | null; beats: boolean } | null;
   trialStats: TrialStats;
   cumulativeTrials: number;
   headline: { oosSharpeMedian: number; dsr: number | null; pbo: number | null; verdict: CpcvVerdict; reasons: string[] };
@@ -120,7 +126,7 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
 
   const empty = (why: string): CpcvResult => ({
     configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, chosen: [], pbo: null, best: null,
-    deflatedSharpe: null, luckSharpe: 0, minBtl: null, spa: null, trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: 0, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
+    deflatedSharpe: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: 0, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
   });
   if (!cols.length) return empty(`no configuration made ${opts.minTrades ?? 10}+ trades`);
 
@@ -163,6 +169,17 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
     /* too short */
   }
 
+  // ---- vs buy-and-hold
+  const hold = candles.map((c, i) => (i > 0 && candles[i - 1].close > 0 ? c.close / candles[i - 1].close - 1 : 0));
+  const holdSharpe = sharpeOf(hold.slice(1)) * ann;
+  let vsHold: CpcvResult['vsHold'] = null;
+  try {
+    const r = hansenSpa(matrix.map((row, t) => row.map((x) => x - hold[t])), { B: 500, seed: (opts.seed ?? 7) + 1 });
+    vsHold = { holdSharpe, spaPValue: r.pValue, beats: r.pValue < 0.1 || q(pathSharpes, 0.05) > holdSharpe };
+  } catch {
+    vsHold = { holdSharpe, spaPValue: null, beats: q(pathSharpes, 0.05) > holdSharpe };
+  }
+
   // ---- headline
   const med = q(pathSharpes, 0.5);
   const P = pboOut?.pbo ?? null;
@@ -171,9 +188,10 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
   reasons.push(`CPCV: median OOS Sharpe ${med.toFixed(2)} over ${paths.length} paths (5–95%: ${q(pathSharpes, 0.05).toFixed(2)} to ${q(pathSharpes, 0.95).toFixed(2)})`);
   if (minBtl && !minBtl.ok) reasons.push(`MinBTL: ${Ntr} trials need ${minBtl.years.toFixed(1)} years of data for SR ${bestCol.sharpe.toFixed(2)} to mean anything; this sample has ${haveYears.toFixed(1)}`);
   if (spa) reasons.push(`Hansen SPA p = ${spa.pValue.toFixed(2)} for "some config beats cash"`);
+  if (vsHold) reasons.push(`buy & hold Sharpe ${holdSharpe.toFixed(2)} on the same bars${vsHold.spaPValue !== null ? `; SPA vs hold p = ${vsHold.spaPValue.toFixed(2)}` : ''}${vsHold.beats ? '' : `: neither more return than holding nor a better Sharpe on every path (worst-5% path ${q(pathSharpes, 0.05).toFixed(2)}), so this may be beta`}`);
   let verdict: CpcvVerdict = 'inconclusive';
   if ((P !== null && P > 0.5) || (dsr !== null && dsr < 0.5) || med <= 0) verdict = 'likely-overfit';
-  else if (P !== null && P < 0.2 && dsr !== null && dsr > 0.95 && med > 0 && (minBtl?.ok ?? false)) verdict = 'likely-real';
+  else if (P !== null && P < 0.2 && dsr !== null && dsr > 0.95 && med > 0 && (minBtl?.ok ?? false) && (vsHold?.beats ?? true)) verdict = 'likely-real';
   if (cols.length < 2) reasons.push('only one configuration traded: PBO needs a search to judge');
 
   return {
@@ -193,6 +211,7 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
     luckSharpe,
     minBtl,
     spa,
+    vsHold,
     trialStats,
     cumulativeTrials: Ntr,
     headline: { oosSharpeMedian: med, dsr, pbo: P, verdict, reasons },

@@ -5,6 +5,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import {
   backtestVerdict,
+  cpcv,
   findPortfolioStrategy,
   findStrategy,
   lookaheadAudit,
@@ -64,6 +65,10 @@ async function main() {
   if (job.mode === 'optimize') {
     const o = optimize(job.candles, strategy, opt);
     return { kind: 'optimize', result: { ...o, trials: o.trials.slice(0, 200), bestResult: o.bestResult ? { ...o.bestResult, signals: undefined } : null } };
+  }
+  if (job.mode === 'cpcv') {
+    const r = cpcv(job.candles, strategy, { ...opt, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo, minTrades: job.minTrades ?? 10 });
+    return { kind: 'cpcv', result: r };
   }
   const w = walkForward(job.candles, strategy, { ...opt, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored });
   return { kind: 'walkforward', result: w };
