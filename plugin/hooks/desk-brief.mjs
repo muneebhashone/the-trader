@@ -78,7 +78,7 @@ if (!accounts) {
     const g = (opt.greeks ?? []).map((x) => `${x.underlying} Δ ${x.delta.toFixed(2)}, vega ${usd(x.vega)}/pt, theta ${usd(x.theta)}/day`).join('; ');
     lines.push(`Options: ${opt.positions.map((p) => `${p.qty > 0 ? '+' : ''}${p.qty} ${p.symbol}`).join(', ')} (P&L ${usd(opt.unrealized)}, margin ${usd(opt.margin)}${g ? `; ${g}` : ''}).`);
   }
-  for (const b of opt?.ruleBreaches ?? []) lines.push(`RULE BREACH (held): ${b.underlying} options: ${b.rule}${b.maxLossUsd != null ? ` (max loss ${usd(-b.maxLossUsd)}, ${(b.pctEquity * 100).toFixed(1)}% of equity)` : ''}. Rules block new risk only: hedge or cut it.`);
+  for (const b of opt?.ruleBreaches ?? []) lines.push(`RULE BREACH (held): ${b.underlying} options: ${b.rule}${b.maxLossUsd != null ? ` (max loss ${usd(-b.maxLossUsd)}, ${(b.pctEquity * 100).toFixed(1)}% of equity)` : ''}. Rules block new risk only: risk_hedge gives the cheapest fix.`);
   if (!pos.length && !opt?.positions?.length) lines.push('No open positions.');
   else if (!pos.length) lines.push('No linear positions.');
   if (opt && (opt.realizedSinceReset || opt.feesSinceReset)) lines.push(`Options since the last reset: realised ${usd(opt.realizedSinceReset)}, fees ${usd(opt.feesSinceReset)}.`);

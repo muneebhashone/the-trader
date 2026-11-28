@@ -369,6 +369,23 @@ describe('options book: account rules', () => {
     book.placeOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
     expect(book.previewOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 }).ok).toBe(true);
   });
+  it('hedgeToRule finds the cheapest leg that brings a breached book inside the limit, and preview says where the rules leave it', () => {
+    const { book, broker, set } = ruled(1);
+    set('BTC-25DEC26-52000-P', 750, 800);
+    book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    broker.account.settings.rules!.maxRiskPct = 0.05;
+    const contracts = ['BTC-25DEC26-54000-P', 'BTC-25DEC26-52000-P', 'BTC-25DEC26-50000-P', 'BTC-25DEC26-80000-C'].map((s) => parseOption(s)!);
+    const h = book.hedgeToRule('BTCUSDT', contracts);
+    expect(h.status!.within).toBe(false);
+    expect(h.fixes.length).toBeGreaterThan(0);
+    for (const f of h.fixes) expect(f.pctEquityAfter!).toBeLessThanOrEqual(0.05 + 1e-9);
+    // ranked by cash out
+    for (let i = 1; i < h.fixes.length; i++) expect(h.fixes[i].cashOutUsd).toBeGreaterThanOrEqual(h.fixes[i - 1].cashOutUsd);
+    const p = book.previewOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 0.1 });
+    expect(p.ruleAfter).toMatch(/STILL IN BREACH/);
+    const q = book.previewOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
+    expect(q.ruleAfter).toMatch(/within the rules/);
+  });
   it('a held structure that breaches the current rules is reported (not closed)', () => {
     const { book, broker } = ruled(1);
     book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
