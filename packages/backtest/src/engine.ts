@@ -134,7 +134,7 @@ export function defaultParams(s: Strategy<any>): Params {
 
 export function warmupBars(s: Strategy<any>, p: Params): number {
   if (s.warmup) return Math.max(1, Math.ceil(s.warmup(p)));
-  const ints = Object.values(p).filter((v) => Number.isInteger(v) && v > 1);
+  const ints = Object.values(p).filter((v): v is number => typeof v === 'number' && Number.isInteger(v) && v > 1);
   return (ints.length ? Math.max(...ints) : 1) + 1;
 }
 
