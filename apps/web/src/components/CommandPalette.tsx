@@ -64,6 +64,7 @@ function Palette({ onClose }: { onClose: () => void }) {
           ]
         : []),
       { id: 'g-lab', group: 'Go to', label: 'Strategy Lab — backtest a strategy', hint: 'Backtest · optimise · walk-forward', run: () => S().set({ backtestOpen: true }) },
+      { id: 'g-options', group: 'Go to', label: 'Options & futures', hint: 'Chain · smile · curve · payoff · paper options', run: () => S().set({ optionsOpen: true }) },
       { id: 'g-edge', group: 'Go to', label: 'Edge library — unfair advantages', hint: 'Mechanism, exploit, decay, risk', run: () => S().set({ edgeOpen: true }) },
       { id: 'g-trade', group: 'Go to', label: 'Order ticket', run: goRight('trade') },
       { id: 'g-learn', group: 'Go to', label: 'Lessons', run: goRight('learn') },

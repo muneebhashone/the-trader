@@ -35,6 +35,7 @@ import { deskSnapshot } from './desk.ts';
 import { loadEdges, loadGlossary, loadLessons, loadScenarios } from './content.ts';
 import { edgeData } from './edgedata.ts';
 import { BacktestService } from './backtest.ts';
+import { registerDerivatives } from './derivatives-routes.ts';
 
 export interface ServerOptions {
   port?: number;
@@ -265,6 +266,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     await v.cancel(req.params.id);
     return { ok: true };
   });
+
+  registerDerivatives(app, { brokers, hub, bus, acct });
 
   // execution algos (TWAP / VWAP)
   app.post('/api/algos', async (req: any) => {

@@ -36,6 +36,7 @@ import { edgeData } from '../../apps/server/src/edgedata.ts';
 import { deskSnapshot, saveResolutions } from '../../apps/server/src/desk.ts';
 import { BACKTEST_HELP, backtestCommand } from './backtest.ts';
 import { PORTFOLIO_HELP, portfolioCommand } from './portfolio.ts';
+import { DERIV_HELP, derivCommand } from './derivatives.ts';
 import { bookRisk, parseAdds, printRisk } from './risk.ts';
 
 const PORT = Number(process.env.PORT ?? 4317);
@@ -196,6 +197,7 @@ const HELP = `the-trader CLI (coach tools)
 
 ${BACKTEST_HELP}
 ${PORTFOLIO_HELP}
+${DERIV_HELP}
 
 Add --json to any command for raw JSON. Accounts: --account <id|name|replay>.`;
 
@@ -922,6 +924,7 @@ ${r.next}`);
     default:
       if (await backtestCommand(cmd, pos, flags, () => (sym, tf, range) => hub().getCandles(sym, tf, range), out)) return;
       if (await portfolioCommand(cmd, pos, flags, () => (sym, tf, range) => hub().getCandles(sym, tf, range), out)) return;
+      if (await derivCommand(cmd, pos, flags, out)) return;
       console.error(`unknown command "${cmd}"\n`);
       console.log(HELP);
       process.exitCode = 1;
