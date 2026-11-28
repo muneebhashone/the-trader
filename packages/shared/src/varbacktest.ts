@@ -167,7 +167,7 @@ export function validateVar(pnl: number[], window = 250): VarValidation | null {
   const ok = (m: ModelBacktest | null) => !!m && m.pass && m.zone !== 'red';
   const recommended: 'hs' | 'fhs' = ok(fhs99) || !ok(hs99) ? (ok(fhs99) ? 'fhs' : 'hs') : 'hs';
   const line = (m: ModelBacktest | null) =>
-    m ? `${m.model.toUpperCase()} ${Math.round(m.level * 100)}%: ${m.kupiec.exceptions}/${m.kupiec.n} breaks (expected ${m.kupiec.expected.toFixed(1)}), Kupiec p ${m.kupiec.pValue.toFixed(2)}, clustering p ${m.christoffersen.pValueInd.toFixed(2)}, ${m.zone}` : '';
+    m ? `${m.model.toUpperCase()} ${Math.round(m.level * 100)}%: ${m.kupiec.exceptions}/${m.kupiec.n} breaks (expected ${m.kupiec.expected.toFixed(1)}), Kupiec p ${m.kupiec.pValue.toFixed(2)}, clustering p ${m.christoffersen.pValueInd.toFixed(2)}${m.level >= 0.99 ? `, Basel ${m.zone}` : ''}` : '';
   const both95Fail = !!hs95 && !!fhs95 && !hs95.pass && !fhs95.pass;
   const summary =
     [line(hs99), line(fhs99), line(hs95), line(fhs95)].filter(Boolean).join('; ') +

@@ -105,6 +105,24 @@ describe('options in VaR (full revaluation)', () => {
     expect(r.warnings.join(' ')).toMatch(/held to expiry/);
   });
 
+  it('without a vol index, IV follows the underlying’s realised vol through the window (labelled proxy)', () => {
+    const t0 = Date.parse('2020-03-01T00:00:00Z') / 1000;
+    // 40 calm days (±0.5%), then 15 days of ±8% swings drifting down
+    const h = Array.from({ length: 56 }, (_, i) => {
+      const p = i < 40 ? 9000 * (1 + (i % 2 ? 0.005 : -0.005)) : 9000 * (1 - 0.02 * (i - 39)) * (1 + (i % 2 ? 0.08 : -0.08));
+      return { time: t0 - 41 * DAY + i * DAY, open: p, high: p, low: p, close: p, volume: 1 };
+    });
+    const crisis = { id: 'c', name: 'vol spike', from: '2020-03-01', to: '2020-03-14', note: '' };
+    const put = leg({ type: 'put', units: -1, strike: 8000, S: 9000, T: 60 / 365, sigma: 0.5 });
+    const r = stressTest([], { BTCUSDT: h }, 100_000, [crisis], [put]);
+    expect(r.warnings.join(' ')).toMatch(/realised vol/);
+    // the same window with no history before it cannot build the proxy: IV stays frozen and the loss is smaller
+    const frozen = stressTest([], { BTCUSDT: h.slice(40) }, 100_000, [crisis], [put]);
+    const lossP = r.results[0].positions[0].pnl;
+    const lossF = frozen.results[0].positions[0].pnl;
+    expect(lossP).toBeLessThan(lossF);
+  });
+
   it('IV co-shock: a vol index that spikes on down days makes short-vol VaR worse than frozen IV', () => {
     const h = history(400, 21, 0.03);
     const DAYK = (t: number) => Math.floor(t / DAY);

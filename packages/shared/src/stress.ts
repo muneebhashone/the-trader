@@ -119,6 +119,7 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
   const proxiedAny = new Set<string>();
   const coShocked = new Set<string>();
   const expiredIn: string[] = [];
+  const rvProxied = new Set<string>();
   for (const cr of crises) {
     const from = day(cr.from);
     const to = day(cr.to);
@@ -185,8 +186,21 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
         last = vi?.get(d) ?? last;
         levels.push(last ?? 0);
       }
-      const volScale = (i: number) => (vBase && levels[i] ? levels[i] / vBase : 1);
+      // no index here (pre-2021, equity): scale IV by the underlying's own 20-day realised vol relative to the
+      // window start (clamped ×0.5…×3). A proxy, labelled: realised vol lags and undershoots implied in a panic
+      const cl = closes[used];
+      const rv = (d: number) => {
+        const ds = [...cl.keys()].filter((x) => x <= d).sort((a, b) => a - b).slice(-21);
+        if (ds.length < 21) return null;
+        const r = ds.slice(1).map((x, i) => Math.log(cl.get(x)! / cl.get(ds[i])!));
+        const m = r.reduce((a, x) => a + x, 0) / r.length;
+        return Math.sqrt(r.reduce((a, x) => a + (x - m) ** 2, 0) / (r.length - 1));
+      };
+      const rv0 = vBase ? null : rv(wp.days[0]);
+      const rvScale = rv0 ? wp.days.map((d) => Math.min(3, Math.max(0.5, (rv(d) ?? rv0) / rv0))) : null;
+      const volScale = (i: number) => (vBase && levels[i] ? levels[i] / vBase : rvScale ? rvScale[i] : 1);
       if (vBase) coShocked.add(`${label} in ${cr.id}`);
+      else if (rvScale) rvProxied.add(`${label} in ${cr.id}`);
       // a leg that expires inside the window settles at intrinsic on its expiry day and is cash from then on:
       // it does not keep tracking the price (the window's later moves do not reach an expired option)
       const settleIdx = ls.map((l) => {
@@ -249,9 +263,11 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
   if (options.length)
     warnings.push(
       coShocked.size
-        ? `Options are repriced along each path. Implied vol moves with Deribit's 30-day DVOL where it has history (β = 1, one multiplier on every strike and expiry: ${[...coShocked].join(', ')}); elsewhere (pre-2021 crises, equity options) it is held at today's, so short options lose more there than shown: see the vega stress.`
+        ? `Options are repriced along each path. Implied vol moves with Deribit's 30-day DVOL where it has history (β = 1, one multiplier on every strike and expiry: ${[...coShocked].join(', ')}); elsewhere it follows a realised-vol proxy where there is enough history (see below), else it is held at today's, so short options can lose more than shown: see the vega stress.`
         : "Options are repriced along each path at today's implied vol. In a real crash vol jumps too, so short options lose more than shown; see the vega stress in the risk report.",
     );
+  if (rvProxied.size)
+    warnings.push(`No implied-vol history in ${[...rvProxied].join(', ')}: IV there is scaled by the underlying's own 20-day realised vol vs the window start (×0.5 to ×3), a proxy that lags and usually undershoots the implied spike.`);
   if (expiredIn.length)
     warnings.push(`Options that expire inside a window are held to expiry (no roll), settled at intrinsic on that day, and held as cash after: ${expiredIn.join('; ')}. For a spread that often makes the window's result its max loss; re-run with a later expiry to see a rolled hedge.`);
   return { equity, results, warnings };
