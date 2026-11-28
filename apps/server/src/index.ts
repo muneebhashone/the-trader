@@ -4,7 +4,7 @@ import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
-import { MarketHub, type MoverKind, macroSnapshot, movers } from '@trader/data';
+import { MarketHub, type MoverKind, deribitDvolHistory, macroSnapshot, movers } from '@trader/data';
 import { OrderError } from '@trader/engine';
 import {
   type AccountMode,
@@ -428,7 +428,18 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       .filter((x) => x.symbol && Number.isFinite(x.exposureUsd));
     const positions = [...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty }));
     const legs = b.account.mode === 'live' ? derivatives.optionLegs(b.account.id) : [];
-    return bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs);
+    // crypto option IVs move with Deribit's DVOL history in the scenarios (free); others stay frozen and say so
+    const volIndex: Record<string, Map<number, number>> = {};
+    const now = Math.floor(Date.now() / 1000);
+    for (const u of new Set(legs.filter((l) => l.style === 'crypto').map((l) => l.underlying))) {
+      try {
+        const m = await deribitDvolHistory(u.replace(/USDT?$/, ''), now - 520 * 86400, now);
+        if (m.size) volIndex[u] = m;
+      } catch {
+        /* frozen IV, labelled */
+      }
+    }
+    return bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs, volIndex);
   });
 
   // drawings
