@@ -41548,6 +41548,12 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     RO,
     async ({ accountId, add }) => text(envelope("GET /api/stress", await api.get("stress", { accountId, add: addQ(add) }, 18e4)))
   );
+  tool("risk_scenarios", "Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. Incomplete results exclude unknown positions. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).", {
+    accountId: acctId,
+    add: adds,
+    includeBuiltins: external_exports.boolean().optional().describe("Defaults to true; set false to run only custom shocks."),
+    shocks: external_exports.array(external_exports.object({ name: external_exports.string(), moves: external_exports.record(external_exports.string(), external_exports.number().min(-1)), ivShift: external_exports.number().optional(), ivShifts: external_exports.record(external_exports.string(), external_exports.number()).optional() })).optional().describe('Custom scenarios, e.g. {name:"SPY -10%",moves:{SPY:-0.1},ivShift:20}; ivShifts overrides ivShift by underlying.')
+  }, RO, async (args) => text(envelope("POST /api/risk/scenarios", await api.post("risk/scenarios", args, 12e4))));
   tool(
     "journal_trades",
     "Closed and open trades with R-multiple, MAE/MFE, mistake flags, notes, coach feedback and snapshot paths.",

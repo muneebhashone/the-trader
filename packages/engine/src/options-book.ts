@@ -251,16 +251,16 @@ export class OptionsBook {
   }
 
   /** The legs for the book's VaR (full revaluation in packages/shared/src/option-risk.ts): today's spot, IV and time. */
-  riskLegs(): OptionRiskLeg[] {
+  riskLegs(requireObservedIv = false): OptionRiskLeg[] {
     const now = this.broker.now();
     const out: OptionRiskLeg[] = [];
     for (const p of this.positions.values()) {
       const c = p.contract;
       const q = this.market.quote(c.symbol);
       const S = this.spotFor(c, q);
-      if (!S || Math.abs(p.qty) < EPS) continue;
+      if (!S || Math.abs(p.qty) < EPS || (requireObservedIv && (q?.markIv == null || !Number.isFinite(q.markIv) || q.markIv <= 0))) continue;
       const crypto = c.style === 'crypto';
-      out.push({ symbol: c.symbol, underlying: c.underlying, type: c.type, strike: c.strike, T: yearsTo(c.expiry, now), units: p.qty * c.multiplier, S, sigma: q?.markIv ?? this.o.fallbackVol, r: crypto ? 0 : this.o.rate, style: crypto ? 'crypto' : 'equity', dividends: crypto ? undefined : this.dividends(c, now), q: crypto || q?.dividends?.length ? undefined : q?.dividendYield });
+      out.push({ symbol: c.symbol, underlying: c.underlying, type: c.type, strike: c.strike, T: yearsTo(c.expiry, now), units: p.qty * c.multiplier, S, sigma: q?.markIv ?? this.o.fallbackVol, r: crypto ? 0 : this.o.rate, style: crypto ? 'crypto' : 'equity', dividends: crypto ? undefined : this.dividends(c, now), q: crypto || q?.dividends?.length ? undefined : q?.dividendYield, source: q?.source, quoteTime: q?.time });
     }
     return out;
   }

@@ -35,6 +35,9 @@ export interface OptionRiskLeg {
   dividends?: { t: number; amount: number }[];
   /** equity without a schedule: continuous dividend yield (b = r − q), the same one its IV was solved with */
   q?: number;
+  /** Option quote provenance, when available. */
+  source?: string;
+  quoteTime?: number;
 }
 
 const DAY_T = 1 / 365;
