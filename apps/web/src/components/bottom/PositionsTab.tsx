@@ -1,5 +1,6 @@
-import { fmtDuration, fmtUsd, resolveInstrument } from '@trader/shared';
-import { del, post } from '../../lib/api';
+import { useEffect, useState } from 'react';
+import { type AlgoOrder, fmtDuration, fmtUsd, resolveInstrument } from '@trader/shared';
+import { del, get, post } from '../../lib/api';
 import { S, effectiveAccountId, toast, useStore } from '../../lib/store';
 import { openSymbol } from '../../lib/actions';
 import { qtyLabel } from '../../lib/money';
@@ -83,11 +84,85 @@ export function PositionsTab() {
   );
 }
 
+function AlgosTable({ accountId }: { accountId: string }) {
+  const version = useStore((s) => s.algosVersion);
+  const [algos, setAlgos] = useState<AlgoOrder[]>([]);
+  useEffect(() => {
+    let live = true;
+    get<{ algos: AlgoOrder[] }>(`/algos?accountId=${accountId}`)
+      .then((r) => live && setAlgos(r.algos.slice(0, 12)))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [accountId, version]);
+  if (!algos.length) return null;
+  return (
+    <table className="tbl mb-2">
+      <thead>
+        <tr>
+          <th>Algo</th>
+          <th>Symbol</th>
+          <th>Side</th>
+          <th className="text-right">Done</th>
+          <th className="text-right">Slices</th>
+          <th className="text-right">Arrival</th>
+          <th className="text-right">Avg fill</th>
+          <th className="text-right" title="Implementation shortfall: how much worse than the price when you decided, in basis points (positive = cost)">Shortfall</th>
+          <th className="text-right">Ends</th>
+          <th />
+        </tr>
+      </thead>
+      <tbody>
+        {algos.map((a) => {
+          const inst = resolveInstrument(a.symbol);
+          const pp = inst.pricePrecision;
+          return (
+            <tr key={a.id} title={a.note}>
+              <td>
+                <span className="chip">{a.style.toUpperCase()}</span> <span className={a.status === 'active' ? 'up' : 'muted'}>{a.status}</span>
+              </td>
+              <td className="font-semibold">{inst.display}</td>
+              <td className={a.side === 'buy' ? 'up' : 'down'}>{a.side.toUpperCase()}</td>
+              <td className="num text-right">
+                {qtyLabel(inst, a.filledQty)} / {qtyLabel(inst, a.qty)}
+              </td>
+              <td className="num text-right">
+                {a.childCount}/{a.slices}
+                {a.skipped ? ` (${a.skipped} skipped)` : ''}
+              </td>
+              <td className="num text-right">{a.arrivalPrice?.toFixed(pp) ?? '—'}</td>
+              <td className="num text-right">{a.avgPrice?.toFixed(pp) ?? '—'}</td>
+              <td className={`num text-right ${(a.shortfallBps ?? 0) > 0 ? 'down' : 'up'}`}>{a.shortfallBps !== undefined ? `${a.shortfallBps.toFixed(1)} bp` : '—'}</td>
+              <td className="num text-right">{new Date(a.end * 1000).toLocaleTimeString([], { timeZone: S().tz, hour: '2-digit', minute: '2-digit' })}</td>
+              <td className="text-right">
+                {a.status === 'active' && (
+                  <button className="btn py-0 text-[11px]" onClick={() => del(`/algos/${a.id}?accountId=${accountId}`).catch((e) => toast(e.message, 'error'))}>
+                    Stop
+                  </button>
+                )}
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
 export function OrdersTab() {
   const acc = useStore((s) => s.accounts[effectiveAccountId(s)]);
   if (!acc) return null;
-  if (!acc.orders.length) return <Empty title="No working orders" hint="Limit, stop and protective stop-loss / take-profit orders wait here until they fill or you cancel them." />;
+  if (!acc.orders.length)
+    return (
+      <>
+        <AlgosTable accountId={acc.accountId} />
+        <Empty title="No working orders" hint="Limit, stop and protective stop-loss / take-profit orders wait here until they fill or you cancel them. TWAP/VWAP algos (Order panel → Execution) show above." />
+      </>
+    );
   return (
+    <>
+    <AlgosTable accountId={acc.accountId} />
     <table className="tbl">
       <thead>
         <tr>
@@ -133,6 +208,7 @@ export function OrdersTab() {
         })}
       </tbody>
     </table>
+    </>
   );
 }
 

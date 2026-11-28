@@ -121,14 +121,26 @@ interface WfResult {
   oosSharpe: number;
   oosMaxDrawdown: number;
   oosTrades: number;
+  oosUnit?: string;
   efficiency: number | null;
   paramChurn: number;
   verdict: string;
 }
+interface PfResult {
+  strategy: string;
+  params: Record<string, number>;
+  symbols: string[];
+  metrics: Metrics;
+  equity: { time: number; equity: number; hold: number; exposure: number }[];
+  bySymbol: { symbol: string; pnl: number; trades: number; avgWeight: number; exposure: number }[];
+  weights: { time: number; w: Record<string, number> }[];
+  warnings: string[];
+}
 type Response =
-  | { kind: 'backtest'; result: BtResult; verdict: string; audit?: { ok: boolean; checked: number; mismatches: { bar: number; full?: string; truncated?: string }[] }; candles: Candle[]; sources: string[]; bars: number }
-  | { kind: 'optimize'; result: OptResult; sources: string[]; bars: number; gridSize: number }
-  | { kind: 'walkforward'; result: WfResult; sources: string[]; bars: number; gridSize: number };
+  | { kind: 'backtest'; result: BtResult; verdict: string; audit?: { ok: boolean; checked: number; mismatches: { bar: number; full?: string; truncated?: string }[] }; candles: Candle[]; sources: string[]; bars: number; financingSource?: string }
+  | { kind: 'optimize' | 'portfolio-optimize'; result: OptResult; sources: string[]; bars: number; gridSize: number }
+  | { kind: 'walkforward' | 'portfolio-walkforward'; result: WfResult; sources: string[]; bars: number; gridSize: number }
+  | { kind: 'portfolio'; result: PfResult; audit?: { ok: boolean; checked: number; mismatches: { time: number; full?: string; truncated?: string }[] }; sources: string[]; skipped: string[]; symbols: string[]; financingSources?: Record<string, string> };
 
 type Mode = 'backtest' | 'optimize' | 'walkforward';
 
@@ -157,6 +169,13 @@ export function BacktestPanel() {
   const [from, setFrom] = useState<string>(saved.from ?? '2020-01-01');
   const [to, setTo] = useState<string>('');
   const [mode, setMode] = useState<Mode>('backtest');
+  // single symbol, or a portfolio over a universe on one shared account
+  const [scope, setScope] = useState<'single' | 'portfolio'>(saved.scope ?? 'single');
+  const [pfStrategies, setPfStrategies] = useState<StrategyInfo[]>([]);
+  const [universes, setUniverses] = useState<Record<string, { description: string; symbols: string[] }>>({});
+  const [universe, setUniverse] = useState<string>(saved.universe ?? '@crypto');
+  const [pfStrategy, setPfStrategy] = useState<string>(saved.pfStrategy ?? 'xs-momentum');
+  const [perp, setPerp] = useState(false);
   const [params, setParams] = useState<Record<string, number>>({});
   const [searchKeys, setSearchKeys] = useState<string[]>([]);
   const [risk, setRisk] = useState<number>(saved.risk ?? 1);
@@ -174,13 +193,15 @@ export function BacktestPanel() {
   const [res, setRes] = useState<Response | null>(null);
   const runId = useRef('');
 
-  const spec = strategies.find((s) => s.name === strategy);
+  const spec = scope === 'portfolio' ? pfStrategies.find((s) => s.name === pfStrategy) : strategies.find((s) => s.name === strategy);
 
   useEffect(() => {
-    get<{ strategies: StrategyInfo[]; errors: { file: string; error: string }[] }>('/strategies')
+    get<{ strategies: StrategyInfo[]; errors: { file: string; error: string }[]; portfolioStrategies?: StrategyInfo[]; universes?: Record<string, { description: string; symbols: string[] }> }>('/strategies')
       .then((r) => {
         setStrategies(r.strategies);
         setLoadErrors(r.errors);
+        setPfStrategies(r.portfolioStrategies ?? []);
+        setUniverses(r.universes ?? {});
       })
       .catch((e) => setErr(e.message));
   }, []);
@@ -205,7 +226,7 @@ export function BacktestPanel() {
     if (!spec) return 0;
     return searchKeys.reduce((a, k) => {
       const p = spec.params[k];
-      if (p.min === undefined || p.max === undefined) return a;
+      if (!p || p.min === undefined || p.max === undefined) return a;
       const step = p.step ?? 1;
       return a * (Math.floor((p.max - p.min) / step + 1e-9) + 1);
     }, 1);
@@ -217,24 +238,27 @@ export function BacktestPanel() {
     setProgress(null);
     runId.current = `bt${Date.now()}`;
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ strategy, from, risk, slippage }));
+      localStorage.setItem(PREFS_KEY, JSON.stringify({ strategy, from, risk, slippage, scope, universe, pfStrategy }));
     } catch {
       /* ignore */
     }
     try {
+      const pf = scope === 'portfolio';
       const body = {
         id: runId.current,
-        mode: m,
-        strategy,
-        symbol: resolveInstrument(symbol).symbol,
+        mode: pf ? (m === 'backtest' ? 'portfolio' : `portfolio-${m}`) : m,
+        strategy: pf ? pfStrategy : strategy,
+        symbol: pf ? undefined : resolveInstrument(symbol).symbol,
+        universe: pf ? universe : undefined,
+        perp,
         tf,
         from: from ? Math.floor(Date.parse(from) / 1000) : undefined,
         to: to ? Math.floor(Date.parse(to) / 1000) : undefined,
         params: overrideParams ?? params,
         config: { risk: risk / 100, slippage, fill, limitFill },
-        magnify: magnify || undefined,
+        magnify: pf ? undefined : magnify || undefined,
         audit: m === 'backtest' && audit,
-        optimize: m !== 'backtest' ? searchKeys : undefined,
+        optimize: m !== 'backtest' ? searchKeys.filter((k) => spec?.params[k]) : undefined,
         objective,
         minTrades,
         folds,
@@ -260,7 +284,14 @@ export function BacktestPanel() {
             <div className="text-[15px] font-semibold tracking-tight">Strategy Lab</div>
             <div className="faint text-[11px]">Backtest through the real paper broker · optimise with luck deflation · prove it on unseen data</div>
           </div>
-          <div className="ml-4 flex">
+          <div className="ml-4 flex rounded-[9px] p-0.5" style={{ background: 'var(--input)', border: '1px solid var(--border)' }}>
+            {(['single', 'portfolio'] as const).map((v) => (
+              <button key={v} className={`rounded-[7px] px-2.5 py-0.5 text-[11.5px] ${scope === v ? 'btn-primary' : ''}`} style={scope === v ? undefined : { background: 'transparent', border: 'none' }} onClick={() => (setScope(v), setRes(null))}>
+                {v === 'single' ? 'One symbol' : 'Portfolio'}
+              </button>
+            ))}
+          </div>
+          <div className="ml-2 flex">
             {(['backtest', 'optimize', 'walkforward'] as const).map((v) => (
               <button key={v} className={`tab ${mode === v ? 'active' : ''}`} onClick={() => setMode(v)}>
                 {v === 'backtest' ? 'Backtest' : v === 'optimize' ? 'Optimise' : 'Walk-forward'}
@@ -275,9 +306,9 @@ export function BacktestPanel() {
         <div className="flex min-h-0 flex-1">
           {/* ------------------------------------------------ setup column */}
           <div className="w-[300px] shrink-0 overflow-y-auto p-3 text-[12px]" style={{ borderRight: '1px solid var(--border)' }}>
-            <Field label="Strategy">
-              <select className="w-full" value={strategy} onChange={(e) => setStrategy(e.target.value)}>
-                {strategies.map((s) => (
+            <Field label={scope === 'portfolio' ? 'Portfolio strategy' : 'Strategy'}>
+              <select className="w-full" value={scope === 'portfolio' ? pfStrategy : strategy} onChange={(e) => (scope === 'portfolio' ? setPfStrategy(e.target.value) : setStrategy(e.target.value))}>
+                {(scope === 'portfolio' ? pfStrategies : strategies).map((s) => (
                   <option key={s.name} value={s.name}>
                     {s.name}
                     {s.builtin ? '' : ' (yours)'}
@@ -291,10 +322,30 @@ export function BacktestPanel() {
                 </div>
               ))}
             </Field>
-            <div className="grid grid-cols-2 gap-2">
-              <Field label="Symbol">
-                <input className="w-full" value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} />
+            {scope === 'portfolio' && (
+              <Field label="Universe">
+                <select className="w-full" value={universe.startsWith('@') ? universe : ''} onChange={(e) => e.target.value && setUniverse(e.target.value)}>
+                  {Object.entries(universes).map(([k, u]) => (
+                    <option key={k} value={`@${k}`}>
+                      @{k} — {u.symbols.length} symbols
+                    </option>
+                  ))}
+                  <option value="">custom list…</option>
+                </select>
+                <input className="mt-1 w-full" value={universe} onChange={(e) => setUniverse(e.target.value)} placeholder="@sectors,SPY or BTCUSDT,ETHUSDT,…" />
+                {universes[universe.slice(1)] && <div className="faint mt-1 text-[11px] leading-snug">{universes[universe.slice(1)].description}</div>}
+                <label className="mt-1 flex items-center gap-2" title="Model crypto as the USDT perpetual swap: pays/receives the real historical 8-hourly funding (Bybit)">
+                  <input type="checkbox" checked={perp} onChange={(e) => setPerp(e.target.checked)} />
+                  <span>crypto as perps (historical funding)</span>
+                </label>
               </Field>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              {scope === 'single' && (
+                <Field label="Symbol">
+                  <input className="w-full" value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} />
+                </Field>
+              )}
               <Field label="Timeframe">
                 <select className="w-full" value={tf} onChange={(e) => setTf(e.target.value)}>
                   {STANDARD_TIMEFRAMES.map((t) => (
@@ -421,8 +472,9 @@ export function BacktestPanel() {
             {!res && !busy && <Empty />}
             {busy && !res && <div className="muted text-[12px]">Fetching history and running…</div>}
             {res?.kind === 'backtest' && <BacktestView r={res} />}
-            {res?.kind === 'optimize' && <OptimizeView r={res} onPick={(p) => run('backtest', p)} />}
-            {res?.kind === 'walkforward' && <WalkForwardView r={res} />}
+            {(res?.kind === 'optimize' || res?.kind === 'portfolio-optimize') && <OptimizeView r={res} onPick={(p) => run('backtest', p)} />}
+            {(res?.kind === 'walkforward' || res?.kind === 'portfolio-walkforward') && <WalkForwardView r={res} />}
+            {res?.kind === 'portfolio' && <PortfolioView r={res} />}
           </div>
         </div>
       </div>
@@ -610,14 +662,14 @@ function TradesTable({ trades }: { trades: BtTrade[] }) {
   );
 }
 
-function OptimizeView({ r, onPick }: { r: Extract<Response, { kind: 'optimize' }>; onPick: (p: Record<string, number>) => void }) {
+function OptimizeView({ r, onPick }: { r: Extract<Response, { kind: 'optimize' | 'portfolio-optimize' }>; onPick: (p: Record<string, number>) => void }) {
   const o = r.result;
   const keys = o.trials.length ? Object.keys(o.trials[0].params) : [];
   const varying = keys.filter((k) => new Set(o.trials.map((t) => t.params[k])).size > 1);
   return (
     <div>
       <div className="mb-2 text-[12px]">
-        Tested <b>{o.tested}</b> of {o.gridSize} parameter sets on {r.bars} bars, ranked by <b>{o.objective}</b>.
+        Tested <b>{o.tested}</b> of {o.gridSize} parameter sets{r.bars ? ` on ${r.bars} bars` : ''}, ranked by <b>{o.objective}</b>.
       </div>
       <Verdict text={o.verdict} good={(o.deflatedSharpe ?? 0) >= 0.95 && (o.plateau ?? 0) >= 0.7} />
       <div className="mb-3 grid grid-cols-4 gap-2">
@@ -714,7 +766,7 @@ function Heatmap({ trials, x, y }: { trials: Trial[]; x: string; y: string }) {
   );
 }
 
-function WalkForwardView({ r }: { r: Extract<Response, { kind: 'walkforward' }> }) {
+function WalkForwardView({ r }: { r: Extract<Response, { kind: 'walkforward' | 'portfolio-walkforward' }> }) {
   const w = r.result;
   return (
     <div>
@@ -724,7 +776,7 @@ function WalkForwardView({ r }: { r: Extract<Response, { kind: 'walkforward' }> 
         <Kpi label="OOS Sharpe" value={n2(w.oosSharpe)} cls={tone(w.oosSharpe)} />
         <Kpi label="OOS max DD" value={pct(w.oosMaxDrawdown)} cls="down" />
         <Kpi label="WF efficiency" value={pct(w.efficiency, 0)} sub="OOS ÷ in-sample annual return" cls={(w.efficiency ?? 0) >= 0.5 ? 'up' : 'warn'} />
-        <Kpi label="Parameter churn" value={pct(w.paramChurn, 0)} sub={`${w.oosTrades} OOS trades`} cls={w.paramChurn > 0.6 ? 'warn' : ''} />
+        <Kpi label="Parameter churn" value={pct(w.paramChurn, 0)} sub={`${w.oosTrades} OOS ${w.oosUnit ?? 'trades'}`} cls={w.paramChurn > 0.6 ? 'warn' : ''} />
       </div>
       <div className="eyebrow mb-1">Stitched out-of-sample equity (growth of 1)</div>
       <LinesChart height={220} series={[{ data: w.equity.map((e) => ({ time: e.time, value: e.equity })), color: '--accent' }]} />
@@ -845,4 +897,118 @@ function LinesChart({ series, height }: { series: { data: { time: number; value:
     return () => added.forEach((a) => chart.removeSeries(a));
   }, [chart, series]);
   return <div ref={el} className="w-full" style={{ height }} />;
+}
+
+const PALETTE = ['#4f8cff', '#22c55e', '#f59e0b', '#ef4444', '#a855f7', '#14b8a6', '#eab308', '#ec4899', '#64748b', '#84cc16', '#f97316', '#06b6d4'];
+
+/** Multi-symbol result: equity vs equal-weight hold, contribution by symbol, current weights. */
+function PortfolioView({ r }: { r: Extract<Response, { kind: 'portfolio' }> }) {
+  const p = r.result;
+  const m = p.metrics;
+  const e = p.equity;
+  const holdRet = e.length ? e[e.length - 1].hold / e[0].hold - 1 : 0;
+  const last = p.weights[p.weights.length - 1]?.w ?? {};
+  const held = Object.entries(last).filter(([, w]) => w !== 0).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  const rows = [...p.bySymbol].sort((a, b) => b.pnl - a.pnl);
+  const maxAbs = Math.max(1, ...rows.map((x) => Math.abs(x.pnl)));
+  const good = m.totalReturn > holdRet && (m.psr ?? 0) >= 0.95;
+  return (
+    <div>
+      <div className="mb-2 text-[12px]">
+        <b>{p.strategy}</b> on {p.symbols.length} symbols · {ymd(e[0]?.time ?? 0)} → {ymd(e[e.length - 1]?.time ?? 0)} · {m.years.toFixed(1)} years · data {r.sources.join(', ')}
+        {r.skipped.length > 0 && <span className="warn"> · skipped {r.skipped.length}: {r.skipped.slice(0, 4).join('; ')}</span>}
+      </div>
+      <Verdict
+        good={good}
+        text={
+          m.totalReturn <= 0
+            ? `Lost ${pct(-m.totalReturn)} while an equal-weight hold of the same universe made ${pct(holdRet)}.`
+            : m.totalReturn < holdRet
+              ? `Made ${pct(m.totalReturn)}, less than simply holding the universe equally (${pct(holdRet)}). Check whether the drawdown saving (${pct(m.maxDrawdown)} vs the hold) is worth it.`
+              : `Beat the equal-weight hold (${pct(m.totalReturn)} vs ${pct(holdRet)}), PSR ${pct(m.psr, 0)}. Confirm with walk-forward before trusting it.`
+        }
+      />
+      <div className="mb-3 grid grid-cols-6 gap-2">
+        <Kpi label="Return" value={pct(m.totalReturn)} sub={`CAGR ${pct(m.cagr)}`} cls={tone(m.totalReturn)} />
+        <Kpi label="vs hold" value={pct(holdRet)} sub="equal weight, bought once" />
+        <Kpi label="Sharpe" value={n2(m.sharpe)} sub={`Sortino ${n2(m.sortino)}`} />
+        <Kpi label="Max drawdown" value={pct(m.maxDrawdown)} sub={`vol ${pct(m.annVol)}`} cls="down" />
+        <Kpi label="PSR" value={pct(m.psr, 0)} sub="P(true Sharpe > 0)" cls={(m.psr ?? 0) >= 0.95 ? 'up' : 'warn'} />
+        <Kpi label="Trades" value={String(m.trades)} sub={`fees ${usd(m.fees)} · fin ${usd(m.financing)}`} />
+      </div>
+      <div className="eyebrow mb-1 flex items-center gap-3">
+        Equity vs equal-weight hold
+        <span className="flex items-center gap-1 normal-case tracking-normal">
+          <span className="inline-block h-[2px] w-4" style={{ background: cssVar('--accent') || '#4f8cff' }} /> strategy
+        </span>
+        <span className="flex items-center gap-1 normal-case tracking-normal">
+          <span className="inline-block h-0 w-4" style={{ borderTop: '2px dashed #94a3b8' }} /> hold
+        </span>
+      </div>
+      <LinesChart
+        height={240}
+        series={[
+          { data: e.map((x) => ({ time: x.time, value: x.equity })), color: cssVar('--accent') || '#4f8cff' },
+          { data: e.map((x) => ({ time: x.time, value: x.hold })), color: '#94a3b8', dashed: true },
+        ]}
+      />
+      <div className="mt-3 grid grid-cols-2 gap-4">
+        <div>
+          <div className="eyebrow mb-1">Contribution by symbol</div>
+          <table className="tbl w-full text-[11.5px]">
+            <tbody>
+              {rows.map((x) => (
+                <tr key={x.symbol}>
+                  <td className="font-semibold">{x.symbol}</td>
+                  <td className="w-[45%]">
+                    <div className="flex h-2 items-center">
+                      <div className="h-full w-1/2" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        {x.pnl < 0 && <div className="h-full rounded-l" style={{ width: `${(Math.abs(x.pnl) / maxAbs) * 100}%`, background: 'var(--down)' }} />}
+                      </div>
+                      <div className="h-full w-1/2">{x.pnl > 0 && <div className="h-full rounded-r" style={{ width: `${(x.pnl / maxAbs) * 100}%`, background: 'var(--up)' }} />}</div>
+                    </div>
+                  </td>
+                  <td className={`num text-right ${tone(x.pnl)}`}>{usd(x.pnl, true)}</td>
+                  <td className="num faint text-right">{pct(x.exposure, 0)} held</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <div className="eyebrow mb-1">Latest target weights</div>
+          {held.length === 0 ? (
+            <div className="faint text-[12px]">All cash at the last rebalance.</div>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {held.map(([sym, w], i) => (
+                <div key={sym} className="flex items-center gap-2 text-[11.5px]">
+                  <span className="w-[80px] font-semibold">{sym}</span>
+                  <div className="h-2 flex-1 overflow-hidden rounded-full" style={{ background: 'var(--panel2)' }}>
+                    <div className="h-full" style={{ width: `${Math.min(100, Math.abs(w) * 100)}%`, background: PALETTE[i % PALETTE.length] }} />
+                  </div>
+                  <span className="num w-[48px] text-right">{pct(w, 0)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {r.audit && (
+            <div className={`mt-3 text-[12px] ${r.audit.ok ? 'up' : 'down'}`}>
+              Lookahead audit: {r.audit.ok ? `PASS (${r.audit.checked} rebalances compared on truncated data)` : `FAIL — ${r.audit.mismatches.length} decisions change when future data is removed`}
+            </div>
+          )}
+          {p.warnings.length > 0 && (
+            <div className="mt-3">
+              <div className="eyebrow mb-1">Warnings</div>
+              {p.warnings.slice(0, 8).map((w) => (
+                <div key={w} className="warn text-[11.5px]">
+                  · {w}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }

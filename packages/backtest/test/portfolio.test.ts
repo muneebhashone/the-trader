@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Candle } from '@trader/shared';
-import { crossSectionalMomentum, equalWeight, riskParity, runPortfolioBacktest, type PortfolioStrategy } from '../src/index.ts';
+import { crossSectionalMomentum, equalWeight, optimizePortfolio, riskParity, runPortfolioBacktest, type PortfolioStrategy } from '../src/index.ts';
 
 const DAY = 86400;
 const T0 = Date.UTC(2022, 0, 3) / 1000; // a Monday
@@ -86,6 +86,15 @@ describe('portfolio backtest', () => {
     const r = runPortfolioBacktest(data, riskParity, { tf: '1d', params: { targetVol: 0.5 } });
     const w = r.weights[r.weights.length - 1].w;
     expect(w.CALM).toBeGreaterThan(w.WILD * 4);
+  });
+
+  it('a rebalancing book is judged by its orders, not by the few positions it ever closes', () => {
+    const data = { CALM: series(400, 0.0004, { vol: 0.005, seed: 7 }), WILD: series(400, 0.0002, { vol: 0.03, seed: 8 }) };
+    const r = runPortfolioBacktest(data, riskParity, { tf: '1d', params: {} });
+    expect(r.metrics.trades).toBeLessThan(10);
+    expect(r.orders).toBeGreaterThan(10);
+    const o = optimizePortfolio(data, riskParity, { tf: '1d', space: { window: [21, 42] }, minTrades: 10 });
+    expect(o.best).not.toBeNull();
   });
 
   it('rotating a fully invested book sells first, so the buy is not refused for margin', () => {

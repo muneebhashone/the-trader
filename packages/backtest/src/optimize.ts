@@ -17,6 +17,12 @@ import type { BacktestMetrics, BacktestResult, EquityPoint, ParamSpec, Params, S
 interface Scored {
   metrics: BacktestMetrics;
   equity: EquityPoint[];
+  /**
+   * How much the strategy actually did, for the min-trades filter and the walk-forward sample check.
+   * Defaults to closed trades. A rebalancing portfolio holds its names throughout and rarely closes
+   * one, so it counts rebalance orders instead.
+   */
+  activity?: number;
 }
 
 export type Objective = 'sharpe' | 'sortino' | 'return' | 'calmar' | 'expectancy' | 'profit_factor';
@@ -168,7 +174,7 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
       return;
     }
     const m = r.metrics;
-    const valid = m.trades >= minTrades && (opts.maxDrawdown === undefined || m.maxDrawdown <= opts.maxDrawdown);
+    const valid = (r.activity ?? m.trades) >= minTrades && (opts.maxDrawdown === undefined || m.maxDrawdown <= opts.maxDrawdown);
     const s = score(m, objective);
     trials.push({
       params: p,
@@ -269,6 +275,10 @@ export interface WalkForwardResult {
   oosSharpe: number;
   oosMaxDrawdown: number;
   oosTrades: number;
+  /** what oosTrades counts: closed trades, or rebalance orders for a portfolio */
+  oosUnit?: 'trades' | 'orders';
+  /** false when no fold found a parameter set that passed the filters */
+  anyValid?: boolean;
   /** annualised OOS return ÷ annualised IS return. > 0.5 is good; < 0 means the optimisation only found noise */
   efficiency: number | null;
   /** how often the chosen parameters changed between folds (0 = stable, 1 = new every fold) */
@@ -305,6 +315,8 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
   let mult = 1;
   const oosRets: number[] = [];
   let oosTrades = 0;
+  let unit: 'trades' | 'orders' = 'trades';
+  let anyValid = false;
   let isAnnSum = 0;
   let isAnnN = 0;
   for (let f = 0; f < folds; f++) {
@@ -315,13 +327,15 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
     const opt = a.optimizeOn(isFrom, isTo, Math.min(isFrom + warm, isTo));
     const fold: Fold = { fold: f + 1, isFrom: a.timeAt(isFrom), isTo: a.timeAt(isTo), oosFrom: a.timeAt(oosFrom), oosTo: a.timeAt(oosTo), params: opt.best?.params ?? null, isScore: opt.best?.score ?? null, isReturnAnn: null, oos: null };
     if (opt.best && opt.bestResult) {
+      anyValid = true;
       fold.isReturnAnn = opt.bestResult.metrics.cagr;
       isAnnSum += opt.bestResult.metrics.cagr;
       isAnnN++;
       // the OOS run gets warm-up history but may only trade from oosFrom
       const r = a.runOn(Math.max(0, oosFrom - warm), oosTo, oosFrom, opt.best.params);
       fold.oos = r.metrics;
-      oosTrades += r.metrics.trades;
+      oosTrades += r.activity ?? r.metrics.trades;
+      if (r.activity !== undefined) unit = 'orders';
       const e = r.equity;
       for (let k = 0; k < e.length; k++) {
         const ret = k === 0 ? 0 : e[k].equity / e[k - 1].equity - 1;
@@ -358,6 +372,8 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
     oosSharpe: m.std > 0 ? (m.mean / m.std) * Math.sqrt(bpy) : 0,
     oosMaxDrawdown: mdd,
     oosTrades,
+    oosUnit: unit,
+    anyValid,
     efficiency,
     paramChurn: churn,
     verdict: '',
@@ -419,7 +435,8 @@ function maxWarm(s: Strategy<any>, opts: OptimizeOptions): number {
 
 function wfVerdict(r: WalkForwardResult): string {
   const parts: string[] = [];
-  if (r.oosTrades < 30) parts.push(`Only ${r.oosTrades} out-of-sample trades — inconclusive.`);
+  if (r.anyValid === false) return 'No fold found a parameter set that passed the filters (min trades / max drawdown), so nothing was traded out of sample. Loosen --min-trades or --max-dd.';
+  if (r.oosTrades < 30) parts.push(`Only ${r.oosTrades} out-of-sample ${r.oosUnit ?? 'trades'} — inconclusive.`);
   if (r.oosReturn <= 0) parts.push('The strategy lost money on data it was not tuned on. The in-sample results were fitted noise.');
   else if (r.efficiency !== null && r.efficiency >= 0.5) parts.push(`Out-of-sample kept ${(r.efficiency * 100).toFixed(0)}% of the in-sample return — a robust result.`);
   else if (r.efficiency !== null) parts.push(`Out-of-sample kept only ${(r.efficiency * 100).toFixed(0)}% of the in-sample return — much of the in-sample edge was fit.`);

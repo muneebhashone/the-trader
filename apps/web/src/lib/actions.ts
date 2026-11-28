@@ -1,3 +1,4 @@
+import type { AlgoOrder, AlgoRequest } from '@trader/shared';
 import { type OrderRequest, resolveInstrument } from '@trader/shared';
 import { get, post } from './api';
 import { S, activeChartCfg, effectiveAccountId, savePrefsSoon, toast, updateChart } from './store';
@@ -85,4 +86,18 @@ export async function refreshAccounts() {
 export async function refreshLessons() {
   const r = await get<{ lessons: any[]; missions: any[]; progress: any[] }>('/lessons');
   S().set({ lessons: r.lessons, missions: r.missions, progress: r.progress });
+}
+
+/** Start a TWAP/VWAP execution algo on the active account. */
+export async function placeAlgo(req: AlgoRequest) {
+  const accountId = effectiveAccountId(S());
+  try {
+    const r = await post<{ algo: AlgoOrder }>('/algos', { accountId, ...req });
+    toast(`${req.style.toUpperCase()} started: ${req.side} ${req.qty} ${req.symbol} over ${Math.round(req.durationSec / 60)} min in ${r.algo.slices} slices`, 'info');
+    S().set({ algosVersion: S().algosVersion + 1 });
+    return r.algo;
+  } catch (e) {
+    toast((e as Error).message, 'error', 'Algo rejected');
+    throw e;
+  }
 }

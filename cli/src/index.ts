@@ -93,6 +93,8 @@ function resolveAccount(): repo.AccountRow {
   return a;
 }
 
+const num = (v: unknown, d: number) => (v === undefined || v === true ? d : Number(v));
+
 async function http<T>(method: string, p: string, body?: unknown): Promise<T> {
   const r = await fetch(API + p, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
   const j = (await r.json()) as any;
@@ -150,6 +152,12 @@ const HELP = `the-trader CLI (coach tools)
                                 Book risk from history: 1-day VaR 95/99, expected shortfall, correlations,
                                 each position's share of the tail, and the worst real days replayed on the
                                 current book. --add tests a trade before you place it (negative = short).
+  algo [SYMBOL buy|sell QTY] [--style twap|vwap] [--minutes 30] [--slices N] [--limit P]
+                                Work an order over time on the paper account (no args: list algos with fill
+                                vs arrival price and implementation shortfall). Needs the server running.
+  route status | shadow | positions [alpaca|oanda] | order SYMBOL buy|sell QTY [--limit P] --confirm
+                                Broker bridge: Alpaca (US stocks, crypto) and OANDA (FX, metals), paper /
+                                practice unless TRADER_ROUTE_LIVE=1. shadow = sim vs real fill audit.
   resets [--account A]          Reset log (blow-ups are never hidden)
   quote <SYMBOL>                Latest bid/ask (needs the app server running)
   candles <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--csv]
@@ -316,6 +324,74 @@ PSX after capital gains tax: P&L ${fmtUsd(psxTax.pnl, true)} − CGT ${fmtUsd(ps
         console.log(`
 ${r.next}`);
       });
+    }
+
+    case 'algo': {
+      // trader algo BTCUSDT buy 0.5 --style twap --minutes 30 [--limit 64000] [--slices 20]
+      const [sym, side, q] = pos;
+      if (!sym || !side || !q) {
+        const a = resolveAccount();
+        const r = await http<{ algos: any[] }>('GET', `/algos?accountId=${a.id}`);
+        return out(r, () => {
+          if (!r.algos.length) return console.log('No execution algos. Start one: trader algo <SYMBOL> <buy|sell> <qty> --style twap|vwap --minutes 30');
+          for (const x of r.algos.slice(0, 20))
+            console.log(`${x.id}  ${x.style.toUpperCase().padEnd(4)} ${x.status.padEnd(9)} ${x.side.padEnd(4)} ${x.symbol.padEnd(9)} ${x.filledQty}/${x.qty} in ${x.childCount}/${x.slices}  avg ${x.avgPrice ?? '—'}  arrival ${x.arrivalPrice ?? '—'}  shortfall ${x.shortfallBps !== undefined ? x.shortfallBps.toFixed(1) + ' bp' : '—'}${x.note ? '  ' + x.note : ''}`);
+        });
+      }
+      if (side !== 'buy' && side !== 'sell') throw new Error('side must be buy or sell');
+      const a = resolveAccount();
+      const style = (flags.style as string) ?? 'twap';
+      if (style !== 'twap' && style !== 'vwap') throw new Error('--style must be twap or vwap');
+      const r = await http<{ algo: any }>('POST', '/algos', {
+        accountId: a.id,
+        symbol: sym.toUpperCase(),
+        side,
+        qty: Number(q),
+        style,
+        durationSec: Math.round(Number(flags.minutes ?? 30) * 60),
+        slices: flags.slices ? Number(flags.slices) : undefined,
+        limitPrice: flags.limit ? Number(flags.limit) : undefined,
+      });
+      return out(r, () => console.log(`started ${r.algo.id}: ${style.toUpperCase()} ${side} ${r.algo.qty} ${r.algo.symbol} over ${Math.round((r.algo.end - r.algo.start) / 60)} min in ${r.algo.slices} slices (arrival ${r.algo.arrivalPrice ?? 'at the next open'})`));
+    }
+
+    case 'route': {
+      // trader route status | shadow | positions [alpaca|oanda] | order SYMBOL buy|sell QTY [--limit P] --confirm
+      const sub = pos[0] ?? 'status';
+      if (sub === 'status') {
+        const r = await http<any>('GET', '/route/status');
+        return out(r, () => {
+          for (const v of r.venues)
+            console.log(`${v.venue.padEnd(7)} ${v.env.padEnd(6)} ${v.ok ? 'OK' : 'not ready'}${v.account ? `  account ${v.account.id} ${v.account.currency} equity ${v.account.equity.toFixed(2)}` : ''}${v.error ? `  (${v.error})` : ''}`);
+          console.log(r.liveAllowed ? '\nLIVE routing is allowed (TRADER_ROUTE_LIVE=1).' : '\nPaper / practice endpoints only (set TRADER_ROUTE_LIVE=1 plus ALPACA_ENV=live / OANDA_ENV=live to route real money).');
+        });
+      }
+      if (sub === 'shadow') {
+        const a = resolveAccount();
+        const r = await http<any>('GET', `/route/shadow?accountId=${a.id}`);
+        return out(r, () => {
+          console.log(`${r.fills} mirrored fills, ${r.errors} errors. ${r.verdict}`);
+          for (const b of r.bySymbol) console.log(`  ${b.symbol.padEnd(10)} ${String(b.n).padStart(4)} fills  sim vs broker ${b.meanDiffBps >= 0 ? '+' : ''}${b.meanDiffBps.toFixed(1)} bp`);
+          for (const x of r.rows.slice(0, num(flags.last, 10)))
+            console.log(`  ${new Date(x.time * 1000).toISOString().slice(0, 19)} ${x.side.padEnd(4)} ${x.qty} ${x.symbol}  sim ${x.simPrice}  ${x.venue} ${x.venuePrice ?? '—'}  ${x.diffBps !== undefined ? x.diffBps.toFixed(1) + ' bp' : x.error ?? ''}`);
+        });
+      }
+      if (sub === 'positions') {
+        const r = await http<any>('GET', `/route/positions?venue=${pos[1] ?? 'alpaca'}`);
+        return out(r, () => {
+          console.log(`${r.venue} (${r.env})`);
+          for (const p of r.positions) console.log(`  ${p.symbol.padEnd(10)} ${String(p.qty).padStart(12)} @ ${p.avgPrice}  uPnL ${p.unrealized.toFixed(2)}`);
+          if (!r.positions.length) console.log('  no open positions');
+        });
+      }
+      if (sub === 'order') {
+        const [, sym, side, q] = pos;
+        if (!sym || (side !== 'buy' && side !== 'sell') || !q) throw new Error('usage: route order <SYMBOL> <buy|sell> <qty> [--limit P] [--venue alpaca|oanda] --confirm');
+        if (!flags.confirm) throw new Error('this sends a real order to the broker (paper/practice unless TRADER_ROUTE_LIVE=1). Re-run with --confirm.');
+        const r = await http<any>('POST', '/route/orders', { venue: flags.venue, symbol: sym.toUpperCase(), side, qty: Number(q), type: flags.limit ? 'limit' : 'market', limitPrice: flags.limit ? Number(flags.limit) : undefined });
+        return out(r, () => console.log(`${r.fill.venue} (${r.fill.env}) order ${r.fill.id}: ${r.fill.status}, filled ${r.fill.filledQty}/${r.fill.qty}${r.fill.avgPrice ? ` at ${r.fill.avgPrice}` : ''}`));
+      }
+      throw new Error('route status | shadow | positions [alpaca|oanda] | order SYMBOL buy|sell QTY --confirm');
     }
 
     case 'risk': {

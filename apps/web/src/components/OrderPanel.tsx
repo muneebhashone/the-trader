@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { type OrderType, type TimeInForce, atr, fmtUsd, fromUnits, isLotBased, marketPhase, resolveInstrument, toUnits, uid } from '@trader/shared';
 import { liquidationPrice, riskReward, sizeForRisk } from '@trader/engine';
 import { S, chartBars, effectiveAccountId, toast, useStore } from '../lib/store';
-import { placeOrder } from '../lib/actions';
+import { placeAlgo, placeOrder } from '../lib/actions';
 import { distanceLabel, qtyLabel, usdPerQuote } from '../lib/money';
 import { riskHud } from '../lib/risk';
 
@@ -61,6 +61,10 @@ export function OrderPanel() {
   const [oco2Price, setOco2Price] = useState('');
   const [oco1Type, setOco1Type] = useState<'limit' | 'stop'>('stop');
   const [busy, setBusy] = useState(false);
+  // execution: send now, or work the order over time (market orders only, live accounts)
+  const [exec, setExec] = useState<'now' | 'twap' | 'vwap'>('now');
+  const [algoMin, setAlgoMin] = useState('30');
+  const [algoLimit, setAlgoLimit] = useState('');
 
   const maxLev = Math.max(1, Math.min(inst.maxLeverage, account?.account.settings.maxLeverage[inst.market] ?? inst.maxLeverage));
   const existing = account?.positions.find((p) => p.symbol === symbol);
@@ -124,6 +128,13 @@ export function OrderPanel() {
     setBusy(true);
     try {
       const base = { symbol, side, qty: units, leverage: lev, tif, stopLoss: slV, takeProfit: tpV };
+      if (type === 'market' && exec !== 'now') {
+        const mins = Number(algoMin);
+        if (!(mins >= 1)) throw new Error('Set the execution window in minutes');
+        await placeAlgo({ symbol, side, qty: units, style: exec, durationSec: Math.round(mins * 60), leverage: lev, limitPrice: Number(algoLimit) || undefined });
+        if (slV !== undefined || tpV !== undefined) toast('Algos fill in slices: add the stop and target on the position once it has filled.', 'info');
+        return;
+      }
       if (type === 'oco') {
         const group = uid('g_');
         const p1 = Number(price), p2 = Number(oco2Price);
@@ -330,6 +341,29 @@ export function OrderPanel() {
         </div>
       </div>
 
+      {/* execution algo (market orders only) */}
+      {type === 'market' && !isReplay && (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-1.5" title="Now: one market order. TWAP: equal slices over the window. VWAP: slices follow the session's typical volume curve (bigger at the open and close for US stocks). Big orders move thin markets less when worked over time — but the price can run away from you meanwhile.">
+            <span className="label w-[96px]">Execution</span>
+            {(['now', 'twap', 'vwap'] as const).map((x) => (
+              <button key={x} className={`btn flex-1 py-0.5 text-[11px] ${exec === x ? 'btn-primary' : ''}`} onClick={() => setExec(x)}>
+                {x === 'now' ? 'Now' : x.toUpperCase()}
+              </button>
+            ))}
+          </div>
+          {exec !== 'now' && (
+            <>
+              <Field label="Window (min)">{input(algoMin, setAlgoMin, '30')}</Field>
+              <Field label={side === 'buy' ? 'Max price' : 'Min price'}>{input(algoLimit, setAlgoLimit, 'optional')}</Field>
+              <div className="faint text-[10.5px] leading-snug">
+                About {Math.min(120, Math.max(5, Math.round(Number(algoMin) || 0)))} slices. The fill report shows implementation shortfall against the arrival price. Stops are added after it fills.
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {/* leverage & tif */}
       <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-2">
         <div>
@@ -415,7 +449,7 @@ export function OrderPanel() {
 
       {/* submit */}
       <button className={`${side === 'buy' ? 'btn-buy' : 'btn-sell'} flex flex-col items-center py-2.5`} disabled={busy || !quote} onClick={submit}>
-        <span className="text-[13.5px] font-semibold">{busy ? 'Sending…' : `${side === 'buy' ? 'Buy' : 'Sell'} ${qtyLabel(inst, units)}${type === 'market' ? '' : ` · ${TYPES.find((t) => t.v === type)!.label}`}`}</span>
+        <span className="text-[13.5px] font-semibold">{busy ? 'Sending…' : `${side === 'buy' ? 'Buy' : 'Sell'} ${qtyLabel(inst, units)}${type === 'market' ? (exec !== 'now' && !isReplay ? ` · ${exec.toUpperCase()} ${algoMin}m` : '') : ` · ${TYPES.find((t) => t.v === type)!.label}`}`}</span>
         {!busy && riskUsd !== undefined && (
           <span className="num text-[10.5px] opacity-85">
             risk {fmtUsd(riskUsd)}

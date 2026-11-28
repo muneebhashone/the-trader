@@ -577,3 +577,86 @@ describe('limit fill realism', () => {
     expect(o.avgFillPrice).toBe(50000);
   });
 });
+
+describe('execution algos', () => {
+  it('TWAP slices evenly over the window and reports shortfall vs arrival', () => {
+    const { b, events } = makeBroker({ balance: 1e6 });
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    const a = b.placeAlgo({ symbol: 'BTCUSDT', side: 'buy', qty: 1, style: 'twap', durationSec: 600, slices: 10 });
+    expect(a.arrivalPrice).toBe(50005);
+    expect(a.filledQty).toBeCloseTo(0.1, 8); // the first slice is due immediately
+    // price drifts up 10 per minute; one quote per minute
+    for (let m = 1; m <= 10; m++) b.onQuote(q('BTCUSDT', 50000 + 10 * m, 50010 + 10 * m, m * 60));
+    const done = b.algos.get(a.id)!;
+    expect(done.status).toBe('done');
+    expect(done.filledQty).toBeCloseTo(1, 8);
+    expect(done.childCount).toBe(10);
+    expect(b.positions.get('BTCUSDT')!.qty).toBeCloseTo(1, 8);
+    // paid the drift: average ask ≈ 50010 + 10 × mean(0..9) = 50055
+    expect(done.avgPrice!).toBeCloseTo(50055, 0);
+    expect(done.shortfallBps!).toBeGreaterThan(9);
+    expect(events.some((e) => e.type === 'notice' && /TWAP buy/.test(e.message))).toBe(true);
+  });
+
+  it('a limit price skips slices instead of chasing', () => {
+    const { b } = makeBroker({ balance: 1e6 });
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    const a = b.placeAlgo({ symbol: 'BTCUSDT', side: 'buy', qty: 1, style: 'twap', durationSec: 300, slices: 5, limitPrice: 50020 });
+    b.onQuote(q('BTCUSDT', 50100, 50110, 60)); // above the limit: skipped
+    b.onQuote(q('BTCUSDT', 50000, 50010, 120)); // back under: catches up to 3/5
+    expect(b.algos.get(a.id)!.filledQty).toBeCloseTo(0.6, 8);
+    expect(b.algos.get(a.id)!.skipped).toBe(1);
+    b.cancelAlgo(a.id);
+    b.onQuote(q('BTCUSDT', 50000, 50010, 400));
+    expect(b.algos.get(a.id)!.status).toBe('cancelled');
+    expect(b.positions.get('BTCUSDT')!.qty).toBeCloseTo(0.6, 8);
+  });
+
+  it('VWAP front- and back-loads a US stock along the volume curve', () => {
+    const { b } = makeBroker({ balance: 1e6 });
+    const open = Date.UTC(2025, 2, 4, 14, 30) / 1000; // 09:30 New York
+    const at = (dt: number): Quote => ({ symbol: 'AAPL', bid: 200, ask: 200.01, last: 200, time: open + dt, kind: 'path' });
+    b.onQuote(at(0));
+    b.setTime(open);
+    const a = b.placeAlgo({ symbol: 'AAPL', side: 'buy', qty: 1300, style: 'vwap', durationSec: 390 * 60, slices: 13 });
+    const after: number[] = [b.algos.get(a.id)!.filledQty];
+    for (let k = 1; k <= 13; k++) {
+      b.onQuote(at(k * 1800));
+      after.push(b.algos.get(a.id)!.filledQty);
+    }
+    expect(b.algos.get(a.id)!.status).toBe('done');
+    const slice = after.slice(1).map((v, i) => v - after[i]);
+    // the opening half hour (12%) and the close (13.5%) are bigger than a midday one (5.5%), unlike TWAP
+    expect(after[0]).toBeGreaterThan(140);
+    expect(slice[5]).toBeLessThan(80);
+    expect(after[13]).toBe(1300);
+  });
+
+  it('impact of a sliced order grows with the metaorder, so slicing spreads cost instead of erasing it', () => {
+    const run = (sliced: boolean) => {
+      const account = { id: 'x', name: 'x', mode: 'replay' as const, startingBalance: 1e7, balance: 1e7, createdAt: 0, settings: { ...DEFAULT_SETTINGS, slippage: 'off' as const, defaultLeverage: { crypto: 1, forex: 100, stock: 1, commodity: 10 } } };
+      const br = new Broker({ account }, { instrument: resolveInstrument, rng: () => 0.5, idGen: (p) => `${p}${++n}`, liquidity: () => ({ adv: 10000, dailyVol: 0.02 }) });
+      br.onQuote(q('AAPL', 100, 100, 3600, 'path'));
+      if (!sliced) br.placeOrder({ symbol: 'AAPL', side: 'buy', type: 'market', qty: 900 });
+      else {
+        br.placeAlgo({ symbol: 'AAPL', side: 'buy', qty: 900, style: 'twap', durationSec: 900, slices: 9 });
+        for (let m = 1; m <= 15; m++) br.onQuote(q('AAPL', 100, 100, 3600 + m * 60, 'path'));
+      }
+      const p = br.positions.get('AAPL')!;
+      return p.avgPrice;
+    };
+    const block = run(false); // 0.02 × √0.09 = 60 bp
+    const algo = run(true);
+    expect(block).toBeCloseTo(100.6, 2);
+    expect(algo).toBeLessThan(block); // the early slices are cheaper…
+    expect(algo).toBeGreaterThan(100.3); // …but the average still pays most of the square-root impact
+  });
+
+  it('refuses a block above the participation cap but accepts the same size as an algo', () => {
+    const account = { id: 'x', name: 'x', mode: 'replay' as const, startingBalance: 1e7, balance: 1e7, createdAt: 0, settings: { ...DEFAULT_SETTINGS, slippage: 'off' as const, defaultLeverage: { crypto: 1, forex: 100, stock: 1, commodity: 10 } } };
+    const br = new Broker({ account }, { instrument: resolveInstrument, rng: () => 0.5, idGen: (p) => `${p}${++n}`, liquidity: () => ({ adv: 1000, dailyVol: 0.02 }) });
+    br.onQuote(q('AAPL', 100, 100, 3600, 'path'));
+    expect(() => br.placeOrder({ symbol: 'AAPL', side: 'buy', type: 'market', qty: 500 })).toThrow(/average daily volume/);
+    expect(() => br.placeAlgo({ symbol: 'AAPL', side: 'buy', qty: 500, style: 'twap', durationSec: 3600, slices: 10 })).not.toThrow();
+  });
+});
