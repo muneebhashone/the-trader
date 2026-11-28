@@ -1,0 +1,18 @@
+{
+  "name": "@trader/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Trader as an MCP server: market data, research, risk, paper execution and the journal as typed tools for Claude Code.",
+  "bin": {
+    "trader-mcp": "./src/main.ts"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning --import tsx src/main.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@trader/shared": "*",
+    "zod": "^4.6.7"
+  }
+}

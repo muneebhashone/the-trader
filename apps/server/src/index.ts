@@ -246,6 +246,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     if (o.status === 'rejected' || (o.status === 'cancelled' && o.rejectReason)) return { order: o, warning: o.rejectReason };
     return { order: o };
   });
+  // what an order would do, checked by the broker's own validation, with nothing placed
+  app.post('/api/orders/preview', async (req: any) => {
+    const { accountId, ...order } = req.body ?? {};
+    return brokers.get(acct(accountId)).previewOrder(order as OrderRequest);
+  });
   app.patch('/api/orders/:id', async (req: any) => {
     const { accountId, ...patch } = req.body ?? {};
     return { order: brokers.get(acct(accountId)).modifyOrder(req.params.id, patch) };

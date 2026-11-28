@@ -77,6 +77,35 @@ const EPS = 1e-12;
 
 export class OrderError extends Error {}
 
+/** The broker's answer to "what would this order do?" (see Broker.previewOrder). Amounts are USD estimates. */
+export interface OrderPreview {
+  ok: boolean;
+  /** the first reason the broker would refuse it */
+  error?: string;
+  symbol: string;
+  side: OrderRequest['side'];
+  type: OrderRequest['type'];
+  qty?: number;
+  leverage?: number;
+  /** the price the checks used: the touch for a market order, else the limit / trigger */
+  refPrice?: number;
+  quoteTime?: number;
+  quoteSource?: string;
+  syntheticSpread?: boolean;
+  marketOpen: boolean;
+  rulesEnabled: boolean;
+  equity: number;
+  freeMargin: number;
+  notionalUsd?: number;
+  marginUsd?: number;
+  riskUsd?: number;
+  riskPct?: number;
+  rr?: number;
+  estCostUsd?: number;
+  estSpreadUsd?: number;
+  estFeeUsd?: number;
+}
+
 export class Broker {
   account: Account;
   orders = new Map<string, Order>();
@@ -215,7 +244,12 @@ export class Broker {
 
   // ---------------------------------------------------------------- orders
 
-  placeOrder(req: OrderRequest): Order {
+  /**
+   * Every check placeOrder runs (size, prices, brackets, margin, PSX, trading rules, participation cap), without
+   * placing anything. Throws OrderError on the first failure. placeOrder and previewOrder share it, so a preview
+   * can never pass an order the broker would refuse.
+   */
+  private validate(req: OrderRequest) {
     const inst = this.inst(req.symbol);
     const t = this.now();
     const qty = roundQty(req.qty, inst.qtyStep);
@@ -260,6 +294,53 @@ export class Broker {
         throw new OrderError(`${qty} is ${((qty / liq.adv) * 100).toFixed(1)}% of ${inst.display}'s average daily volume (${Math.round(liq.adv)}); orders above ${(imp!.maxParticipation * 100).toFixed(0)}% cannot be filled at a sane price. Work it over time with a TWAP/VWAP algo or trade smaller.`);
       }
     }
+    return { inst, t, qty, leverage, q, ref };
+  }
+
+  /**
+   * What an order would do, checked by the same code as placeOrder but with nothing placed: the size, margin,
+   * the risk at the stop, the estimated entry cost, and the first reason the broker would refuse it.
+   */
+  previewOrder(req: OrderRequest): OrderPreview {
+    const inst = this.inst(req.symbol);
+    const sum = this.summary();
+    const base = { symbol: inst.symbol, side: req.side, type: req.type, equity: sum.equity, freeMargin: sum.freeMargin, marketOpen: isMarketOpen(inst.session, this.now()), rulesEnabled: !!this.account.settings.rules?.enabled };
+    const discipline = { ...this.discipline };
+    try {
+      const { qty, leverage, q, ref } = this.validate(req);
+      const notionalUsd = ref !== undefined ? this.notionalUsd(inst, qty, ref) : undefined;
+      const riskUsd = req.stopLoss !== undefined && ref !== undefined ? Math.abs(ref - req.stopLoss) * qty * this.usdPerQuote(inst) : undefined;
+      const rewardUsd = req.takeProfit !== undefined && ref !== undefined ? Math.abs(req.takeProfit - ref) * qty * this.usdPerQuote(inst) : undefined;
+      const spreadUsd = q && q.ask > q.bid ? ((q.ask - q.bid) / 2) * qty * this.usdPerQuote(inst) : undefined;
+      const feeUsd = ref !== undefined ? this.fee(inst, req.side, qty, ref, req.type === 'limit' && !(q && (req.side === 'buy' ? q.ask <= ref : q.bid >= ref)) ? 'maker' : 'taker') : undefined;
+      return {
+        ...base,
+        ok: true,
+        qty,
+        leverage,
+        refPrice: ref,
+        quoteTime: q?.time,
+        quoteSource: q?.source,
+        syntheticSpread: !!q?.synthSpread,
+        notionalUsd,
+        marginUsd: notionalUsd !== undefined ? notionalUsd / leverage : undefined,
+        riskUsd,
+        riskPct: riskUsd !== undefined && sum.equity > 0 ? riskUsd / sum.equity : undefined,
+        rr: riskUsd && rewardUsd !== undefined ? rewardUsd / riskUsd : undefined,
+        estCostUsd: spreadUsd !== undefined || feeUsd !== undefined ? (spreadUsd ?? 0) + (feeUsd ?? 0) : undefined,
+        estSpreadUsd: spreadUsd,
+        estFeeUsd: feeUsd,
+      };
+    } catch (e) {
+      if (!(e instanceof OrderError)) throw e;
+      return { ...base, ok: false, error: e.message };
+    } finally {
+      this.discipline = discipline; // a preview never moves the rules' day counters
+    }
+  }
+
+  placeOrder(req: OrderRequest): Order {
+    const { inst, t, qty, leverage, q } = this.validate(req);
 
     const order: Order = {
       ...req,
