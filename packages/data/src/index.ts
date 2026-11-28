@@ -9,3 +9,4 @@ export * from './history.ts';
 export * from './zip.ts';
 export * from './ticks.ts';
 export * from './sp500.ts';
+export * from './derivatives.ts';

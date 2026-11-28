@@ -126,6 +126,14 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
   Nothing is estimated: a failed feed reports its error instead of a number.
 - **"What applies to me"** filter: set your capital band and the markets you trade, and the library hides the edges you structurally cannot reach (prime brokerage, IPO allocation, institutional basis trades) instead of wasting your attention.
 
+**Options & futures** (top bar *Options*, or `Ctrl K` → *Options & futures*)
+- Live option chains with bid/ask, IV and open interest: Deribit for BTC, ETH, SOL and XRP; Yahoo for any US stock or ETF. Yahoo's IVs are re-solved from the mid using the trailing dividend yield.
+- IV smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure, and a vol surface.
+- Futures curves with basis and annualised carry: Deribit futures and perpetual, and exchange contract months for oil, gas, metals, grains, index, bond and FX futures. Stale prints are flagged.
+- Payoff builder: add legs from the chain with + / −, see P&L at expiry and on any date, net greeks, breakevens and max profit/loss, then paper-trade the whole structure.
+- Paper options on your account: longs are paid in full, shorts carry CBOE / Deribit-style margin with spread offsets, and expiry settles automatically (crypto in cash; stock options deliver 100 shares). Early exercise of American options is not modelled.
+- CLI: `trader options BTC`, `trader smile SPY`, `trader surface ETH`, `trader curve CL`, `trader payoff "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C"`, `trader option-order …`, `trader option-book`.
+
 **Accounts**
 - $10,000 start. Resets are logged so blow-ups stay visible.
 

@@ -1,0 +1,206 @@
+import { describe, expect, it } from 'vitest';
+import { Broker, DEFAULT_SETTINGS, OptionsBook, OrderError, type OptionsMarket } from '../src/index.ts';
+import { type Account, type OptionQuote, nakedMargin, parseOption, resolveInstrument } from '@trader/shared';
+
+const T0 = Date.UTC(2026, 11, 1, 15) / 1000; // 2026-12-01 15:00 UTC
+let n = 0;
+
+function setup(balance = 100_000, opts: { equityFee?: number } = {}) {
+  const account: Account = {
+    id: 'acc1', name: 'Test', mode: 'replay', startingBalance: balance, balance, createdAt: 0,
+    settings: { ...DEFAULT_SETTINGS, slippage: 'off', defaultLeverage: { crypto: 1, forex: 100, stock: 1, commodity: 10 } },
+  };
+  const broker = new Broker({ account }, { instrument: resolveInstrument, rng: () => 0.5, idGen: (p) => `${p}${++n}` });
+  broker.setTime(T0);
+  const quotes = new Map<string, OptionQuote>();
+  const spot = new Map<string, number>();
+  let settle: number | undefined;
+  const market: OptionsMarket = { quote: (s) => quotes.get(s), spot: (u) => spot.get(u), settlement: () => settle };
+  const book = new OptionsBook(broker, market, {}, { equityFeePerContract: opts.equityFee ?? 0.65, idGen: (p) => `${p}${++n}` });
+  const set = (symbol: string, bid: number | null, ask: number | null, mark?: number, iv = 0.5) => {
+    const c = parseOption(symbol)!;
+    quotes.set(symbol, { contract: c, bid, ask, mark: mark ?? (bid !== null && ask !== null ? (bid + ask) / 2 : null), markIv: iv, bidIv: null, askIv: null, underlyingPrice: spot.get(c.underlying) ?? c.strike, indexPrice: spot.get(c.underlying) ?? c.strike, openInterest: 0, volume: 0, source: c.style === 'crypto' ? 'deribit' : 'yahoo', time: T0 });
+  };
+  return { broker, book, set, spot, settleAt: (x: number) => (settle = x) };
+}
+
+const SPY_C600 = 'SPY261218C00600000';
+const SPY_C620 = 'SPY261218C00620000';
+const SPY_P580 = 'SPY261218P00580000';
+const SPY_P560 = 'SPY261218P00560000';
+const BTC_C = 'BTC-25DEC26-60000-C';
+
+describe('options book: accounting and margin', () => {
+  it('a long call costs only the fee in cash, ties up its value as margin, and realises on close', () => {
+    const { broker, book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_C600, 9.9, 10.1);
+    const o = book.placeOrder({ symbol: SPY_C600, side: 'buy', qty: 2 });
+    expect(o.status).toBe('filled');
+    expect(o.fillPrice).toBe(10.1);
+    expect(broker.account.balance).toBeCloseTo(100_000 - 1.3, 9); // 2 × $0.65
+    const s = broker.summary();
+    expect(s.usedMargin).toBeCloseTo(10 * 200, 9); // mark value of 2 contracts
+    expect(s.unrealizedPnl).toBeCloseTo((10 - 10.1) * 200, 9);
+    set(SPY_C600, 14.9, 15.1);
+    expect(broker.summary().unrealizedPnl).toBeCloseTo((15 - 10.1) * 200, 9);
+    book.closePosition(SPY_C600);
+    expect(book.positions.size).toBe(0);
+    expect(broker.account.balance).toBeCloseTo(100_000 - 2.6 + (14.9 - 10.1) * 200, 9);
+    expect(broker.summary().usedMargin).toBe(0);
+  });
+
+  it('a naked short put uses the CBOE formula, and is refused when margin runs out', () => {
+    const { broker, book, set, spot } = setup(15_000);
+    spot.set('SPY', 600);
+    set(SPY_P580, 4.9, 5.1);
+    book.placeOrder({ symbol: SPY_P580, side: 'sell', qty: 1 });
+    expect(broker.summary().usedMargin).toBeCloseTo(nakedMargin({ type: 'put', strike: 580, style: 'equity' }, 600, 5) * 100, 6);
+    expect(() => book.placeOrder({ symbol: SPY_P580, side: 'sell', qty: 10 })).toThrow(OrderError);
+    expect(book.positions.get(SPY_P580)!.qty).toBe(-1);
+  });
+
+  it('a credit spread needs only its width minus the credit, not two naked legs', () => {
+    const { broker, book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_P580, 5, 5);
+    set(SPY_P560, 2, 2);
+    book.placeOrder({ symbol: SPY_P580, side: 'sell', qty: 1 });
+    book.placeOrder({ symbol: SPY_P560, side: 'buy', qty: 1 });
+    expect(broker.summary().usedMargin).toBeCloseTo((20 - 3) * 100, 6);
+  });
+
+  it('long stock covers a short call', () => {
+    const { broker, book, set, spot } = setup();
+    spot.set('SPY', 600);
+    expect(broker.deliver('SPY', 'buy', 100, 600)).toBe(true);
+    const stockMargin = broker.summary().usedMargin;
+    set(SPY_C620, 3, 3);
+    book.placeOrder({ symbol: SPY_C620, side: 'sell', qty: 1 });
+    expect(broker.summary().usedMargin).toBeCloseTo(stockMargin, 6);
+  });
+
+  it('refuses a market order with no market and rejects expired contracts', () => {
+    const { book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_C600, null, null, 10);
+    expect(() => book.placeOrder({ symbol: SPY_C600, side: 'buy', qty: 1 })).toThrow(/no offer/);
+    expect(() => book.placeOrder({ symbol: 'SPY251219C00600000', side: 'buy', qty: 1 })).toThrow(/expired/);
+    expect(() => book.placeOrder({ symbol: 'NOTANOPTION', side: 'buy', qty: 1 })).toThrow(/not an option/);
+  });
+
+  it('a resting limit fills at its own price once the offer trades through it', () => {
+    const { broker, book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_C600, 9.9, 10.1);
+    const o = book.placeOrder({ symbol: SPY_C600, side: 'buy', qty: 1, type: 'limit', limitPrice: 9.5 });
+    expect(o.status).toBe('open');
+    set(SPY_C600, 9.3, 9.5);
+    book.update();
+    expect(book.positions.has(SPY_C600)).toBe(false); // touching is not trading through
+    set(SPY_C600, 9.2, 9.4);
+    book.update();
+    expect(book.positions.get(SPY_C600)).toMatchObject({ qty: 1, avgPrice: 9.5 });
+    expect(broker.account.balance).toBeCloseTo(100_000 - 0.65, 9);
+  });
+
+  it('charges Deribit-style crypto fees: min(0.03% of underlying, 12.5% of premium)', () => {
+    const { broker, book, set, spot } = setup();
+    spot.set('BTCUSDT', 60000);
+    set(BTC_C, 2990, 3010);
+    book.placeOrder({ symbol: BTC_C, side: 'buy', qty: 0.5 });
+    expect(broker.account.balance).toBeCloseTo(100_000 - Math.min(0.0003 * 60000, 0.125 * 3010) * 0.5, 9);
+  });
+});
+
+describe('options book: expiry', () => {
+  it('crypto options cash-settle at the settlement price', () => {
+    const { broker, book, set, spot, settleAt } = setup();
+    spot.set('BTCUSDT', 60000);
+    set(BTC_C, 3000, 3000);
+    book.placeOrder({ symbol: BTC_C, side: 'buy', qty: 1 });
+    const afterFee = broker.account.balance;
+    settleAt(65000);
+    broker.setTime(parseOption(BTC_C)!.expiry);
+    book.update();
+    expect(book.positions.size).toBe(0);
+    expect(broker.account.balance).toBeCloseTo(afterFee + (5000 - 3000), 9);
+    expect(book.fills.at(-1)).toMatchObject({ kind: 'expiry', price: 5000 });
+  });
+
+  it('an in-the-money equity call is exercised into 100 shares at the strike', () => {
+    const { broker, book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_C600, 10, 10);
+    book.placeOrder({ symbol: SPY_C600, side: 'buy', qty: 1 });
+    const afterFee = broker.account.balance;
+    spot.set('SPY', 630);
+    broker.setTime(parseOption(SPY_C600)!.expiry);
+    book.update();
+    expect(book.positions.size).toBe(0);
+    const stock = broker.positions.get('SPY')!;
+    expect(stock).toMatchObject({ qty: 100, avgPrice: 600 });
+    // the premium is spent; the stock carries the intrinsic as unrealised P&L once marked at 630
+    expect(broker.account.balance).toBeLessThanOrEqual(afterFee - 1000 + 1e-6);
+    expect(book.fills.at(-1)!.kind).toBe('exercise');
+  });
+
+  it('a short put in the money is assigned; out of the money it expires worthless and keeps the premium', () => {
+    const { broker, book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_P580, 5, 5);
+    set(SPY_P560, 2, 2);
+    book.placeOrder({ symbol: SPY_P580, side: 'sell', qty: 1 });
+    book.placeOrder({ symbol: SPY_P560, side: 'sell', qty: 1 });
+    const cash = broker.account.balance;
+    spot.set('SPY', 570);
+    broker.setTime(parseOption(SPY_P580)!.expiry);
+    book.update();
+    expect(broker.positions.get('SPY')).toMatchObject({ qty: 100, avgPrice: 580 }); // assigned on the 580
+    expect(book.fills.filter((f) => f.kind === 'assignment')).toHaveLength(1);
+    expect(book.fills.filter((f) => f.symbol === SPY_P560).at(-1)!.kind).toBe('expiry');
+    expect(broker.account.balance).toBeGreaterThanOrEqual(cash + 500 + 200 - 1); // both premiums kept (less stock fees)
+  });
+});
+
+describe('options book: risk', () => {
+  it('stops out option positions worst-first when the account margin level breaks', () => {
+    const { broker, book, set, spot } = setup(12_000); // naked 620 call at S=600 needs ~$10.3k
+    spot.set('SPY', 600);
+    set(SPY_C620, 2.9, 3.1);
+    book.placeOrder({ symbol: SPY_C620, side: 'sell', qty: 1 });
+    // a rally makes the short call deep in the money
+    spot.set('SPY', 700);
+    set(SPY_C620, 79, 81);
+    book.update();
+    expect(book.positions.size).toBe(0);
+    expect(book.fills.at(-1)!.kind).toBe('liquidation');
+  });
+
+  it('an account reset clears the options book too', () => {
+    const { broker, book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_C600, 10, 10);
+    book.placeOrder({ symbol: SPY_C600, side: 'buy', qty: 1 });
+    broker.reset();
+    expect(book.positions.size).toBe(0);
+    expect(broker.summary()).toMatchObject({ usedMargin: 0, balance: 100_000 });
+  });
+
+  it('serialises and restores, re-attaching to the broker', () => {
+    const { broker, book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_C600, 10, 10);
+    book.placeOrder({ symbol: SPY_C600, side: 'buy', qty: 3 });
+    book.placeOrder({ symbol: SPY_C620, side: 'buy', qty: 1, type: 'limit', limitPrice: 1 });
+    const state = JSON.parse(JSON.stringify(book.serialize()));
+    book.detach();
+    expect(broker.summary().usedMargin).toBe(0);
+    const again = new OptionsBook(broker, { quote: () => undefined, spot: () => 600 }, state);
+    expect(again.positions.get(SPY_C600)!.qty).toBe(3);
+    expect(again.orders.size).toBe(1);
+    expect(broker.summary().usedMargin).toBeGreaterThan(0); // marked by the model without quotes
+    expect(again.greeks()[0]).toMatchObject({ underlying: 'SPY' });
+    expect(again.greeks()[0].delta).toBeGreaterThan(100); // 3 contracts ≈ 0.5 delta × 300
+  });
+});
