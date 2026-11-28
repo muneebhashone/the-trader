@@ -89,7 +89,7 @@ export async function loadUserStrategies(dir: string): Promise<{ strategies: Str
     if (!/\.(ts|js|mjs|py)$/.test(f) || f.endsWith('.d.ts') || f.startsWith('_')) continue;
     const file = path.join(dir, f);
     try {
-      if (f.endsWith('.py')) { strategies.push(loadPythonStrategy(file)); continue; }
+      if (f.endsWith('.py')) { strategies.push({ ...loadPythonStrategy(file), source: file }); continue; }
       const mod = await import(pathToFileURL(file).href + `?t=${fs.statSync(file).mtimeMs}`);
       const s = mod.default ?? mod.strategy;
       if (isPortfolioStrategy(s)) {
@@ -105,21 +105,22 @@ export async function loadUserStrategies(dir: string): Promise<{ strategies: Str
   return { strategies, portfolios, errors };
 }
 
-export async function allStrategies(userDir?: string) {
-  const user = userDir ? await loadUserStrategies(userDir) : { strategies: [], portfolios: [], errors: [] };
+export async function allStrategies(userDir?: string | string[]) {
+  const users = await Promise.all((Array.isArray(userDir) ? userDir : userDir ? [userDir] : []).map(loadUserStrategies));
+  const user = { strategies: users.flatMap(x => x.strategies), errors: users.flatMap(x => x.errors) };
   const byName = new Map<string, Strategy & { builtin?: boolean }>();
   for (const s of BUILTIN_STRATEGIES) byName.set(s.name, { ...s, builtin: true });
   for (const s of user.strategies) byName.set(s.name, s); // a user strategy may shadow a built-in
   return { strategies: [...byName.values()], errors: user.errors };
 }
 
-export async function findStrategy(name: string, userDir?: string): Promise<Strategy> {
+export async function findStrategy(name: string, userDir?: string | string[]): Promise<Strategy> {
   if (/[\\/]|\.(ts|js|mjs|py)$/.test(name) && fs.existsSync(name)) {
-    if (name.endsWith('.py')) return loadPythonStrategy(path.resolve(name));
-    const mod = await import(pathToFileURL(path.resolve(name)).href);
+    if (name.endsWith('.py')) return { ...loadPythonStrategy(path.resolve(name)), source: path.resolve(name) };
+    const mod = await import(pathToFileURL(path.resolve(name)).href + `?t=${fs.statSync(name).mtimeMs}`);
     const s = mod.default ?? mod.strategy;
     if (!isStrategy(s)) throw new Error(`${name}: no default export with { name, params, onBar }`);
-    return s;
+    return { ...s, source: path.resolve(name) } as Strategy;
   }
   const { strategies, errors } = await allStrategies(userDir);
   const s = strategies.find((x) => x.name === name);
@@ -188,15 +189,23 @@ export function lookaheadAudit(candles: Candle[], strategy: Strategy<any>, opts:
   return { ok: mismatches.length === 0, checked, mismatches: mismatches.slice(0, 10) };
 }
 
-export async function allPortfolioStrategies(userDir?: string) {
-  const user = userDir ? await loadUserStrategies(userDir) : { strategies: [], portfolios: [], errors: [] };
+export async function allPortfolioStrategies(userDir?: string | string[]) {
+  const users = await Promise.all((Array.isArray(userDir) ? userDir : userDir ? [userDir] : []).map(loadUserStrategies));
+  const user = { portfolios: users.flatMap(x => x.portfolios), errors: users.flatMap(x => x.errors) };
   const byName = new Map<string, PortfolioStrategy & { builtin?: boolean }>();
   for (const s of BUILTIN_PORTFOLIO_STRATEGIES) byName.set(s.name, { ...s, builtin: true });
   for (const s of user.portfolios) byName.set(s.name, s);
   return { strategies: [...byName.values()], errors: user.errors };
 }
 
-export async function findPortfolioStrategy(name: string, userDir?: string): Promise<PortfolioStrategy> {
+export async function findPortfolioStrategy(name: string, userDir?: string | string[]): Promise<PortfolioStrategy> {
+  if (/[\\/]|\.(ts|js|mjs)$/.test(name) && fs.existsSync(name)) {
+    const file = path.resolve(name);
+    const mod = await import(pathToFileURL(file).href + `?t=${fs.statSync(file).mtimeMs}`);
+    const s = mod.default ?? mod.strategy;
+    if (!isPortfolioStrategy(s)) throw new Error(`${file}: not a portfolio strategy`);
+    return { ...s, source: file };
+  }
   const { strategies } = await allPortfolioStrategies(userDir);
   const s = strategies.find((x) => x.name === name);
   if (!s) throw new Error(`unknown portfolio strategy "${name}". Available: ${strategies.map((x) => x.name).join(', ')}`);

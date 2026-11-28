@@ -223,6 +223,12 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       perp: z.boolean().optional().describe('crypto as the perpetual swap with real funding history'),
       magnify: z.string().optional().describe('lower timeframe for the bar magnifier, e.g. 5m'),
       maxTrials: z.number().int().optional(),
+      minTrades: z.number().int().min(0).optional(),
+      maxDrawdown: z.number().min(0).optional().describe('Maximum drawdown fraction, e.g. 0.2 = 20%.'),
+      oosFraction: z.number().min(0).max(1).optional(),
+      anchored: z.boolean().optional(),
+      purge: z.number().int().min(0).optional(),
+      embargo: z.number().min(0).max(1).optional(),
       includeTrades: z.boolean().default(false),
     },
     { readOnlyHint: false, openWorldHint: true, idempotentHint: true },
@@ -238,6 +244,9 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   tool('research_runs', 'Recorded Lab runs (newest first): id, mode, strategy, symbols, range, code commit and hash, data and result hashes, headline numbers. Cite the run id in any research memo.', { limit: z.number().int().max(300).default(20) }, RO, async ({ limit }) =>
     text(envelope('GET /api/lab-runs', await api.get('lab-runs', { limit }))),
   );
+  tool('research_walkforward', 'Walk-forward optimisation with optional trade-count and drawdown filters.', {
+    strategy: z.string(), symbol: z.string().optional(), universe: z.string().optional(), tf: z.string().default('1d'), from: z.string().optional(), to: z.string().optional(), params: z.record(z.string(), z.number()).optional(), optimize: z.array(z.string()).optional(), objective: z.enum(['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor']).optional(), folds: z.number().int().optional(), oosFraction: z.number().min(0).max(1).optional(), anchored: z.boolean().optional(), minTrades: z.number().int().min(0).optional(), maxDrawdown: z.number().min(0).optional(), maxTrials: z.number().int().optional(), perp: z.boolean().optional(), calibrated: z.boolean().optional(),
+  }, { readOnlyHint: false, openWorldHint: true, idempotentHint: true }, async ({ from, to, ...args }) => text(envelope('POST /api/backtest (walkforward)', await api.post('backtest', { ...args, mode: args.universe ? 'portfolio-walkforward' : 'walkforward', from: toUnix(from), to: toUnix(to) }, 600_000), { drop: ['candles', 'plots', 'trades'], max: 60 })));
   tool(
     'research_replay',
     'Re-run a recorded Lab run from its stored data snapshot and check the result matches bit for bit; if not, says whether the code changed since. Use it to prove a result before relying on it.',

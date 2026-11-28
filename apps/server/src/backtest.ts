@@ -10,6 +10,7 @@ import {
   loadCsv,
   loadStrategyAssets,
   findStrategy,
+  findPortfolioStrategy,
   type Objective,
   OBJECTIVES,
   type Params,
@@ -22,7 +23,7 @@ import {
 } from '@trader/backtest';
 import { dividendsFor, type FinancingData, historicalFinancing, type MarketHub } from '@trader/data';
 import { type Candle, type Instrument, isValidTf, resolveInstrument, tfSeconds } from '@trader/shared';
-import { STRATEGY_DIR } from './paths.ts';
+import { STRATEGY_DIRS } from './paths.ts';
 import * as repo from './repo.ts';
 import { priorTrials, recordTrials } from './trials-ledger.ts';
 import { PIT_UNIVERSES, isPitSpec, resolvePitUniverse } from './pit-universe.ts';
@@ -47,7 +48,8 @@ export interface BacktestJob {
   dividends?: { exTime: number; amount: number }[];
   dividendsBySymbol?: Record<string, { exTime: number; amount: number }[]>;
   strategy: string;
-  strategyDir: string;
+  strategyDir: string | string[];
+  strategyPath?: string;
   symbol: string;
   tf: string;
   params: Params;
@@ -118,10 +120,11 @@ export class BacktestService {
   ) {}
 
   async strategies() {
-    const { strategies, errors } = await allStrategies(STRATEGY_DIR);
-    const portfolios = await allPortfolioStrategies(STRATEGY_DIR);
+    const { strategies, errors } = await allStrategies(STRATEGY_DIRS);
+    const portfolios = await allPortfolioStrategies(STRATEGY_DIRS);
     return {
-      dir: STRATEGY_DIR,
+      dir: STRATEGY_DIRS[0],
+      dirs: STRATEGY_DIRS,
       errors,
       objectives: OBJECTIVES,
       strategies: strategies.map((s) => ({ name: s.name, description: s.description, builtin: !!(s as any).builtin, params: s.params })),
@@ -140,6 +143,7 @@ export class BacktestService {
   }
 
   private async runPortfolio(req: BacktestRequest, id: string, mode: BacktestJob['mode'], tf: string) {
+    const selectedStrategy = await findPortfolioStrategy(req.strategy, STRATEGY_DIRS);
     const pitSpec = isPitSpec(req.universe ?? '');
     if (pitSpec && req.from === undefined) req.from = Date.UTC(2008, 0, 1) / 1000;
     const pit = pitSpec ? await resolvePitUniverse(req.universe!, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
@@ -197,7 +201,7 @@ export class BacktestService {
       }
     let space: SearchSpace | undefined;
     if (mode !== 'portfolio') {
-      const { strategies } = await allPortfolioStrategies(STRATEGY_DIR);
+      const { strategies } = await allPortfolioStrategies(STRATEGY_DIRS);
       const st = strategies.find((x) => x.name === req.strategy);
       if (!st) throw new Error(`unknown portfolio strategy ${req.strategy}`);
       space = gridFromSpecs(st, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
@@ -205,7 +209,8 @@ export class BacktestService {
     const job: BacktestJob = {
       mode,
       strategy: req.strategy,
-      strategyDir: STRATEGY_DIR,
+      strategyDir: STRATEGY_DIRS,
+      strategyPath: selectedStrategy.source,
       symbol: '',
       tf,
       params: req.params ?? {},
@@ -301,7 +306,7 @@ export class BacktestService {
     const own = req.data ? loadCsv(req.data.path, tf) : undefined;
     const { candles, sources } = own ? { candles: own.candles.filter(c => (req.from === undefined || c.time >= req.from) && (req.to === undefined || c.time <= req.to)), sources: [own.source] } : await loadHistory(fetch, inst.symbol, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 5000 : undefined });
     if (candles.length < (own ? 2 : 50)) throw new Error(`only ${candles.length} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
-    const strategy = await findStrategy(req.strategy, STRATEGY_DIR);
+    const strategy = await findStrategy(req.strategy, STRATEGY_DIRS);
     const assets = await loadStrategyAssets(fetch, strategy, tf, candles);
     let magnifier: Candle[] | undefined;
     if (req.magnify) {
@@ -310,7 +315,7 @@ export class BacktestService {
     }
     let space: SearchSpace | undefined;
     if (mode !== 'backtest') {
-      const { strategies } = await allStrategies(STRATEGY_DIR);
+      const { strategies } = await allStrategies(STRATEGY_DIRS);
       const s = strategies.find((x) => x.name === req.strategy);
       if (!s) throw new Error(`unknown strategy ${req.strategy}`);
       space = gridFromSpecs(s, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
@@ -326,7 +331,8 @@ export class BacktestService {
       financing,
       dividends,
       strategy: req.strategy,
-      strategyDir: STRATEGY_DIR,
+      strategyDir: STRATEGY_DIRS,
+      strategyPath: (strategy as { source?: string }).source,
       symbol: inst.symbol,
       tf,
       params: req.params ?? {},

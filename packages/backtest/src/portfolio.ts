@@ -13,7 +13,7 @@
  *   - Equity is marked from the last real quote of every holding (stale marks are not refreshed).
  */
 import { Broker, DEFAULT_SETTINGS, OrderError } from '@trader/engine';
-import { type Account, type Candle, type Instrument, type Quote, barPath, resolveInstrument, tfSeconds } from '@trader/shared';
+import { type Account, type Candle, type Instrument, type Quote, barPath, nextFunding, resolveInstrument, tfSeconds } from '@trader/shared';
 import { computeMetrics, liquidityModel } from './engine.ts';
 import { seriesView } from './series.ts';
 import type { BacktestConfig, BacktestMetrics, BacktestTrade, EquityPoint, Indicators, ParamSpec, Params } from './types.ts';
@@ -425,16 +425,36 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   // ---- timeline
   const times = [...new Set(symbols.flatMap((s) => data[s].map((c) => c.time)))].sort((a, b) => a - b);
   const index = new Map(symbols.map((s) => [s, new Map(data[s].map((c, i) => [c.time, i]))]));
+  const holdUnits = new Map<string, number>();
+  const holdCash = { v: cfg.balance };
+  const holdNextFunding = new Map<string, number>();
+  const missingHoldFunding = new Set<string>();
+  const pitFundingPerUnit = new Map<string, number>();
+  const fundingAfter = (inst: Instrument, t: number) => {
+    const interval = inst.fundingIntervalSec ?? 28800, anchor = inst.nextFundingTime;
+    if (anchor === undefined) return nextFunding(t);
+    return anchor > t ? anchor - Math.floor((anchor - t - 1) / interval) * interval : anchor + (Math.floor((t - anchor) / interval) + 1) * interval;
+  };
   const spreadOf = (i: Instrument) => opts.config?.spread ?? i.defaultSpread;
   const tick = (s: string, price: number, time: number, kind: 'open' | 'path') => {
     const sp = spreadOf(insts.get(s)!);
+    const inst = insts.get(s)!;
+    const units = holdUnits.get(s);
+    let next = holdNextFunding.get(s);
+    if (units && next !== undefined) while (next <= time) {
+      const rate = opts.financing?.[s]?.at(next)?.fundingRate;
+      if (rate === undefined) missingHoldFunding.add(s);
+      const cost = Math.max(0, price - sp / 2) * (rate ?? inst.fundingRate ?? 0);
+      if (pit) pitFundingPerUnit.set(s, (pitFundingPerUnit.get(s) ?? 0) + cost);
+      else holdCash.v -= units * cost * broker.usdPerQuote(inst);
+      next = fundingAfter(inst, next);
+      holdNextFunding.set(s, next);
+    }
     const q: Quote = { symbol: s, bid: price - sp / 2, ask: price + sp / 2, last: price, time, kind, synthSpread: true };
     broker.onQuote(q);
   };
 
   const equity: EquityPoint[] = [];
-  const holdUnits = new Map<string, number>();
-  const holdCash = { v: cfg.balance };
   const divs = new Map(symbols.map((s) => [s, opts.config?.dividends === false ? [] : [...(opts.dividends?.[s] ?? [])].sort((a, b) => a.exTime - b.exTime)]));
   const divPtr = new Map(symbols.map((s) => [s, 0]));
   let divCash = 0;
@@ -445,6 +465,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   let pitHold: number | undefined;
   for (let ti = 0; ti < times.length; ti++) {
     const t = times[ti];
+    pitFundingPerUnit.clear();
     decisionBarTime = t;
     now = t;
     // conversion rates: the latest close strictly before t (known at t), as a quote
@@ -523,6 +544,9 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
         const alloc = cfg.balance / symbols.length;
         holdCash.v -= alloc;
         holdUnits.set(s, alloc / c.close);
+        const inst = insts.get(s)!;
+        if (cfg.financing && inst.perp && inst.financing === 'funding') holdNextFunding.set(s, fundingAfter(inst, t + 0.99 * tfSec));
+        if (cfg.financing && inst.perp && inst.financing === 'funding' && !opts.financing?.[s]) missingHoldFunding.add(s);
       }
     }
     // a holding that dropped out of the index is sold at its next open, rebalance day or not
@@ -541,7 +565,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
         if (i > 0 && isMember(s, t)) {
           const prev = data[s][i - 1].close;
           if (prev > 0) {
-            sum += c.close / prev - 1;
+            sum += c.close / prev - 1 - (pitFundingPerUnit.get(s) ?? 0) / prev;
             k++;
           }
         }
@@ -594,6 +618,8 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   });
   const missing = symbols.filter((s) => data[s][0].time > t0 + 30 * 86400);
   if (opts.dividends && Object.keys(opts.dividends).length) warnings.push(`Total return: ${divCount} dividend payment(s), ${divCash >= 0 ? '+' : ''}$${divCash.toFixed(2)} before tax; the equal-weight hold reinvests them.`);
+  if (missingHoldFunding.size) warnings.push(`Perpetual hold funding history unavailable for ${[...missingHoldFunding].join(', ')}; the benchmark uses fallback rates (zero if absent).`);
+  if ([...insts.values()].some(i => i.perp && i.financing === 'funding') && cfg.financing) warnings.push('Perpetual benchmark pays funding; non-PIT hold uses fixed units and pays from cash without liquidation.');
   if (pit) {
     warnings.push(`Point-in-time universe (${pit.source}): only index members at each date could be held; the benchmark is the equal-weight index of members with data.`);
     if (forcedExits) warnings.push(`${forcedExits} holding(s) were sold because they left the index.`);
