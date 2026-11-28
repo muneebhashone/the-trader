@@ -199,9 +199,9 @@ export class Oms implements RouteGate {
   }
 
   /** RouteGate: audit every outcome. */
-  after(o: VenueOrder, v: Venue, source: 'direct' | 'shadow', r: { fill?: VenueFill; error?: string }) {
+  after(o: VenueOrder, v: Venue, source: 'direct' | 'shadow', r: { fill?: VenueFill; error?: string; note?: string }) {
     this.posCache.delete(v.id);
-    this.audit({ venue: v, action: 'submit', ok: !r.error, symbol: o.symbol, clientId: o.clientId, venueOrderId: r.fill?.id, request: { ...o, source }, response: r.fill ? { ...r.fill, raw: undefined } : undefined, error: r.error });
+    this.audit({ venue: v, action: 'submit', ok: !r.error, symbol: o.symbol, clientId: o.clientId, venueOrderId: r.fill?.id, request: { ...o, source }, response: r.fill ? { ...r.fill, raw: undefined, ...(r.note ? { note: r.note } : {}) } : undefined, error: r.error });
     if (r.error) void this.deps.alerts.send('warn', `${v.id} rejected an order`, `${o.side} ${o.qty} ${o.symbol}: ${r.error}`);
   }
 
