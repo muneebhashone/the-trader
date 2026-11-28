@@ -113,7 +113,7 @@ export interface Trial {
 export interface OptimizeOptions extends RunOptions {
   objective?: Objective;
   space?: SearchSpace;
-  /** a set with fewer trades than this is ranked last (default 30) */
+  /** minimum activity; default scales with sample duration */
   minTrades?: number;
   /** cap on the number of backtests; a bigger grid is sampled at random (seeded) */
   maxTrials?: number;
@@ -128,9 +128,24 @@ export interface OptimizeOptions extends RunOptions {
   priorTrials?: TrialStats;
 }
 
+/** One common activity rule for full samples and each walk-forward training window. */
+export interface SelectionRule {
+  minTrades: number;
+  maxDrawdown: number | null;
+  activity: 'closed trades' | 'orders';
+  basis: 'user' | 'sample duration';
+  sampleYears: number;
+  explanation: string;
+}
+export function selectionRuleFor(times: number[], minTrades: number | undefined, maxDrawdown: number | undefined, activity: SelectionRule['activity']): SelectionRule {
+  const sampleYears = times.length > 1 ? Math.max(0, (times[times.length - 1] - times[0]) / (365.25 * 86400)) : 0;
+  const minimum = minTrades ?? Math.max(5, Math.ceil(3 * sampleYears));
+  return { minTrades: minimum, maxDrawdown: maxDrawdown ?? null, activity, basis: minTrades === undefined ? 'sample duration' : 'user', sampleYears, explanation: minTrades === undefined ? `Default: max(5, ceil(3 ${activity} per year × ${sampleYears.toFixed(2)} sample years)); a low-turnover screening heuristic, not evidence of significance.` : `User-specified minimum of ${minimum} ${activity}.` };
+}
+
 export interface OptimizeResult<R extends Scored = BacktestResult> {
   objective: Objective;
-  selectionRule: { minTrades: number; maxDrawdown: number | null; activity: 'closed trades' | 'orders' };
+  selectionRule: SelectionRule;
   trials: Trial[];
   tested: number;
   gridSize: number;
@@ -153,24 +168,25 @@ export interface OptimizeResult<R extends Scored = BacktestResult> {
 
 export function optimize(candles: Candle[], strategy: Strategy<any>, opts: OptimizeOptions): OptimizeResult {
   const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
-  return search((p, fast) => runBacktest(candles, strategy, { ...opts, params: p, config: { ...opts.config, fast: fast || opts.config?.fast } }), { ...opts, space });
+  return search((p, fast) => runBacktest(candles, strategy, { ...opts, params: p, config: { ...opts.config, fast: fast || opts.config?.fast } }), { ...opts, space, selectionRule: selectionRuleFor(candles.slice(Math.max(0, opts.config?.tradeFrom ?? 0)).map(c => c.time), opts.minTrades, opts.maxDrawdown, 'closed trades') });
 }
 
-export interface PortfolioOptimizeOptions extends PortfolioOptions, Omit<SearchOptions, 'space'> {
+export interface PortfolioOptimizeOptions extends PortfolioOptions, Omit<SearchOptions, 'space' | 'selectionRule'> {
   space?: SearchSpace;
 }
 
 export function optimizePortfolio(data: Record<string, Candle[]>, strategy: PortfolioStrategy<any>, opts: PortfolioOptimizeOptions): OptimizeResult<PortfolioResult> {
   const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
-  return search((p, fast) => runPortfolioBacktest(data, strategy, { ...opts, onProgress: undefined, params: p, config: { ...opts.config, fast: fast || opts.config?.fast } }), { ...opts, space });
+  const times = [...new Set(Object.values(data).flatMap(cs => cs.map(c => c.time)))].sort((a, b) => a - b).filter(t => t >= (opts.config?.tradeFrom ?? 0));
+  return search((p, fast) => runPortfolioBacktest(data, strategy, { ...opts, onProgress: undefined, params: p, config: { ...opts.config, fast: fast || opts.config?.fast } }), { ...opts, space, selectionRule: selectionRuleFor(times, opts.minTrades, opts.maxDrawdown, 'orders') });
 }
 
-type SearchOptions = Pick<OptimizeOptions, 'objective' | 'minTrades' | 'maxTrials' | 'maxDrawdown' | 'onProgress' | 'seed' | 'priorTrials'> & { space: SearchSpace };
+type SearchOptions = Pick<OptimizeOptions, 'objective' | 'minTrades' | 'maxTrials' | 'maxDrawdown' | 'onProgress' | 'seed' | 'priorTrials'> & { space: SearchSpace; selectionRule: SelectionRule };
 
 /** The search itself, independent of what is being backtested. */
 function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: SearchOptions): OptimizeResult<R> {
   const objective = opts.objective ?? 'sharpe';
-  const minTrades = opts.minTrades ?? 30;
+  const minTrades = opts.selectionRule.minTrades;
   const space = opts.space;
   const gridSize = spaceSize(space);
   const maxTrials = opts.maxTrials ?? 2000;
@@ -186,7 +202,6 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
     sets = sets.slice(0, maxTrials);
   }
   const trials: Trial[] = [];
-  let activityUnit: 'closed trades' | 'orders' = 'closed trades';
   sets.forEach((p, k) => {
     let r: R;
     try {
@@ -194,7 +209,6 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
     } catch {
       return;
     }
-    if (r.activity !== undefined) activityUnit = 'orders';
     const m = r.metrics;
     const valid = (r.activity ?? m.trades) >= minTrades && (opts.maxDrawdown === undefined || m.maxDrawdown <= opts.maxDrawdown);
     const s = score(m, objective);
@@ -219,9 +233,9 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
   let luck = 0;
   let plateau: number | null = null;
   const active = trials.filter((t) => t.trades > 0 && Number.isFinite(t.srBar));
-  const trialStats = statsOf(active.map((t) => t.srBar));
+  const trialStats = best ? statsOf(active.map((t) => t.srBar)) : emptyStats();
   const prior = opts.priorTrials && opts.priorTrials.n > 0 ? opts.priorTrials : undefined;
-  const N = trials.length + (prior?.n ?? 0);
+  const N = (best ? trials.length : 0) + (prior?.n ?? 0);
   if (best) {
     bestResult = run(best.params, false);
     // variance of trial Sharpes across every trial on this data, this run's and earlier runs'
@@ -232,9 +246,9 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
     luck = expectedMaxSharpe(N, srVar) * Math.sqrt(bestResult.metrics.barsPerYear);
     plateau = plateauScore(best, trials, space);
   }
-  let verdict = verdictOf(best, dsr, plateau);
-  if (prior) verdict = `Deflated against all ${N} trials run on this data so far (${prior.n} in earlier runs, ${trials.length} now). ` + verdict;
-  return { objective, selectionRule: { minTrades, maxDrawdown: opts.maxDrawdown ?? null, activity: activityUnit }, trials, tested: trials.length, gridSize, best, bestResult, deflatedSharpe: dsr, luckSharpe: luck, plateau, verdict, trialStats, priorTrials: prior?.n ?? 0, cumulativeTrials: N };
+  let verdict = best ? verdictOf(best, dsr, plateau) : `No configuration passed the ${minTrades} ${opts.selectionRule.activity} minimum${opts.maxDrawdown === undefined ? '' : ` and maximum drawdown ${(opts.maxDrawdown * 100).toFixed(1)}%`}; no trials were added to the ledger. Lower minTrades or loosen maxDrawdown, or use a longer sample.`;
+  if (prior && best) verdict = `Deflated against all ${N} trials run on this data so far (${prior.n} in earlier runs, ${trials.length} now). ` + verdict;
+  return { objective, selectionRule: opts.selectionRule, trials, tested: trials.length, gridSize, best, bestResult, deflatedSharpe: dsr, luckSharpe: luck, plateau, verdict, trialStats, priorTrials: prior?.n ?? 0, cumulativeTrials: N };
 }
 
 /** Neighbours = sets one grid step away in exactly one parameter. */
@@ -292,10 +306,12 @@ export interface Fold {
   isScore: number | null;
   isReturnAnn: number | null;
   oos: BacktestMetrics | null;
+  selectionRule: SelectionRule;
 }
 
 export interface WalkForwardResult {
   objective: Objective;
+  selectionRule: string;
   folds: Fold[];
   /** out-of-sample equity, stitched by compounding each fold's returns */
   equity: { time: number; equity: number }[];
@@ -358,7 +374,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
     const isFrom = opts.anchored ? 0 : Math.max(0, isTo - L + 1 - warm);
     const opt = a.optimizeOn(isFrom, isTo, Math.min(isFrom + warm, isTo));
     trialStats = mergeStats(trialStats, opt.trialStats);
-    const fold: Fold = { fold: f + 1, isFrom: a.timeAt(isFrom), isTo: a.timeAt(isTo), oosFrom: a.timeAt(oosFrom), oosTo: a.timeAt(oosTo), params: opt.best?.params ?? null, isScore: opt.best?.score ?? null, isReturnAnn: null, oos: null };
+    const fold: Fold = { fold: f + 1, isFrom: a.timeAt(isFrom), isTo: a.timeAt(isTo), oosFrom: a.timeAt(oosFrom), oosTo: a.timeAt(oosTo), params: opt.best?.params ?? null, isScore: opt.best?.score ?? null, isReturnAnn: null, oos: null, selectionRule: opt.selectionRule };
     if (opt.best && opt.bestResult) {
       anyValid = true;
       fold.isReturnAnn = opt.bestResult.metrics.cagr;
@@ -398,6 +414,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
   const churn = keys.length > 1 ? changes / (keys.length - 1) : 0;
   const res: WalkForwardResult = {
     objective,
+    selectionRule: 'Each fold applies its selectionRule to its own training window; default max(5, ceil(3 activities per sample year)), or the user-specified minimum.',
     folds: out,
     equity: stitched,
     oosReturn: mult - 1,

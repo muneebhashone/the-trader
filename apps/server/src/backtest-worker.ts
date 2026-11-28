@@ -27,6 +27,15 @@ const fin = (f?: FinancingPayload) => (f ? financingFrom(f.data, f.source, f.not
 
 const job = workerData as BacktestJob;
 
+function addWalkForwardHeadline(result: ReturnType<typeof cpcv>, w: ReturnType<typeof walkForward> | null) {
+  if (w?.anyValid) {
+    result.headline.walkForwardOosSharpe = w.oosSharpe;
+    result.headline.walkForwardEfficiency = w.efficiency;
+    result.headline.reasons.push(`Walk-forward OOS Sharpe ${w.oosSharpe.toFixed(2)}; efficiency ${w.efficiency === null ? 'unavailable' : w.efficiency.toFixed(2)}.`);
+  } else result.headline.reasons.push(w ? 'Walk-forward OOS Sharpe unavailable: no training fold passed the activity/drawdown filters.' : 'Walk-forward OOS Sharpe unavailable in this request; run research_walkforward separately.');
+}
+
+
 async function portfolio() {
   const strategy = await findPortfolioStrategy(job.strategyPath ?? job.strategy, job.strategyDir);
   const progress = (d: number, t: number) => parentPort?.postMessage({ progress: { done: d, total: t } });
@@ -54,7 +63,9 @@ async function portfolio() {
     if (cheap) try { w = walkForwardPortfolio(data, strategy, { ...opt, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
     const result = cpcvPortfolio(data, strategy, { ...opt, priorTrials: w?.trialStats ? mergeStats(job.priorTrials ?? { n: 0, sum: 0, sumSq: 0 }, w.trialStats) : job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
     result.walkForward = w ? { oosSharpe: w.oosSharpe, efficiency: w.efficiency, oosTrades: w.oosTrades, anyValid: w.anyValid } : null;
-    if (w?.trialStats) result.trialStats = mergeStats(result.trialStats, w.trialStats);
+    if (!result.best) result.cumulativeTrials = job.priorTrials?.n ?? 0;
+    if (result.best && w?.trialStats) result.trialStats = mergeStats(result.trialStats, w.trialStats);
+    addWalkForwardHeadline(result, w);
     if (!w) result.warnings.push(`Default walk-forward unavailable: ${walkError ?? 'estimated work exceeds the cheap-run limit'}; run research_walkforward separately.`);
     return { kind: 'cpcv', result };
   }
@@ -88,7 +99,9 @@ async function main() {
     if (cheap) try { w = walkForward(job.candles, strategy, { ...opt, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
     const r = cpcv(job.candles, strategy, { ...opt, priorTrials: w?.trialStats ? mergeStats(job.priorTrials ?? { n: 0, sum: 0, sumSq: 0 }, w.trialStats) : job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
     r.walkForward = w ? { oosSharpe: w.oosSharpe, efficiency: w.efficiency, oosTrades: w.oosTrades, anyValid: w.anyValid } : null;
-    if (w?.trialStats) r.trialStats = mergeStats(r.trialStats, w.trialStats);
+    if (!r.best) r.cumulativeTrials = job.priorTrials?.n ?? 0;
+    if (r.best && w?.trialStats) r.trialStats = mergeStats(r.trialStats, w.trialStats);
+    addWalkForwardHeadline(r, w);
     if (!w) r.warnings.push(`Default walk-forward unavailable: ${walkError ?? 'estimated work exceeds the cheap-run limit'}; run research_walkforward separately.`);
     return { kind: 'cpcv', result: r };
   }
