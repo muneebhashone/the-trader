@@ -1,15 +1,17 @@
 /**
  * Options in the book's VaR by full revaluation, not by delta.
  *
- * Each historical day k gives the underlying a return r_k. Every option leg is repriced at S·(1+r_k), one day
- * closer to expiry, at today's implied vol (sticky-strike), and the change in value is that day's P&L. A
- * delta-only number is reported next to it so the convexity is visible: a short straddle looks flat by delta
- * and is not.
- *
- * What is held fixed, and said: implied vol (free historical IV surfaces don't exist for most of the book), so
- * vega risk is shown as a separate stress (±5 / ±10 vol points, all legs at once), and rates.
+ * Each historical day k gives the underlying a return r_k over a calendar gap g_k (1 day for crypto, 3 over a
+ * weekend for a stock). Every option leg is repriced at S·(1+r_k), g_k days closer to expiry, at today's implied
+ * vol (sticky strike), and the change in value is that scenario's P&L. This is frozen-IV spot-and-time VaR:
+ *   - delta-only VaR is reported beside it, and the time-only P&L (theta over one day) separately, so the gap
+ *     between full and delta-only is not all gamma;
+ *   - implied vol does not move with spot in the scenarios (no free history of IV surfaces for most of the book),
+ *     so a crash comes without its vol spike. Vega is shown as a separate stress (±5 / ±10 vol points);
+ *   - equity legs carry their discrete dividends (escrowed in the tree), crypto legs are priced on the forward
+ *     with b = 0, r = 0, the same as the book's own marks.
  */
-import { americanPrice } from './american.ts';
+import { baw, binomialAmerican } from './american.ts';
 import { bsm } from './options.ts';
 
 export interface OptionRiskLeg {
@@ -25,8 +27,10 @@ export interface OptionRiskLeg {
   S: number;
   sigma: number;
   r: number;
-  /** crypto (European on the forward, b = 0) or equity (American, BAW) */
+  /** crypto (European on the forward, b = 0) or equity (American, BAW / tree with dividends) */
   style: 'crypto' | 'equity';
+  /** equity: cash dividends before expiry, years from now */
+  dividends?: { t: number; amount: number }[];
 }
 
 const DAY_T = 1 / 365;
@@ -36,10 +40,15 @@ export function legValue(leg: OptionRiskLeg, S: number, T: number, sigma: number
   const s = Math.max(sigma, 1e-4);
   if (leg.style === 'crypto') return bsm({ S, K: leg.strike, T: Math.max(T, 0), r: 0, b: 0, sigma: s, type: leg.type }).price;
   if (T <= 0) return Math.max(0, leg.type === 'call' ? S - leg.strike : leg.strike - S);
-  return americanPrice({ type: leg.type, strike: leg.strike }, { S, T, r: leg.r, sigma: s }).price;
+  // time passes by (leg.T − T): dividends move closer by the same amount; paid ones drop out
+  const shift = leg.T - T;
+  const dividends = leg.dividends?.map((d) => ({ t: d.t - shift, amount: d.amount })).filter((d) => d.t > 0 && d.t <= T);
+  const p = { S, K: leg.strike, T, r: leg.r, sigma: s, type: leg.type };
+  // value only (revaluation runs this hundreds of times): BAW, or the Leisen–Reimer tree when a dividend falls before expiry
+  return dividends?.length ? binomialAmerican(p, { steps: 201, dividends }).price : baw(p);
 }
 
-/** One-day P&L of a leg (USD) when the underlying returns `ret`, vol shifted by `dVol` (absolute, 0.05 = 5 points). */
+/** P&L of a leg (USD) when the underlying returns `ret` over `dt` years, vol shifted by `dVol` (0.05 = 5 points). */
 export function legPnl(leg: OptionRiskLeg, ret: number, dVol = 0, dt = DAY_T): number {
   const v0 = legValue(leg, leg.S, leg.T, leg.sigma);
   const v1 = legValue(leg, leg.S * (1 + ret), leg.T - dt, leg.sigma + dVol);

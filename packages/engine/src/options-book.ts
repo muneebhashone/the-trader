@@ -245,7 +245,7 @@ export class OptionsBook {
       const S = q?.underlyingPrice ?? this.spotOf(c);
       if (!S || Math.abs(p.qty) < EPS) continue;
       const crypto = c.style === 'crypto';
-      out.push({ symbol: c.symbol, underlying: c.underlying, type: c.type, strike: c.strike, T: yearsTo(c.expiry, now), units: p.qty * c.multiplier, S, sigma: q?.markIv ?? this.o.fallbackVol, r: crypto ? 0 : this.o.rate, style: crypto ? 'crypto' : 'equity' });
+      out.push({ symbol: c.symbol, underlying: c.underlying, type: c.type, strike: c.strike, T: yearsTo(c.expiry, now), units: p.qty * c.multiplier, S, sigma: q?.markIv ?? this.o.fallbackVol, r: crypto ? 0 : this.o.rate, style: crypto ? 'crypto' : 'equity', dividends: crypto ? undefined : this.dividends(c, now) });
     }
     return out;
   }

@@ -3,6 +3,7 @@
  * performance, Fama–French attribution, tax lots and crisis stress tests. Pure maths lives in @trader/shared;
  * this file loads the inputs (fills, trades, candles, the factor library) and caches the factor data.
  */
+import type { OptionRiskLeg } from '@trader/shared';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -194,7 +195,7 @@ export function accountTax(accountId: string, trades: Trade[], opts: { method?: 
 
 // ---------------------------------------------------------------- stress
 
-export async function positionsStress(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: CandleFetch) {
+export async function positionsStress(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: CandleFetch, options: OptionRiskLeg[] = []) {
   const book: RiskPosition[] = [];
   for (const p of positions) {
     const inst = resolveInstrument(p.symbol);
@@ -207,7 +208,7 @@ export async function positionsStress(positions: { symbol: string; qty: number }
     if (have) have.exposureUsd += x.exposureUsd;
     else book.push({ symbol: sym, exposureUsd: x.exposureUsd });
   }
-  return bookStress(book, equity, fetch);
+  return bookStress(book, equity, fetch, undefined, options);
 }
 
 export { factorAttribution };

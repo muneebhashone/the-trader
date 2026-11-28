@@ -7,10 +7,14 @@
  * free index proxy and are excluded (and listed) when they have no history in a window.
  * The path inside the window is replayed day by day, so the worst peak-to-trough is reported too, not just the
  * end-to-end move.
+ * Options are repriced on that path (full revaluation): spot follows the underlying (or its proxy), time passes by
+ * the calendar days since the window opened, and legs that would have expired settle at intrinsic. Implied vol is
+ * held at today's, which understates a crash for short options (vol spikes with it) — said in the warnings.
  */
 import type { Candle, Instrument } from './types.ts';
 import { resolveInstrument } from './instruments.ts';
 import type { RiskPosition } from './portfolio.ts';
+import { type OptionRiskLeg, legDelta, legValue } from './option-risk.ts';
 
 export interface Crisis {
   id: string;
@@ -101,7 +105,7 @@ function windowPath(c: Map<number, number>, from: number, to: number): { days: n
   return { days, px: days.map((d) => c.get(d)!) };
 }
 
-export function stressTest(book: RiskPosition[], history: Record<string, Candle[]>, equity: number, crises: Crisis[] = CRISES): StressReport {
+export function stressTest(book: RiskPosition[], history: Record<string, Candle[]>, equity: number, crises: Crisis[] = CRISES, options: OptionRiskLeg[] = []): StressReport {
   const closes = Object.fromEntries(Object.entries(history).map(([k, v]) => [k, closesByDay(v)]));
   const results: StressResult[] = [];
   const proxiedAny = new Set<string>();
@@ -139,6 +143,40 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
       if (proxied) proxiedAny.add(`${p.symbol}→${used}`);
       positions.push({ symbol: p.symbol, exposureUsd: p.exposureUsd, used, proxied, ret, pnl: p.exposureUsd * ret });
     }
+    // options, one group per underlying, repriced along the window's path
+    for (const u of [...new Set(options.map((l) => l.underlying))]) {
+      const ls = options.filter((l) => l.underlying === u && l.units !== 0);
+      const label = `${u} options`;
+      const deltaUsd = ls.reduce((a, l) => a + legDelta(l) * l.S, 0);
+      let used: string | null = null;
+      let wp: ReturnType<typeof windowPath> = null;
+      for (const cand of proxyChain(resolveInstrument(u))) {
+        const c = closes[cand];
+        if (!c) continue;
+        wp = windowPath(c, from, to);
+        if (wp) {
+          used = cand;
+          break;
+        }
+      }
+      if (!wp || !used || !ls.length) {
+        missing.push(label);
+        positions.push({ symbol: label, exposureUsd: deltaUsd, used: null, proxied: false, ret: null, pnl: 0 });
+        continue;
+      }
+      const v0 = ls.map((l) => legValue(l, l.S, l.T, l.sigma));
+      const valueAt = (i: number) => {
+        const elapsed = (wp!.days[i] - wp!.days[0]) / 365;
+        const k = wp!.px[i] / wp!.px[0];
+        return ls.reduce((a, l, j) => a + l.units * (legValue(l, l.S * k, Math.max(0, l.T - elapsed), l.sigma) - v0[j]), 0);
+      };
+      const ser = new Map<number, number>();
+      for (let i = 1; i < wp.days.length; i++) ser.set(wp.days[i], valueAt(i));
+      series.push(ser);
+      const proxied = used !== resolveInstrument(u).symbol;
+      if (proxied) proxiedAny.add(`${label}→${used}`);
+      positions.push({ symbol: label, exposureUsd: deltaUsd, used, proxied, ret: wp.px[wp.px.length - 1] / wp.px[0] - 1, pnl: valueAt(wp.days.length - 1) });
+    }
     const pnl = positions.reduce((a, x) => a + x.pnl, 0);
     const days = [...new Set(series.flatMap((m) => [...m.keys()]))].sort((a, b) => a - b);
     const lastV = series.map(() => 0);
@@ -168,6 +206,7 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
   const miss = [...new Set(results.flatMap((r) => r.missing))];
   if (miss.length) warnings.push(`No data or proxy for ${miss.join(', ')} in some windows; they are excluded from those results (not assumed flat).`);
   warnings.push('Paths are close-to-close: intraday lows (e.g. 12 Mar 2020 for crypto) were worse, and margin calls happen intraday.');
+  if (options.length) warnings.push("Options are repriced along each path at today's implied vol. In a real crash vol jumps too, so short options lose more than shown; see the vega stress in the risk report.");
   return { equity, results, warnings };
 }
 
@@ -177,9 +216,11 @@ export async function bookStress(
   equity: number,
   fetch: (symbol: string, tf: string, range: { from?: number; to?: number; limit: number }) => Promise<{ candles: Candle[] }>,
   crises: Crisis[] = CRISES,
+  options: OptionRiskLeg[] = [],
 ): Promise<StressReport> {
   const need = new Set<string>();
   for (const p of book) for (const s of proxyChain(resolveInstrument(p.symbol))) need.add(s);
+  for (const l of options) for (const s of proxyChain(resolveInstrument(l.underlying))) need.add(s);
   const from = Math.min(...crises.map((c) => day(c.from))) * DAY - 30 * DAY;
   const to = Math.max(...crises.map((c) => day(c.to))) * DAY + 10 * DAY;
   const history: Record<string, Candle[]> = {};
@@ -192,5 +233,5 @@ export async function bookStress(
       }
     }),
   );
-  return stressTest(book, history, equity, crises);
+  return stressTest(book, history, equity, crises, options);
 }

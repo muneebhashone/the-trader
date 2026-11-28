@@ -1,7 +1,7 @@
 import { bsm, ncdf, type Greeks, type OptionContract, type PriceInputs } from './options.ts';
 
 export interface CashDividend { t: number; amount: number }
-export interface TreeOptions { steps?: number; dividends?: CashDividend[] }
+export interface TreeOptions { steps?: number; dividends?: CashDividend[]; /** record the early-exercise boundary (slower) */ boundary?: boolean }
 const payoff = (p: PriceInputs, S: number) => Math.max(0, p.type === 'call' ? S - p.K : p.K - S);
 
 /** Barone-Adesi–Whaley quadratic approximation. */
@@ -69,30 +69,51 @@ export function binomialAmerican(p: PriceInputs, options: TreeOptions = {}) {
   const u = Math.exp(b * dt) * prob1 / prob;
   const d = (Math.exp(b * dt) - prob * u) / (1 - prob);
   const disc = Math.exp(-r * dt);
-  const stock = (i: number, j: number) => x * u ** j * d ** (i - j) + pv(i * dt);
-  let values = Array.from({ length: n + 1 }, (_, j) => payoff(p, stock(n, j)));
+  // precomputed per level / power: the backward pass is O(n²) multiplications, not O(n²) pow + dividend sums
+  const pvAt = Array.from({ length: n + 1 }, (_, i) => pv(i * dt));
+  const uPow = new Float64Array(n + 1);
+  const dPow = new Float64Array(n + 1);
+  uPow[0] = dPow[0] = 1;
+  for (let i = 1; i <= n; i++) {
+    uPow[i] = uPow[i - 1] * u;
+    dPow[i] = dPow[i - 1] * d;
+  }
+  const stock = (i: number, j: number) => x * uPow[j] * dPow[i - j] + pvAt[i];
+  const values = new Float64Array(n + 1);
+  for (let j = 0; j <= n; j++) values[j] = payoff(p, stock(n, j));
   const boundary: { t: number; S: number }[] = [];
-  let level1: number[] = [], level2: number[] = [];
+  const level1 = [0, 0];
+  const level2 = [0, 0, 0];
+  const call = p.type === 'call';
+  const q1 = 1 - prob;
+  // backward induction in place: values[j] at level i only needs values[j] and values[j + 1] from level i + 1
   for (let i = n - 1; i >= 0; i--) {
-    const next: number[] = [];
-    const exercised: number[] = [];
+    let edge = call ? Infinity : -Infinity;
+    let hit = false;
     for (let j = 0; j <= i; j++) {
-      const s = stock(i, j);
-      const continuation = disc * (prob * values[j + 1] + (1 - prob) * values[j]);
-      const exercise = payoff(p, s);
-      next.push(Math.max(exercise, continuation));
-      if (exercise > 0 && exercise > continuation + 1e-12) exercised.push(s);
+      const st = stock(i, j);
+      const continuation = disc * (prob * values[j + 1] + q1 * values[j]);
+      const exercise = call ? st - K : K - st;
+      if (exercise > 0 && exercise > continuation + 1e-12) {
+        values[j] = exercise;
+        if (options.boundary) {
+          hit = true;
+          edge = call ? Math.min(edge, st) : Math.max(edge, st);
+        }
+      } else values[j] = continuation;
     }
-    if (exercised.length) boundary.push({ t: i * dt, S: p.type === 'call' ? Math.min(...exercised) : Math.max(...exercised) });
-    values = next;
-    if (i === 2) level2 = [...values];
-    if (i === 1) level1 = [...values];
+    if (hit) boundary.push({ t: i * dt, S: edge });
+    if (i === 2) [level2[0], level2[1], level2[2]] = [values[0], values[1], values[2]];
+    if (i === 1) [level1[0], level1[1]] = [values[0], values[1]];
   }
   const delta = (level1[1] - level1[0]) / (stock(1, 1) - stock(1, 0));
   const du = (level2[2] - level2[1]) / (stock(2, 2) - stock(2, 1));
   const dd = (level2[1] - level2[0]) / (stock(2, 1) - stock(2, 0));
   const gamma = (du - dd) / ((stock(2, 2) - stock(2, 0)) / 2);
-  const theta = (level2[1] - values[0]) / (2 * dt);
+  // In a Leisen–Reimer tree u·d ≠ 1, so the middle node two steps on is not at today's spot: remove the part of
+  // the value change that is a spot move (Δ·ΔS + ½Γ·ΔS²) before calling the rest time decay.
+  const dS = stock(2, 1) - stock(0, 0);
+  const theta = (level2[1] - values[0] - delta * dS - 0.5 * gamma * dS * dS) / (2 * dt);
   return { price: values[0], delta, gamma, theta, boundary: boundary.reverse() };
 }
 
@@ -109,15 +130,23 @@ export function americanPrice(contract: Pick<OptionContract, 'type' | 'strike'>,
   const greeks = tree ? binomialAmerican(p, { steps, dividends }) : null;
   const bumpedRate = (dr: number) => ({ ...p, r: p.r + dr, b: p.b === undefined ? undefined : p.b });
   return { price: value, delta: greeks?.delta ?? (up - down) / (2 * h), gamma: greeks?.gamma ?? (up - 2 * value + down) / h ** 2,
-    theta: greeks?.theta ?? (dt > 0 ? (price({ ...p, T: p.T - dt }) - value) / dt : 0),
+    // theta by bump-and-reprice for both pricers: one consistent definition (value change per year of time passing)
+    theta: dt > 0 ? (price({ ...p, T: p.T - dt }) - value) / dt : 0,
     vega: p.sigma > v ? (price({ ...p, sigma: p.sigma + v }) - price({ ...p, sigma: p.sigma - v })) / (2 * v) : 0,
     rho: (price(bumpedRate(rate)) - price(bumpedRate(-rate))) / (2 * rate) };
+}
+
+/** American value only (no greeks): BAW, or the Leisen–Reimer tree when a cash dividend falls before expiry. */
+export function americanValue(contract: Pick<OptionContract, 'type' | 'strike'>, inputs: Omit<PriceInputs, 'type' | 'K'> & TreeOptions): number {
+  const { steps, dividends, ...rest } = inputs;
+  const p: PriceInputs = { ...rest, K: contract.strike, type: contract.type };
+  return dividends?.some((d) => d.t > 0 && d.t <= p.T && d.amount > 0) ? binomialAmerican(p, { steps, dividends }).price : baw(p);
 }
 
 /** Implied American volatility using a bracketed Newton solver. */
 export function impliedVolAmerican(target: number, contract: Pick<OptionContract, 'type' | 'strike'>, inputs: Omit<PriceInputs, 'type' | 'K' | 'sigma'> & TreeOptions): number | null {
   if (target < Math.max(0, contract.type === 'call' ? inputs.S - contract.strike : contract.strike - inputs.S) - 1e-10 || inputs.T <= 0) return null;
-  const f = (sigma: number) => americanPrice(contract, { ...inputs, sigma }).price - target;
+  const f = (sigma: number) => americanValue(contract, { ...inputs, sigma }) - target;
   let lo = 1e-6, hi = 5;
   if (f(lo) > 1e-8) return null;
   while (f(hi) < 0 && hi < 100) hi *= 2;

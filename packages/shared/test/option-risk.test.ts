@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type OptionRiskLeg, legDelta, legPnl, portfolioRisk, vegaStress } from '../src/index.ts';
+import { type OptionRiskLeg, legDelta, legPnl, portfolioRisk, stressTest, vegaStress } from '../src/index.ts';
 
 const DAY = 86400;
 function history(n: number, seed = 3, vol = 0.03) {
@@ -60,5 +60,23 @@ describe('options in VaR (full revaluation)', () => {
     const l = leg({ underlying: 'SPY', style: 'equity', type: 'put', strike: 700, S: 500, r: 0.05, sigma: 0.2, T: 0.5 });
     expect(legPnl(l, 0)).toBeGreaterThan(-1); // one day of decay on a deep ITM American put is ~0
     expect(legPnl(l, -0.01)).toBeCloseTo(5, 0); // and it moves 1:1 with the stock
+  });
+
+  it('crisis stress reprices options along the path (a short put in a −40% crash)', () => {
+    const t0 = Date.parse('2022-05-01T00:00:00Z') / 1000;
+    // 60 flat days, then a 20-day slide to −40%
+    const h = Array.from({ length: 90 }, (_, i) => {
+      const p = i < 60 ? 50000 : Math.max(30000, 50000 * (1 - 0.02 * (i - 59)));
+      return { time: t0 - 60 * DAY + i * DAY, open: p, high: p, low: p, close: p, volume: 1 };
+    });
+    const crisis = { id: 'x', name: 'test crash', from: '2022-05-01', to: '2022-05-25', note: '' };
+    const put = leg({ type: 'put', units: -2, strike: 45000, T: 60 / 365 });
+    const r = stressTest([], { BTCUSDT: h }, 100_000, [crisis], [put]);
+    const row = r.results[0].positions.find((p) => p.symbol === 'BTCUSDT options')!;
+    expect(row).toBeDefined();
+    // at 30k the short 45k puts are worth ≥ 2 × 15k intrinsic: the loss is far beyond the delta estimate
+    expect(row.pnl).toBeLessThan(-25000);
+    expect(-row.pnl).toBeGreaterThan(Math.abs(row.exposureUsd) * 0.4);
+    expect(r.warnings.join(' ')).toMatch(/implied vol/);
   });
 });

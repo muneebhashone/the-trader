@@ -216,7 +216,9 @@ export interface EquityChain {
 /**
  * A US equity / ETF option chain from Yahoo. `expiries` = how many expiration dates to load (each is one call),
  * or `expiry` = one specific date (unix s or YYYY-MM-DD). IVs are solved from the mid (bid/ask when both exist)
- * with Black–Scholes–Merton, using the trailing 12-month dividend yield as a continuous yield.
+ * with the American model. Dividends: when Yahoo's history shows a regular monthly/quarterly schedule, the projected
+ * cash dividends are used (escrowed in a Leisen–Reimer tree), because a continuous yield misprices an option whose
+ * life does or doesn't straddle an ex-date by about 2 vols for SPY. Otherwise the trailing yield, continuously.
  */
 export async function yahooOptionChain(symbol: string, o: { expiries?: number; expiry?: number | string; rate?: number; fetch?: Fetch; now?: number } = {}): Promise<EquityChain> {
   const f = o.fetch ?? fetch;
@@ -240,8 +242,18 @@ export async function yahooOptionChain(symbol: string, o: { expiries?: number; e
   const spot = res.quote.regularMarketPrice;
   const div = res.quote.trailingAnnualDividendRate && spot > 0 ? res.quote.trailingAnnualDividendRate / spot : res.quote.trailingAnnualDividendYield ?? 0;
   const q = Number.isFinite(div) && div > 0 && div < 0.2 ? Math.log(1 + div) : 0;
-  const b = rate - q;
   const now = o.now ?? Date.now() / 1000;
+  // projected discrete dividends: the next estimated ex-date, then the same amount every gap, out to 2 years
+  const nextDiv = q > 0 ? await estimatedNextDividend(sym, f, now).catch(() => undefined) : undefined;
+  const schedule: { time: number; amount: number }[] = [];
+  if (nextDiv) {
+    const annual = div * spot;
+    const gap = annual > 0 && nextDiv.amount * 8 > annual ? 91 : 30; // quarterly unless the payout is monthly-sized
+    for (let t = nextDiv.time; t < now + 2 * 365 * 86400; t += gap * 86400) schedule.push({ time: t, amount: nextDiv.amount });
+  }
+  const discrete = schedule.length > 0;
+  const b = discrete ? rate : rate - q;
+  const divsFor = (T: number) => schedule.map((d) => ({ t: yearsTo(d.time, now), amount: d.amount })).filter((d) => d.t > 0 && d.t <= T);
   const pages = [res];
   if (o.expiry === undefined) {
     // US names list a daily or weekly expiry every few days; spread the loaded ones across the curve instead
@@ -271,7 +283,9 @@ export async function yahooOptionChain(symbol: string, o: { expiries?: number; e
           const last = pos(x.lastPrice);
           const mark = bid !== null && ask !== null ? (bid + ask) / 2 : last;
           const T = yearsTo(c.expiry, now);
-          const iv = (px: number | null) => (px === null || T <= 0 ? null : impliedVolAmerican(px, c, { S: spot, T, r: rate, b }));
+          const dividends = discrete ? divsFor(T) : undefined;
+          const iv = (px: number | null) => (px === null || T <= 0 ? null : impliedVolAmerican(px, c, { S: spot, T, r: rate, b, dividends, steps: dividends?.length ? 51 : undefined }));
+          const pvDivs = (dividends ?? []).reduce((a, d) => a + d.amount * Math.exp(-rate * d.t), 0);
           quotes.push({
             contract: c,
             bid,
@@ -280,8 +294,8 @@ export async function yahooOptionChain(symbol: string, o: { expiries?: number; e
             markIv: iv(mark),
             bidIv: iv(bid),
             askIv: iv(ask),
-            // the smile's forward for an equity option: S·e^{(r−q)T}
-            underlyingPrice: spot * Math.exp(b * T),
+            // the smile's forward: (S − PV(dividends))·e^{rT} with discrete dividends, S·e^{(r−q)T} with a yield
+            underlyingPrice: (spot - pvDivs) * Math.exp(b * T),
             indexPrice: spot,
             openInterest: x.openInterest ?? 0,
             volume: x.volume ?? 0,
