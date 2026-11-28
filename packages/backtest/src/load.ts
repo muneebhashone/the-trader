@@ -7,6 +7,7 @@ import { BUILTIN_STRATEGIES } from './strategies.ts';
 import { BUILTIN_PORTFOLIO_STRATEGIES } from './portfolio-strategies.ts';
 import { isPortfolioStrategy, type PortfolioOptions, type PortfolioStrategy, runPortfolioBacktest } from './portfolio.ts';
 import type { Strategy } from './types.ts';
+import { loadPythonStrategy } from './python.ts';
 
 export type CandleFetcher = (symbol: string, tf: string, range: { from?: number; to?: number; limit?: number }) => Promise<{ candles: Candle[]; source: string }>;
 
@@ -85,9 +86,10 @@ export async function loadUserStrategies(dir: string): Promise<{ strategies: Str
   const errors: { file: string; error: string }[] = [];
   if (!fs.existsSync(dir)) return { strategies, portfolios, errors };
   for (const f of fs.readdirSync(dir).sort()) {
-    if (!/\.(ts|js|mjs)$/.test(f) || f.endsWith('.d.ts') || f.startsWith('_')) continue;
+    if (!/\.(ts|js|mjs|py)$/.test(f) || f.endsWith('.d.ts') || f.startsWith('_')) continue;
     const file = path.join(dir, f);
     try {
+      if (f.endsWith('.py')) { strategies.push(loadPythonStrategy(file)); continue; }
       const mod = await import(pathToFileURL(file).href + `?t=${fs.statSync(file).mtimeMs}`);
       const s = mod.default ?? mod.strategy;
       if (isPortfolioStrategy(s)) {
@@ -112,7 +114,8 @@ export async function allStrategies(userDir?: string) {
 }
 
 export async function findStrategy(name: string, userDir?: string): Promise<Strategy> {
-  if (/[\\/]|\.(ts|js|mjs)$/.test(name) && fs.existsSync(name)) {
+  if (/[\\/]|\.(ts|js|mjs|py)$/.test(name) && fs.existsSync(name)) {
+    if (name.endsWith('.py')) return loadPythonStrategy(path.resolve(name));
     const mod = await import(pathToFileURL(path.resolve(name)).href);
     const s = mod.default ?? mod.strategy;
     if (!isStrategy(s)) throw new Error(`${name}: no default export with { name, params, onBar }`);

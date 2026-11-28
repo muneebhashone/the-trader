@@ -68,6 +68,7 @@ export interface RunOptions {
   params?: Partial<Params>;
   /** Additional symbols, with timestamps representing bar opens at `tf`. */
   assets?: Record<string, Candle[]>;
+  pythonTimeoutMs?: number;
   config?: BacktestConfig;
   /** conversion series (e.g. USDJPY daily) so non-USD quotes convert at the rate of the day, not 1:1 */
   fx?: Record<string, Candle[]>;
@@ -144,6 +145,13 @@ export function warmupBars(s: Strategy<any>, p: Params): number {
 type Action = () => void;
 
 export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: RunOptions): BacktestResult {
+  const lifecycle = strategy as Strategy<any> & { beginRun?: (opts: RunOptions) => void; endRun?: () => void };
+  lifecycle.beginRun?.(opts);
+  try { return runBacktestInner(candles, strategy, opts); }
+  finally { lifecycle.endRun?.(); }
+}
+
+function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunOptions): BacktestResult {
   const cfg = {
     balance: opts.config?.balance ?? 10000,
     risk: opts.config?.risk ?? 0.01,
@@ -222,6 +230,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   const { ind, idx } = seriesView(candles, () => bar, opts.onCustom);
   const assetViews = new Map<string, AssetView>();
   for (const [symbol, cs] of Object.entries(opts.assets ?? {})) {
+    for (let i = 1; i < cs.length; i++) if (cs[i].time <= cs[i - 1].time) throw new Error(`${symbol}: asset timestamps must be strictly increasing`);
     // Binary search the latest asset bar whose close is no later than the main close.
     const barOf = () => {
       const cutoff = candles[bar].time + tfSec;
@@ -248,8 +257,8 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
       open: b => get(b).open, high: b => get(b).high, low: b => get(b).low,
       close: b => get(b).close, volume: b => get(b).volume,
       candle: b => ({ ...get(b) }),
-      highest: (n, b = 0) => Math.max(...Array.from({ length: Math.min(n, Math.max(0, barOf() - b + 1)) }, (_, j) => get(b + j).high)),
-      lowest: (n, b = 0) => Math.min(...Array.from({ length: Math.min(n, Math.max(0, barOf() - b + 1)) }, (_, j) => get(b + j).low)),
+      highest: (n, b = 0) => { if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer'); return Math.max(...Array.from({ length: Math.min(n, Math.max(0, barOf() - b + 1)) }, (_, j) => get(b + j).high)); },
+      lowest: (n, b = 0) => { if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer'); return Math.min(...Array.from({ length: Math.min(n, Math.max(0, barOf() - b + 1)) }, (_, j) => get(b + j).low)); },
       ind: sv.ind,
     });
   }
@@ -359,11 +368,13 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     volume: (b) => candles[idx(b)].volume,
     candle: (b) => candles[idx(b)],
     highest: (len, b = 0) => {
+      if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer');
       let h = -Infinity;
       for (let j = Math.max(0, bar - b - len + 1); j <= bar - b; j++) h = Math.max(h, candles[j].high);
       return h;
     },
     lowest: (len, b = 0) => {
+      if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer');
       let l = Infinity;
       for (let j = Math.max(0, bar - b - len + 1); j <= bar - b; j++) l = Math.min(l, candles[j].low);
       return l;

@@ -47,6 +47,9 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 | R6 | **Forward test**: a Lab strategy runs unchanged on live data on the paper account, and its live results are compared with what the backtest predicted for the same period | `trader run <strategy>`; drift report | ✅ `trader run start`: the same `runBacktest` code drives the paper account bar by bar; `trader run drift` reports gap, tracking error and entry slippage vs the backtest of the same bars |
 | R7 | Factor attribution: returns explained by market, size, value, momentum (Fama–French, free) with alpha and its t-stat | `trader attribution` | ✅ FF5 + momentum, Newey–West t-stats, for the account and for backtests. Backtests are total return (dividends credited on the ex-date, hold reinvests); the account curve uses broker cash, so paid dividends count |
 | R8 | Multiple-testing ledger: every optimisation run is recorded and the deflation counts all trials ever run on that dataset, not just this one | trials ledger in the DB | ✅ `trials_ledger` (symbols@tf, ≥50% range overlap, across strategies); DSR uses cumulative N and pooled trial variance; `trader trials`, `/api/trials` |
+| R9 | Typed strategy parameters and causal reference assets | grid and mismatched-clock tests | 🟡 numbers, enums and booleans; read-only extra symbols at the same timeframe, loaded by backtest and forward runner. Single-strategy orders still trade the main symbol |
+| R10 | User-supplied price history and provenance | CSV quality tests | 🟡 CSV only, with source and quality warnings; duplicate or unsorted times rejected. Parquet is not supported; gap counts include market closures |
+| R11 | Python strategies use the same broker and lookahead audit | SMA parity and audit tests | 🟡 stdlib JSON-lines subprocess bridge, per-bar timeout; Python must be installed. Python code itself is not sandboxed |
 
 ## 3. Order management (pro desk)
 
