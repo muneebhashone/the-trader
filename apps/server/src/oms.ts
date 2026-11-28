@@ -196,6 +196,18 @@ export class Oms implements RouteGate {
     const afterUsd = this.usdNotional(inst, Math.abs(after), mid) ?? 0;
     if (Math.abs(after) > Math.abs(held) && afterUsd > L.maxPositionUsd) refuse(`position would be $${afterUsd.toFixed(0)} > max $${L.maxPositionUsd}`);
     (o as VenueOrder & { usd?: number }).usd = usd!;
+    // Record an executable top-of-book proxy for the simulator immediately before live market orders.
+    // Missing quotes exclude an execution from calibration; they never block an otherwise valid order.
+    if (source === 'direct' && v.env === 'live' && o.type === 'market' && o.clientId) {
+      try {
+        const quote = await v.quote(inst.symbol);
+        if (quote.bid > 0 && quote.ask >= quote.bid) {
+          const refs = repo.kvGet<Record<string, { bid: number; ask: number }>>('route:live-reference', {});
+          refs[o.clientId] = quote;
+          repo.kvSet('route:live-reference', refs);
+        }
+      } catch { /* no defensible comparison */ }
+    }
   }
 
   /** RouteGate: audit every outcome. */
@@ -251,6 +263,16 @@ export class Oms implements RouteGate {
     this.audit({ venue: { id: e.venue, env: e.env }, action: `event:${e.kind}`, ok: e.kind !== 'rejected', symbol: e.symbol, clientId: e.clientId, venueOrderId: e.orderId, response: { ...e, raw: undefined } });
     const ours = !!e.clientId?.startsWith('trader-');
     if ((e.kind === 'fill' || e.kind === 'partial_fill') && ours && e.symbol && e.qty) {
+      if (e.env === 'live' && e.price && e.side && e.clientId) {
+        const ref = repo.kvGet<Record<string, { bid: number; ask: number }>>('route:live-reference', {})[e.clientId];
+        const records = repo.kvGet<{ key: string; market: string; symbol: string; env: 'live'; diffBps: number; time: number }[]>('route:live-calibration', []);
+        if (ref && !records.some(r => r.key === key)) {
+          const mid = (ref.bid + ref.ask) / 2;
+          const proxy = e.side === 'buy' ? ref.ask : ref.bid;
+          records.push({ key, market: resolveInstrument(e.symbol).market, symbol: e.symbol, env: 'live', diffBps: (e.side === 'buy' ? 1 : -1) * (e.price - proxy) / mid * 1e4, time: e.time });
+          repo.kvSet('route:live-calibration', records.slice(-10000));
+        }
+      }
       const led = this.ledger();
       const v = (led[e.venue] ??= {});
       v[e.symbol] = Number(((v[e.symbol] ?? 0) + (e.side === 'buy' ? e.qty : -e.qty)).toFixed(10));
