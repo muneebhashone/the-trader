@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deskContradictions, type BoardPrint, type CallStatus, type DeskClaimInput } from '../src/index.ts';
+import { deskContradictions, zonedToUtc, type BoardPrint, type CallStatus, type DeskClaimInput } from '../src/index.ts';
 
 const NOW = Date.parse('2026-11-29T00:00:00Z') / 1000;
 const asOf = '2026-11-29T15:00:00.000Z';
@@ -91,20 +91,83 @@ describe('desk level claims', () => {
 });
 
 describe('desk event dates', () => {
-  it('flags two views that name different days for the same event', () => {
-    const rows = run({
+  const fomc = zonedToUtc(2026, 12, 9, 14, 0, 'America/New_York');
+  const fomcEvent = { id: 'fomc', time: fomc, label: 'Fed' };
+
+  it('does not flag date-only Fed Dec 9 against Fed Dec 10', () => {
+    expect(run({
       views: [
         view('SPY', 'Not before the Fed Dec 9.'),
         view('TLT', 'If the Fed blinks on Dec 10.'),
       ],
+    })).toEqual([]);
+  });
+
+  it('does not flag those same sentences against the FOMC instant', () => {
+    expect(run({
+      views: [
+        view('SPY', 'Not before the Fed Dec 9.'),
+        view('TLT', 'If the Fed blinks on Dec 10.'),
+      ],
+      events: [fomcEvent],
+    })).toEqual([]);
+  });
+
+  it('flags two clocks that are different instants', () => {
+    const rows = run({
+      views: [
+        view('SPY', 'Fed Dec 9 10:00 America/New_York.'),
+        view('TLT', 'Fed Dec 9 14:00 America/New_York.'),
+      ],
+      events: [fomcEvent],
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].asOf).toBeNull();
+    expect(rows[0].view).toBe('SPY');
+    expect(rows[0].board).toContain('views.json TLT');
+  });
+
+  it('flags date-only mentions more than one calendar day apart', () => {
+    const rows = run({
+      views: [
+        view('SPY', 'Not before the Fed Dec 7.'),
+        view('TLT', 'If the Fed blinks on Dec 9.'),
+      ],
     });
     expect(rows).toEqual([{
-      claim: 'Fed Dec 9',
+      claim: 'Fed Dec 7',
       file: 'views.json',
       view: 'SPY',
-      board: 'Fed Dec 10 (views.json TLT)',
+      board: 'Fed Dec 9 (views.json TLT)',
       asOf: null,
     }]);
+  });
+
+  it('flags a date that matches the calendar instant in none of UTC, New York, or the desk zone', () => {
+    const rows = run({
+      views: [view('SPY', 'Not before the Fed Dec 11.')],
+      events: [fomcEvent],
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].claim).toBe('Fed Dec 11');
+    expect(rows[0].file).toBe('views.json');
+    expect(rows[0].view).toBe('SPY');
+    expect(rows[0].asOf).toBe(new Date(fomc * 1000).toISOString());
+    expect(rows[0].board).toBe('Fed 2026-12-09 UTC, 2026-12-09 America/New_York, 2026-12-10 Asia/Karachi');
+  });
+
+  it('flags Dec 8 against the calendar even when the other text is Dec 9', () => {
+    const rows = run({
+      views: [
+        view('SPY', 'Not before the Fed Dec 8.'),
+        view('TLT', 'If the Fed blinks on Dec 9.'),
+      ],
+      events: [fomcEvent],
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].claim).toBe('Fed Dec 8');
+    expect(rows[0].view).toBe('SPY');
+    expect(rows[0].asOf).toBe(new Date(fomc * 1000).toISOString());
   });
 
   it('treats Dec 10 00:00 PKT and Dec 9 14:00 New York as one instant', () => {

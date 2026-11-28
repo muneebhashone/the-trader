@@ -8,7 +8,10 @@ import {
   cotRelease,
   federalHoliday,
   parseCsvLine,
+  loadEtfFlows,
+  parseBitboFlows,
   parseEtfFlows,
+  parseNinjaFlows,
   parseThresholdCsv,
   partitionEdge,
   percentileRank,
@@ -331,6 +334,97 @@ describe('spot ETF flow table', () => {
 
   it('returns no rows when the table is missing', () => {
     expect(parseEtfFlows('<html>Access denied</html>').rows).toEqual([]);
+  });
+
+  const ninjaBtc = `
+    <table><caption>Last 15 trading days by fund (USD)</caption>
+      <tr><th>Date</th><th>Net flow</th><th>IBIT</th><th>Other funds</th><th>BTC price</th></tr>
+      <tr><td><time datetime="2026-11-27">27 Nov 2026</time></td><td>-$389.00M</td><td>-$327.20M</td><td>-$61.80M</td><td>$91,000</td></tr>
+      <tr><td><time datetime="2026-11-26">26 Nov 2026</time></td><td>$10.00M</td><td title="Not reported">—</td><td>$10.00M</td><td>$90,000</td></tr>
+    </table>`;
+  const ninjaEth = `
+    <table>
+      <tr><th>Date</th><th>Net flow</th><th>ETHA</th><th>Other funds</th><th>ETH price</th></tr>
+      <tr><td><time datetime="2026-11-27">27 Nov 2026</time></td><td>-$69.40M</td><td>-$57.30M</td><td>-$12.10M</td><td>$3,000</td></tr>
+    </table>`;
+  const bitbo = `
+    <h2>Bitcoin ETF Flow (US$m)</h2>
+    <table class="stats-table">
+      <tr><th>Date</th><th>IBIT</th><th>FBTC</th><th>Totals</th></tr>
+      <tr><td>Nov 25, 2026</td><td>-326.3</td><td>-50.0</td><td>-400.1</td></tr>
+      <tr><td>Nov 24, 2026</td><td>10.0</td><td>2.5</td><td>12.5</td></tr>
+    </table>`;
+
+  it('reads a NinjaTools table as millions, with an em dash as missing', () => {
+    const parsed = parseNinjaFlows(ninjaBtc);
+    expect(parsed.unit).toBe('US$m');
+    expect(parsed.rows.map((r) => r.date)).toEqual(['2026-11-26', '2026-11-27']);
+    expect(parsed.rows[1]).toEqual({ date: '2026-11-27', byTicker: { IBIT: -327.2, Other: -61.8 }, total: -389 });
+    expect(parsed.rows[0].byTicker.IBIT).toBeNull();
+    expect(parsed.rows[0].total).toBe(10);
+    expect(JSON.stringify(parsed)).not.toContain('91000');
+  });
+
+  it('reads the Bitbo bitcoin table as signed US$ millions', () => {
+    const parsed = parseBitboFlows(bitbo);
+    expect(parsed.unit).toBe('US$m');
+    expect(parsed.rows).toEqual([
+      { date: '2026-11-24', byTicker: { IBIT: 10, FBTC: 2.5 }, total: 12.5 },
+      { date: '2026-11-25', byTicker: { IBIT: -326.3, FBTC: -50 }, total: -400.1 },
+    ]);
+  });
+
+  it('uses NinjaTools when Farside returns 403', async () => {
+    const flows = await loadEtfFlows(async (url) => {
+      if (url.includes('farside.co.uk')) throw new Error('HTTP 403');
+      if (url.includes('ninjatools.io/tools/bitcoin')) return ninjaBtc;
+      if (url.includes('ninjatools.io/tools/ethereum')) return ninjaEth;
+      throw new Error(`unexpected ${url}`);
+    });
+    expect(flows.error).toBeNull();
+    expect(flows.unit).toBe('US$m');
+    const btc = flows.tables.find((t) => t.asset === 'bitcoin')!;
+    const eth = flows.tables.find((t) => t.asset === 'ether')!;
+    expect(btc.source).toBe('https://ninjatools.io/tools/bitcoin-etf-flows');
+    expect(btc.asOf).toBe('2026-11-27');
+    expect(btc.recent[0].date).toBe('2026-11-26');
+    expect(eth.source).toBe('https://ninjatools.io/tools/ethereum-etf-flows');
+    expect(eth.latest?.byTicker.ETHA).toBe(-57.3);
+    expect(flows.source).toContain('ninjatools.io');
+    expect(flows.source).not.toContain('farside');
+  });
+
+  it('uses Bitbo for bitcoin when Farside and NinjaTools fail', async () => {
+    const flows = await loadEtfFlows(async (url) => {
+      if (url.includes('bitbo.io')) return bitbo;
+      throw new Error('HTTP 403');
+    });
+    const btc = flows.tables.find((t) => t.asset === 'bitcoin')!;
+    const eth = flows.tables.find((t) => t.asset === 'ether')!;
+    expect(btc.error).toBeNull();
+    expect(btc.source).toBe('https://bitbo.io/treasuries/etf-flows/');
+    expect(btc.asOf).toBe('2026-11-25');
+    expect(eth.error).toMatch(/403/);
+    expect(eth.recent).toEqual([]);
+    expect(flows.error).toBeNull();
+  });
+
+  it('keeps the error when every ETF source fails', async () => {
+    const flows = await loadEtfFlows(async () => { throw new Error('HTTP 403'); });
+    expect(flows.tables.every((t) => t.recent.length === 0)).toBe(true);
+    expect(flows.error).toMatch(/403/);
+    expect(flows.source).toBe('https://farside.co.uk');
+  });
+
+  it('keeps Farside when that table has dated rows', async () => {
+    const flows = await loadEtfFlows(async (url) => {
+      if (!url.includes('farside.co.uk')) throw new Error('fallback should not be fetched');
+      return html;
+    });
+    expect(flows.error).toBeNull();
+    expect(flows.tables.every((t) => t.source.startsWith('https://farside.co.uk/'))).toBe(true);
+    expect(flows.tables[0].asOf).toBe('2026-11-09');
+    expect(flows.tables[0].recent[0].byTicker.IBIT).toBe(-213.2);
   });
 });
 

@@ -4,6 +4,48 @@
  * feed health and the desk calls that are due. Plain text on stdout becomes session context.
  * Fast and fail-soft: 2.5 s budget, and a stopped server is reported, not an error.
  */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * Coach desk files. Same rule as apps/mcp/src/desk-files.ts and apps/server/src/paths.ts.
+ * Never write into a read-only plugin install: TRADER_ROOT, then CLAUDE_PLUGIN_DATA, then this repo, else ~/.the-trader.
+ */
+function traderDataRoot() {
+  if (process.env.TRADER_ROOT) return process.env.TRADER_ROOT;
+  if (process.env.CLAUDE_PLUGIN_DATA) return process.env.CLAUDE_PLUGIN_DATA;
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  try {
+    if (JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).name === 'the-trader') return repo;
+  } catch { /* not this repository */ }
+  return path.join(os.homedir(), '.the-trader');
+}
+function ensureCoachDesk(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'reports'), { recursive: true });
+    const starters = {
+      'lessons.md': '# Lessons\n\nOne line per miss: the date, the call, and what the miss taught.\n',
+      'macro.md': 'Regime: rates, dollar, risk.\n',
+      'README.md': '# Desk\n\nMarket memory for the coach. views.json and calls.json start empty. A missing file is created, not an error.\n',
+      'views.json': '[]\n',
+      'calls.json': '[]\n',
+    };
+    for (const [name, body] of Object.entries(starters)) {
+      const file = path.join(dir, name);
+      if (!fs.existsSync(file)) fs.writeFileSync(file, body);
+    }
+  } catch { /* a missing desk is never a failed brief */ }
+}
+const dataRoot = traderDataRoot();
+const legacyDesk = path.join(dataRoot, '.claude', 'skills', 'trading-coach', 'desk');
+const coachDesk = (fs.existsSync(path.join(legacyDesk, 'lessons.md')) || fs.existsSync(path.join(legacyDesk, 'calls.json')))
+  ? legacyDesk
+  : path.join(dataRoot, 'bridge', 'desk');
+ensureCoachDesk(coachDesk);
+
 const BASE = process.env.TRADER_URL ?? `http://127.0.0.1:${process.env.PORT ?? 4317}`;
 const get = async (p, ms = 2500) => {
   const ctl = new AbortController();

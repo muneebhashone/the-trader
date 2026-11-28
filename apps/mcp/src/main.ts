@@ -7,11 +7,11 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TraderApi } from './api.ts';
 import { ConfirmStore } from './confirm.ts';
+import { coachDeskDir, dataRoot, ensureCoachDesk } from './desk-files.ts';
 import { type PendingExec, registerTools } from './tools.ts';
 
 /** bridge/desk/: pending confirmations (read by the PreToolUse hook) and the log of orders placed through Claude */
@@ -25,8 +25,11 @@ const inRepo = (() => {
     return false;
   }
 })();
-const DESK = path.join(process.env.TRADER_ROOT || process.env.CLAUDE_PLUGIN_DATA || (inRepo ? repoRoot : path.join(os.homedir(), '.the-trader')), 'bridge', 'desk');
+const ROOT_DIR = dataRoot(repoRoot, inRepo);
+const DESK = path.join(ROOT_DIR, 'bridge', 'desk');
 fs.mkdirSync(DESK, { recursive: true });
+// Coach memory stays in the repository desk when that folder already exists. A fresh plugin data dir gets bridge/desk.
+ensureCoachDesk(coachDeskDir(ROOT_DIR));
 const write = (file: string, data: string) => {
   try {
     fs.writeFileSync(path.join(DESK, file), data);

@@ -3264,8 +3264,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path2) {
-      let input2 = path2;
+    function removeDotSegments(path3) {
+      let input2 = path3;
       const output2 = [];
       let nextSlash = -1;
       let len = 0;
@@ -3339,11 +3339,11 @@ var require_utils = __commonJS({
       }
       return output2.join("");
     }
-    function removeDotSegmentsRelative(path2) {
-      if (path2 === "" || path2[0] === "/") {
-        return removeDotSegments(path2);
+    function removeDotSegmentsRelative(path3) {
+      if (path3 === "" || path3[0] === "/") {
+        return removeDotSegments(path3);
       }
-      const segments = path2.split("/");
+      const segments = path3.split("/");
       const last = segments.length - 1;
       const output2 = [];
       let trailingDirectory = false;
@@ -3706,8 +3706,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path2 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path2 && path2 !== "/" ? path2 : void 0;
+        const path3 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path3 && path3 !== "/" ? path3 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -7244,12 +7244,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs2, exportName) {
+    function addFormats(ajv, list, fs3, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs2[f]);
+        ajv.addFormat(f, fs3[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -7616,8 +7616,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path2, errorMaps, issueData } = params;
-  const fullPath = [...path2, ...issueData.path || []];
+  const { data, path: path3, errorMaps, issueData } = params;
+  const fullPath = [...path3, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -7732,11 +7732,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path2, key) {
+  constructor(parent, value, path3, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path2;
+    this._path = path3;
     this._key = key;
   }
   get path() {
@@ -11328,10 +11328,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path2) {
-  if (!path2)
+function getElementAtPath(obj, path3) {
+  if (!path3)
     return obj;
-  return path2.reduce((acc, key) => acc?.[key], obj);
+  return path3.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -11651,11 +11651,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path2, issues) {
+function prefixIssues(path3, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path2);
+    iss.path.unshift(path3);
     return iss;
   });
 }
@@ -15066,11 +15066,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path2) {
-  if (path2.length === 0) {
+function getDotPath(path3) {
+  if (path3.length === 0) {
     return "object root";
   }
-  return path2.reduce((acc, seg, index) => {
+  return path3.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -21399,9 +21399,8 @@ var StdioServerTransport = class {
 };
 
 // apps/mcp/src/main.ts
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import fs2 from "node:fs";
+import path2 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // apps/mcp/src/api.ts
@@ -21421,16 +21420,16 @@ var TraderApi = class {
   }
   base;
   fetchImpl;
-  url(path2, query) {
-    const u = new URL(path2.startsWith("/") ? path2 : `/api/${path2}`, this.base);
+  url(path3, query) {
+    const u = new URL(path3.startsWith("/") ? path3 : `/api/${path3}`, this.base);
     for (const [k, v] of Object.entries(query ?? {})) if (v !== void 0 && v !== null && v !== "") u.searchParams.set(k, String(v));
     return u.toString();
   }
-  async raw(method, path2, opts = {}) {
+  async raw(method, path3, opts = {}) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), opts.timeoutMs ?? 6e4);
     try {
-      const res = await this.fetchImpl(this.url(path2, opts.query), {
+      const res = await this.fetchImpl(this.url(path3, opts.query), {
         method,
         headers: opts.body !== void 0 ? { "content-type": "application/json" } : void 0,
         body: opts.body !== void 0 ? JSON.stringify(opts.body) : void 0,
@@ -21449,7 +21448,7 @@ var TraderApi = class {
     } catch (e) {
       if (e instanceof TraderHttpError) throw e;
       const err = e;
-      if (err.name === "AbortError") throw new TraderOffline(`The Trader server did not answer ${method} ${path2} in time.`);
+      if (err.name === "AbortError") throw new TraderOffline(`The Trader server did not answer ${method} ${path3} in time.`);
       if (err.cause?.code === "ECONNREFUSED" || /fetch failed|ECONNREFUSED/.test(err.message))
         throw new TraderOffline(`The Trader server is not running at ${this.base}. Start it with \`npm run dev\` (or \`npm start\`) in the repo, then retry.`);
       throw e;
@@ -21457,16 +21456,16 @@ var TraderApi = class {
       clearTimeout(timer);
     }
   }
-  async json(method, path2, opts = {}) {
-    const res = await this.raw(method, path2, opts);
+  async json(method, path3, opts = {}) {
+    const res = await this.raw(method, path3, opts);
     const text2 = await res.text();
     return text2 ? JSON.parse(text2) : null;
   }
-  get = (path2, query, timeoutMs) => this.json("GET", path2, { query, timeoutMs });
-  post = (path2, body, timeoutMs) => this.json("POST", path2, { body: body ?? {}, timeoutMs });
-  patch = (path2, body) => this.json("PATCH", path2, { body: body ?? {} });
-  put = (path2, body) => this.json("PUT", path2, { body: body ?? {} });
-  del = (path2, query) => this.json("DELETE", path2, { query });
+  get = (path3, query, timeoutMs) => this.json("GET", path3, { query, timeoutMs });
+  post = (path3, body, timeoutMs) => this.json("POST", path3, { body: body ?? {}, timeoutMs });
+  patch = (path3, body) => this.json("PATCH", path3, { body: body ?? {} });
+  put = (path3, body) => this.json("PUT", path3, { body: body ?? {} });
+  del = (path3, query) => this.json("DELETE", path3, { query });
 };
 
 // apps/mcp/src/confirm.ts
@@ -21505,6 +21504,40 @@ var ConfirmStore = class {
     for (const [k, p] of this.pending) if (t > p.expiresAt) this.pending.delete(k);
   }
 };
+
+// apps/mcp/src/desk-files.ts
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+var STARTERS = {
+  "lessons.md": "# Lessons\n\nOne line per miss: the date, the call, and what the miss taught.\n",
+  "macro.md": "Regime: rates, dollar, risk.\n",
+  "README.md": "# Desk\n\nMarket memory for the coach. views.json and calls.json start empty. A missing file is created, not an error.\n",
+  "views.json": "[]\n",
+  "calls.json": "[]\n"
+};
+function coachDeskDir(dataRoot2) {
+  const legacy = path.join(dataRoot2, ".claude", "skills", "trading-coach", "desk");
+  try {
+    if (fs.existsSync(path.join(legacy, "lessons.md")) || fs.existsSync(path.join(legacy, "calls.json"))) return legacy;
+  } catch {
+  }
+  return path.join(dataRoot2, "bridge", "desk");
+}
+function ensureCoachDesk(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(path.join(dir, "reports"), { recursive: true });
+    for (const [name, body] of Object.entries(STARTERS)) {
+      const file2 = path.join(dir, name);
+      if (!fs.existsSync(file2)) fs.writeFileSync(file2, body);
+    }
+  } catch {
+  }
+}
+function dataRoot(repoRoot2, inRepo2) {
+  return process.env.TRADER_ROOT || process.env.CLAUDE_PLUGIN_DATA || (inRepo2 ? repoRoot2 : path.join(os.homedir(), ".the-trader"));
+}
 
 // packages/shared/src/psx-kse100.ts
 var KSE100 = [
@@ -22085,6 +22118,26 @@ function marketPhase(session, tSec) {
 }
 function isMarketOpen(session, tSec) {
   return marketPhase(session, tSec) === "open";
+}
+var closeCache = /* @__PURE__ */ new Map();
+var CLOSE_CACHE_MAX = 256;
+function lastSessionClose(session, tSec) {
+  if (session === "crypto" || isMarketOpen(session, tSec)) return null;
+  const minute = Math.floor(tSec / 60) * 60;
+  const key = `${session}:${minute}`;
+  const cached3 = closeCache.get(key);
+  if (cached3 !== void 0) return cached3;
+  const cap = minute - 12 * 86400;
+  let t = minute;
+  while (t - 15 * 60 > cap && !isMarketOpen(session, t - 15 * 60)) t -= 15 * 60;
+  while (t > cap && !isMarketOpen(session, t - 60)) t -= 60;
+  const close = t > cap && isMarketOpen(session, t - 60) ? t : null;
+  if (closeCache.size >= CLOSE_CACHE_MAX) {
+    const oldest = closeCache.keys().next().value;
+    if (oldest !== void 0) closeCache.delete(oldest);
+  }
+  closeCache.set(key, close);
+  return close;
 }
 
 // packages/shared/src/desk-claims.ts
@@ -22919,10 +22972,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath2(obj, path2) {
-  if (!path2)
+function getElementAtPath2(obj, path3) {
+  if (!path3)
     return obj;
-  return path2.reduce((acc, key) => acc?.[key], obj);
+  return path3.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject2(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -23262,11 +23315,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues2(path2, issues) {
+function prefixIssues2(path3, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path2);
+    iss.path.unshift(path3);
     return iss;
   });
 }
@@ -23728,16 +23781,16 @@ function flattenError2(error63, mapper = (issue3) => issue3.message) {
 }
 function formatError2(error63, mapper = (issue3) => issue3.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error64, path2 = []) => {
+  const processError = (error64, path3 = []) => {
     for (const issue3 of error64.issues) {
       if (issue3.code === "invalid_union" && issue3.errors.length) {
-        issue3.errors.map((issues) => processError({ issues }, [...path2, ...issue3.path]));
+        issue3.errors.map((issues) => processError({ issues }, [...path3, ...issue3.path]));
       } else if (issue3.code === "invalid_key") {
-        processError({ issues: issue3.issues }, [...path2, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path3, ...issue3.path]);
       } else if (issue3.code === "invalid_element") {
-        processError({ issues: issue3.issues }, [...path2, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path3, ...issue3.path]);
       } else {
-        const fullpath = [...path2, ...issue3.path];
+        const fullpath = [...path3, ...issue3.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue3));
         } else {
@@ -23776,17 +23829,17 @@ function formatError2(error63, mapper = (issue3) => issue3.message) {
 }
 function treeifyError2(error63, mapper = (issue3) => issue3.message) {
   const result = { errors: [] };
-  const processError = (error64, path2 = []) => {
+  const processError = (error64, path3 = []) => {
     var _a3;
     for (const issue3 of error64.issues) {
       if (issue3.code === "invalid_union" && issue3.errors.length) {
-        issue3.errors.map((issues) => processError({ issues }, [...path2, ...issue3.path]));
+        issue3.errors.map((issues) => processError({ issues }, [...path3, ...issue3.path]));
       } else if (issue3.code === "invalid_key") {
-        processError({ issues: issue3.issues }, [...path2, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path3, ...issue3.path]);
       } else if (issue3.code === "invalid_element") {
-        processError({ issues: issue3.issues }, [...path2, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path3, ...issue3.path]);
       } else {
-        const fullpath = [...path2, ...issue3.path];
+        const fullpath = [...path3, ...issue3.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue3));
           continue;
@@ -23825,8 +23878,8 @@ function treeifyError2(error63, mapper = (issue3) => issue3.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path2 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path2) {
+  const path3 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path3) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -40964,13 +41017,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path2 = ref.slice(1).split("/").filter(Boolean);
-  if (path2.length === 0) {
+  const path3 = ref.slice(1).split("/").filter(Boolean);
+  if (path3.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path2[0] === defsKey) {
-    const key = path2[1] === void 0 ? void 0 : decodeJSONPointerSegment(path2[1]);
+  if (path3[0] === defsKey) {
+    const key = path3[1] === void 0 ? void 0 : decodeJSONPointerSegment(path3[1]);
     if (!key || !ctx.defs[key]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -41923,24 +41976,24 @@ function compact(data, opts = {}) {
   const max = opts.max ?? 120;
   const drop = new Set(opts.drop ?? []);
   const truncated = [];
-  const walk = (v, path2) => {
+  const walk = (v, path3) => {
     if (Array.isArray(v)) {
       let arr = v;
       if (v.length > max) {
         const step = (v.length - 1) / (max - 1);
         arr = Array.from({ length: max }, (_, i) => v[Math.round(i * step)]);
-        truncated.push(`${path2 || "root"}: ${v.length} items downsampled to ${max}`);
+        truncated.push(`${path3 || "root"}: ${v.length} items downsampled to ${max}`);
       }
-      return arr.map((x, i) => walk(x, `${path2}[${i}]`));
+      return arr.map((x, i) => walk(x, `${path3}[${i}]`));
     }
     if (v && typeof v === "object") {
       const out2 = {};
       for (const [k, x] of Object.entries(v)) {
         if (drop.has(k) && x !== null && typeof x === "object") {
-          truncated.push(`${path2 ? `${path2}.` : ""}${k}: omitted`);
+          truncated.push(`${path3 ? `${path3}.` : ""}${k}: omitted`);
           continue;
         }
-        out2[k] = walk(x, path2 ? `${path2}.${k}` : k);
+        out2[k] = walk(x, path3 ? `${path3}.${k}` : k);
       }
       return out2;
     }
@@ -41966,6 +42019,24 @@ function accountModeLabel(mode) {
   if (mode === "replay") return "replay";
   return typeof mode === "string" && mode ? mode : "?";
 }
+var MACRO_CHANGE_BASIS = "previous daily close (TradingView session)";
+function percentFromFraction(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.round(value * 100 * 1e6) / 1e6;
+}
+function quoteChangeBasis(source, symbol2) {
+  const s = String(source ?? "").toLowerCase();
+  if (s === "binance" || s === "bybit" || s === "okx" || s === "okx-tradfi") return "24h rolling";
+  if (s === "tradingview") return MACRO_CHANGE_BASIS;
+  if (!s) {
+    try {
+      const inst = resolveInstrument(String(symbol2 ?? ""));
+      if (inst.market === "crypto" || inst.session === "crypto") return "24h rolling";
+    } catch {
+    }
+  }
+  return "previous daily close";
+}
 function annotateQuote(q, now) {
   const bid = Number(q.bid);
   const ask = Number(q.ask);
@@ -41973,15 +42044,22 @@ function annotateQuote(q, now) {
   const spreadBp = bid > 0 && Number.isFinite(mid) && mid > 0 ? (ask - bid) / mid * 1e4 : null;
   let closedMarket = false;
   let wideSpread = false;
+  let session = null;
   try {
     const inst = resolveInstrument(String(q.symbol ?? ""));
+    session = inst.session;
     closedMarket = !isMarketOpen(inst.session, now);
     const equity = inst.market === "stock" && inst.session === "us_equity";
     const major = FX_MAJORS.has(inst.symbol);
     wideSpread = spreadBp != null && (equity && spreadBp > 100 || major && spreadBp > 30);
   } catch {
   }
-  return { ...q, mid, spreadBp, ageSec: Math.round(now - (q.time ?? now)), closedMarket, wideSpread };
+  const flags = { mid, spreadBp, closedMarket, wideSpread };
+  if (closedMarket) {
+    const close = session ? lastSessionClose(session, now) : null;
+    if (close != null) return { ...q, ...flags, closedSince: new Date(close * 1e3).toISOString() };
+  }
+  return { ...q, ...flags, ageSec: Math.round(now - (q.time ?? now)) };
 }
 var isOptionSymbol = (s) => /^[A-Z]+-\d{1,2}[A-Z]{3}\d{2}-[\d.]+-[CP]$/i.test(s) || /^[A-Z.]{1,6}\d{6}[CP]\d{8}$/i.test(s);
 var text = (obj) => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj) }] });
@@ -42042,7 +42120,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   });
   tool(
     "market_quotes",
-    "Live bid/ask quotes with source, spread in bp and age in seconds. closedMarket is set when that instrument's session is not in its regular open (pre-market, after-hours, or shut). wideSpread is set when an equity or ETF spread is over 100bp, or a major FX pair (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD) is over 30bp. Either flag means the quote is not a tradable price. Omit symbols for every streamed symbol.",
+    "Live bid/ask quotes with source, spread in bp and age in seconds. closedMarket is set when that instrument's session is not in its regular open (pre-market, after-hours, or shut). When it is set, closedSince is the last regular-session close and ageSec is omitted. wideSpread is set when an equity or ETF spread is over 100bp, or a major FX pair (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD) is over 30bp. Either flag means the quote is not a tradable price. Omit symbols for every streamed symbol.",
     { symbols: external_exports.array(external_exports.string()).optional().describe('e.g. ["BTCUSDT","EURUSD","SPY","XAUUSD"]') },
     RO,
     async ({ symbols }) => {
@@ -42085,10 +42163,29 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
       return text(envelope("GET /api/candles", { symbol: r.symbol, tf, source: r.source, summary, bars: c.map((x) => [x.time, x.open, x.high, x.low, x.close, x.volume]) }, { max: 1500 }));
     }
   );
-  tool("market_scan", "The watchlist as one board: price, day change, spread, source, sorted by absolute move.", {}, RO, async () => {
+  tool("market_scan", "The watchlist as one board: price, changePct in percent (changeUnit) with changeBasis (24h rolling on crypto venues, previous daily close otherwise), spread, source, sorted by absolute move. closedMarket is set outside the regular session; closedSince is then the last session close and ageSec is omitted. wideSpread matches market_quotes (equity or ETF over 100bp, major FX over 30bp). Either flag means the price is not tradable.", {}, RO, async () => {
     const [wl, quotes] = await Promise.all([api.get("watchlist"), api.get("quotes")]);
     const now = Date.now() / 1e3;
-    const rows = wl.map((s) => quotes.find((q) => q.symbol === s) ?? { symbol: s }).map((q) => ({ symbol: q.symbol, last: q.last, changePct: q.changePct != null ? q.changePct * 100 : null, spreadBp: q.bid > 0 ? (q.ask - q.bid) / ((q.bid + q.ask) / 2) * 1e4 : null, source: q.source, synthSpread: q.synthSpread, delayedSec: q.delayedSec, time: q.time, ageSec: q.time ? Math.round(now - q.time) : null })).sort((a, b) => Math.abs(b.changePct ?? 0) - Math.abs(a.changePct ?? 0));
+    const rows = wl.map((s) => quotes.find((q) => q.symbol === s) ?? { symbol: s }).map((q) => {
+      const ann = annotateQuote({ symbol: q.symbol, bid: q.bid, ask: q.ask, time: q.time }, now);
+      const row = {
+        symbol: q.symbol,
+        last: q.last ?? null,
+        changePct: percentFromFraction(q.changePct),
+        changeUnit: "percent",
+        changeBasis: quoteChangeBasis(q.source, q.symbol),
+        spreadBp: ann.spreadBp,
+        source: q.source ?? null,
+        synthSpread: q.synthSpread ?? null,
+        delayedSec: q.delayedSec ?? null,
+        time: q.time ?? null,
+        closedMarket: ann.closedMarket,
+        wideSpread: ann.wideSpread
+      };
+      if ("closedSince" in ann) row.closedSince = ann.closedSince;
+      else row.ageSec = ann.ageSec;
+      return row;
+    }).sort((a, b) => Math.abs(Number(b.changePct) || 0) - Math.abs(Number(a.changePct) || 0));
     return text(envelope("GET /api/watchlist + /api/quotes", rows));
   });
   tool("market_search", "Find instruments by name or ticker across every market (crypto, FX, metals, commodities, US stocks/ETFs, PSX).", { q: external_exports.string() }, RO, async ({ q }) => text(envelope("GET /api/search", await api.get("search", { q }))));
@@ -42107,10 +42204,13 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     RO,
     async ({ symbol: symbol2 }) => text(envelope("GET /api/tv/technicals", await api.get(`tv/technicals/${encodeURIComponent(symbol2)}`)))
   );
-  tool("market_macro", "The macro board: indices, yields, dollar, volatility, commodities, from TradingView. Rows older than 15 minutes carry closedSince (their market is shut or the feed is behind): never quote those as live.", {}, RO, async () => {
+  tool("market_macro", "The macro board: indices, yields, dollar, volatility, commodities, from TradingView. changePct is percent (changeUnit) versus the previous daily close (changeBasis: TradingView session). The row unit is the level, not the change. Rows older than 15 minutes carry closedSince (their market is shut or the feed is behind): never quote those as live.", {}, RO, async () => {
     const m = await api.get("tv/macro");
     const now = Date.now() / 1e3;
-    const rows = (m.rows ?? []).map((r) => typeof r.ageSec === "number" && r.ageSec > 900 ? { ...r, closedSince: new Date((now - r.ageSec) * 1e3).toISOString(), live: false } : { ...r, live: typeof r.ageSec === "number" });
+    const rows = (m.rows ?? []).map((r) => {
+      const row = { ...r, changePct: percentFromFraction(r.changePct), changeUnit: "percent", changeBasis: MACRO_CHANGE_BASIS };
+      return typeof r.ageSec === "number" && r.ageSec > 900 ? { ...row, closedSince: new Date((now - r.ageSec) * 1e3).toISOString(), live: false } : { ...row, live: typeof r.ageSec === "number" };
+    });
     const old = rows.filter((r) => r.live === false).map((r) => r.key);
     return text(envelope("GET /api/tv/macro", { ...m, rows }, { notes: old.length ? [`Not live (last print over 15 min ago, usually a closed market): ${old.join(", ")}. Say "closed since <closedSince>" next to these.`] : void 0 }));
   });
@@ -42563,19 +42663,21 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
 }
 
 // apps/mcp/src/main.ts
-var repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+var repoRoot = path2.resolve(path2.dirname(fileURLToPath(import.meta.url)), "../../..");
 var inRepo = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).name === "the-trader";
+    return JSON.parse(fs2.readFileSync(path2.join(repoRoot, "package.json"), "utf8")).name === "the-trader";
   } catch {
     return false;
   }
 })();
-var DESK = path.join(process.env.TRADER_ROOT || process.env.CLAUDE_PLUGIN_DATA || (inRepo ? repoRoot : path.join(os.homedir(), ".the-trader")), "bridge", "desk");
-fs.mkdirSync(DESK, { recursive: true });
+var ROOT_DIR = dataRoot(repoRoot, inRepo);
+var DESK = path2.join(ROOT_DIR, "bridge", "desk");
+fs2.mkdirSync(DESK, { recursive: true });
+ensureCoachDesk(coachDeskDir(ROOT_DIR));
 var write = (file2, data) => {
   try {
-    fs.writeFileSync(path.join(DESK, file2), data);
+    fs2.writeFileSync(path2.join(DESK, file2), data);
   } catch {
   }
 };
@@ -42586,7 +42688,7 @@ var store = new ConfirmStore(
 );
 var logOrder = (entry) => {
   try {
-    fs.appendFileSync(path.join(DESK, "orders.jsonl"), `${JSON.stringify({ time: (/* @__PURE__ */ new Date()).toISOString(), ...entry })}
+    fs2.appendFileSync(path2.join(DESK, "orders.jsonl"), `${JSON.stringify({ time: (/* @__PURE__ */ new Date()).toISOString(), ...entry })}
 `);
   } catch {
   }
