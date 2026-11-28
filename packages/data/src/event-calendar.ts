@@ -494,9 +494,12 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
   tasks.push((async () => {
     try {
       const rows = parseTokenUnlocks(await (await get(NINJA_UNLOCKS)).text());
-      for (const e of rows) add(e);
+      // only tokens the book or the request names; the rest are counted, not listed (a BTC desk does not need 40 alt unlocks)
+      const bases = new Set(symbols.map((s) => s.trim().toUpperCase().replace(/[-/]?(USDT|USDC|USD|PERP)$/, '')).filter(Boolean));
+      const kept = bases.size ? rows.filter((e) => e.symbol && bases.has(String(e.symbol).toUpperCase())) : rows;
+      for (const e of kept) add(e);
       const asOf = rows.find((e) => e.asOf)?.asOf;
-      coverage.push({ source: NINJA_UNLOCKS, status: 'answered', detail: `${rows.length} unlocks on the NinjaTools page (a larger-events subset of DefiLlama emissions, not the full market; schedules can be revised)${asOf ? `; data as of ${asOf}` : ''}. api.llama.fi/emissions returns 402 without a paid plan and CryptoRank requires an API key, so neither is fetched.` });
+      coverage.push({ source: NINJA_UNLOCKS, status: 'answered', detail: `${kept.length} of ${rows.length} unlocks listed (${bases.size ? 'tokens in the book or request only' : 'all'}) on the NinjaTools page (a larger-events subset of DefiLlama emissions, not the full market; schedules can be revised)${asOf ? `; data as of ${asOf}` : ''}. api.llama.fi/emissions returns 402 without a paid plan and CryptoRank requires an API key, so neither is fetched.` });
     } catch (e) {
       const message = (e as Error).message;
       unlockWarnings.push(`Token unlocks unavailable: ${message}.`);
