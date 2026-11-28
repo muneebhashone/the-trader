@@ -1,3 +1,4 @@
+import { formatCpcv } from './backtest.ts';
 /**
  * Portfolio commands: multi-symbol backtests, optimisation and walk-forward on one shared account.
  */
@@ -15,6 +16,7 @@ import {
   gridFromSpecs,
   loadHistory,
   optimizePortfolio,
+  cpcvPortfolio,
   portfolioLookaheadAudit,
   resolveUniverse,
   runPortfolioBacktest,
@@ -160,6 +162,7 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
         true
       );
     }
+    case 'portfolio-cpcv':
     case 'portfolio':
     case 'portfolio-optimize':
     case 'portfolio-walkforward': {
@@ -230,6 +233,11 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
       const range: [number, number] = [Math.min(...series.map((cs) => cs[0].time)), Math.max(...series.map((cs) => cs[cs.length - 1].time))];
       const prior = priorTrials(syms, tf, ...range);
       if (prior.runs) process.stderr.write(`ledger: ${prior.stats.n} trials in ${prior.runs} earlier run(s) on this universe (${prior.strategies.join(', ')}) — the deflation counts them\n`);
+      if (cmd === 'portfolio-cpcv') {
+        const r = cpcvPortfolio(data, strategy, { ...sopts, priorTrials: prior.stats, groups: num(flags, 'groups'), testGroups: num(flags, 'test'), purge: num(flags, 'purge'), embargo: num(flags, 'embargo') });
+        recordTrials(syms, tf, strategy.name, 'cpcv', ...range, r.trialStats);
+        return (out(r, () => (header(), console.log(formatCpcv(r)))), true);
+      }
       if (cmd === 'portfolio-optimize') {
         const o = optimizePortfolio(data, strategy, { ...sopts, priorTrials: prior.stats });
         recordTrials(syms, tf, strategy.name, 'portfolio-optimize', ...range, o.trialStats);

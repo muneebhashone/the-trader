@@ -193,7 +193,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     'research_run',
     [
       'Run the Strategy Lab. Every fill goes through the same broker as the paper account (spread, fees, slippage, impact, financing at the historical rate), orders fill at the next bar open, and optimise/walk-forward deflate the winner against every trial ever run on that data.',
-      'mode: backtest | optimize | walkforward | cpcv | portfolio | portfolio-optimize | portfolio-walkforward. Single-symbol modes need `symbol`; portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
+      'mode: backtest | optimize | walkforward | cpcv | portfolio | portfolio-optimize | portfolio-walkforward. `cpcv` accepts `symbol` or a portfolio `universe`; other single-symbol modes need `symbol` and portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
       '`cpcv` is the headline edge test: combinatorial purged CV paths (OOS Sharpe 5/50/95%), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Quote that verdict and its reasons.',
       'Report the deflated / out-of-sample numbers, not the in-sample best. Long equity curves are downsampled.',
     ].join(' '),

@@ -19,6 +19,7 @@
  * walk-forward scores its folds. PBO and SPA work on the full-sample matrix (CSCV is defined that way).
  */
 import { type Candle, cpcvPaths, cpcvSplits, deflatedSharpe, expectedMaxSharpe, hansenSpa, minBacktestLength, moments, pbo, sharpeOf } from '@trader/shared';
+import { runPortfolioBacktest, type PortfolioOptions, type PortfolioStrategy } from './portfolio.ts';
 import { runBacktest, warmupBars } from './engine.ts';
 import { type OptimizeOptions, type SearchSpace, gridFromSpecs, product, spaceSize } from './optimize.ts';
 import { mergeStats, statsOf, statsVariance, type TrialStats } from './trials.ts';
@@ -89,7 +90,43 @@ const q = (xs: number[], p: number) => {
   return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (i - lo);
 };
 
+export interface CpcvPortfolioOptions extends PortfolioOptions, Omit<CpcvOptions, 'symbol' | 'tf' | 'config' | 'params'> {}
+
+type Column = { params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number; holds: number[] };
+
 export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptions): CpcvResult {
+  return calculateCpcv(candles.map(c => c.time), strategy, opts, (p) => {
+    const r = runBacktest(candles, strategy, { ...opts, params: p, config: { ...opts.config, fast: true } } as any);
+    return { ...r, holds: r.trades.map(t => (t.exitBar ?? candles.length - 1) - t.entryBar).filter(x => x >= 0) };
+  }, (p, a, b) => {
+    const warm = Math.min(a, warmupBars(strategy, p) + 1);
+    return runBacktest(candles.slice(a - warm, b), strategy, { ...opts, params: p, config: { ...opts.config, fast: true, tradeFrom: warm } } as any).equity;
+  }, () => candles.map((c, i) => i > 0 && candles[i - 1].close > 0 ? c.close / candles[i - 1].close - 1 : 0));
+}
+
+export function cpcvPortfolio(data: Record<string, Candle[]>, strategy: PortfolioStrategy<any>, opts: CpcvPortfolioOptions): CpcvResult {
+  const times = [...new Set(Object.values(data).flatMap(cs => cs.map(c => c.time)))].sort((a, b) => a - b);
+  const indexAt = (time: number) => { let lo = 0, hi = times.length; while (lo < hi) { const mid = (lo + hi) >>> 1; if (times[mid] < time) lo = mid + 1; else hi = mid; } return lo; };
+  let benchmark: { time: number; hold: number }[] = [];
+  const run = (p: Params) => {
+    const r = runPortfolioBacktest(data, strategy, { ...opts, params: p, config: { ...opts.config, fast: true } });
+    if (!benchmark.length) benchmark = r.equity;
+    return { ...r, holds: r.trades.map(t => Math.max(0, indexAt(t.closedAt ?? times.at(-1)!) - indexAt(t.openedAt))) };
+  };
+  return calculateCpcv(times, strategy, opts, run, (p, a, b) => {
+    const warm = Math.max(1, Math.ceil(strategy.warmup?.({ ...Object.fromEntries(Object.entries(strategy.params).map(([k, v]) => [k, v.default])), ...p }) ?? 1)) + 1;
+    const start = Math.min(...Object.values(data).map(cs => { const prior = cs.filter(c => c.time < times[a]); return prior[Math.max(0, prior.length - warm)]?.time ?? times[a]; }));
+    const subset = Object.fromEntries(Object.entries(data).map(([s, cs]) => [s, cs.filter(c => c.time >= start && c.time < (times[b] ?? Infinity))]));
+    return runPortfolioBacktest(subset, strategy, { ...opts, params: p, config: { ...opts.config, fast: true, tradeFrom: times[a] } }).equity;
+  }, () => {
+    const hold = new Array<number>(times.length).fill(0);
+    let previous: number | undefined;
+    for (const e of benchmark) { const i = indexAt(e.time); if (previous && previous > 0) hold[i] = e.hold / previous - 1; previous = e.hold; }
+    return hold;
+  });
+}
+
+function calculateCpcv(times: number[], strategy: { params: Strategy<any>['params'] }, opts: Omit<CpcvOptions, 'symbol' | 'tf'>, run: (p: Params) => { equity: {time: number; equity: number}[]; metrics: { barsPerYear: number; trades: number; sharpe: number }; holds: number[] }, block: (p: Params, a: number, b: number) => {time: number; equity: number}[], holdSeries: () => number[]): CpcvResult {
   const N = opts.groups ?? 6;
   const k = opts.testGroups ?? 2;
   const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
@@ -105,14 +142,14 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
     }
     sets = sets.slice(0, maxTrials);
   }
-  const T = candles.length;
-  const at = new Map(candles.map((c, i) => [c.time, i]));
-  const cols: { params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number; holds: number[] }[] = [];
+  const T = times.length;
+  const at = new Map(times.map((t, i) => [t, i]));
+  const cols: Column[] = [];
   let barsPerYear = 0;
   sets.forEach((p, n) => {
     let r;
     try {
-      r = runBacktest(candles, strategy, { ...opts, params: p, config: { ...opts.config, fast: true } } as any);
+      r = run(p);
     } catch {
       return;
     }
@@ -124,7 +161,7 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
       if (i !== undefined && prev !== null && prev > 0) rets[i] = e.equity / prev - 1;
       prev = e.equity;
     }
-    const holds = r.trades.map((t) => (t.exitBar ?? T - 1) - t.entryBar).filter((x) => x >= 0);
+    const holds = r.holds;
     if (r.metrics.trades >= (opts.minTrades ?? 10)) cols.push({ params: p, rets, trades: r.metrics.trades, sharpe: r.metrics.sharpe, srBar: r.metrics.barsPerYear > 0 ? r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) : 0, holds });
     opts.onProgress?.(n + 1, sets.length);
   });
@@ -161,12 +198,11 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
     const hit = blockCache.get(key);
     if (hit) return hit;
     const [a, b] = bounds[g];
-    const warm = Math.min(a, warmupBars(strategy, cols[j].params) + 1);
     const out = new Array<number>(b - a).fill(0);
     try {
-      const r = runBacktest(candles.slice(a - warm, b), strategy, { ...opts, params: cols[j].params, config: { ...opts.config, fast: true, tradeFrom: warm } } as any);
+      const equity = block(cols[j].params, a, b);
       let prev: number | null = null;
-      for (const e of r.equity) {
+      for (const e of equity) {
         const i = at.get(e.time);
         if (i !== undefined && i >= a && i < b && prev !== null && prev > 0) out[i - a] = e.equity / prev - 1;
         prev = e.equity;
@@ -225,7 +261,7 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
   }
 
   // ---- vs buy-and-hold: alpha (returns minus β × the asset), judged by SPA
-  const hold = candles.map((c, i) => (i > 0 && candles[i - 1].close > 0 ? c.close / candles[i - 1].close - 1 : 0));
+  const hold = holdSeries();
   const holdSharpe = sharpeOf(hold.slice(1)) * ann;
   const hm = hold.reduce((a, x) => a + x, 0) / T;
   const hv = hold.reduce((a, x) => a + (x - hm) ** 2, 0);

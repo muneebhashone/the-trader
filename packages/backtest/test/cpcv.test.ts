@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_STRATEGIES, cpcv } from '../src/index.ts';
+import { BUILTIN_STRATEGIES, cpcv, cpcvPortfolio } from '../src/index.ts';
 
 function walk(n: number, seed: number, drift = 0) {
   let s = seed;
@@ -43,4 +43,41 @@ describe('cpcv', () => {
     expect(a.cumulativeTrials).toBe(12);
     expect(a.trialStats.n).toBe(a.configs);
   }, 120_000);
+  it('scores portfolio paths on union bars and does not call random walks real', () => {
+    const data = { BTCUSDT: walk(500, 99), ETHUSDT: walk(500, 77) };
+    const strategy = {
+      name: 'random-pair', kind: 'portfolio' as const, description: '',
+      params: { period: { type: 'number' as const, default: 5 } },
+      warmup: () => 2,
+      onRebalance(ctx: import('../src/portfolio.ts').PortfolioContext<{ period: number }>) {
+        const [a, b] = ctx.all();
+        if (!a.ready || !b.ready) return;
+        const side = Math.floor(a.bars / ctx.params.period) % 2 ? 1 : -1;
+        ctx.target({ [a.symbol]: side * 0.4, [b.symbol]: -side * 0.4 });
+      },
+    };
+    const r = cpcvPortfolio(data, strategy, { tf: '1d', space: { period: [5, 10] }, minTrades: 0, groups: 4, testGroups: 2 });
+    expect(r.bars).toBe(500);
+    expect(r.splits).toBe(6);
+    expect(r.pathSharpes).toHaveLength(3);
+    expect(r.headline.verdict).not.toBe('likely-real');
+  });
+
+  it('starts every portfolio test block flat after warm-up', () => {
+    const candles = walk(200, 12);
+    const observations: number[] = [];
+    const strategy = {
+      name: 'flat-boundary', kind: 'portfolio' as const, description: '', params: {}, warmup: () => 2,
+      onRebalance(ctx: import('../src/portfolio.ts').PortfolioContext) {
+        const v = ctx.all()[0];
+        if (v.bars === 4) observations.push(v.qty);
+        ctx.target({ [v.symbol]: 0.5 });
+      },
+    };
+    cpcvPortfolio({ BTCUSDT: candles }, strategy, { tf: '1d', space: {}, minTrades: 0, groups: 4, testGroups: 1, purge: 0 });
+    // The full run and first block start at bar zero; later blocks must be flat on their first test bar.
+    expect(observations.length).toBeGreaterThanOrEqual(4);
+    expect(observations.slice(2).every(qty => qty === 0)).toBe(true);
+  });
+
 });

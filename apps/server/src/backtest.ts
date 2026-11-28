@@ -225,6 +225,7 @@ export class BacktestService {
       folds: req.folds,
       oosFraction: req.oosFraction,
       anchored: req.anchored,
+      groups: req.groups, testGroups: req.testGroups, purge: req.purge, embargo: req.embargo,
     };
     const syms = Object.keys(universe);
     const range = span;
@@ -290,7 +291,7 @@ export class BacktestService {
     const tf = req.tf ?? '1d';
     if (!isValidTf(tf)) throw new Error(`invalid timeframe ${tf}`);
     if (this.running >= 2) throw new Error('two backtests are already running — wait for one to finish');
-    if (mode.startsWith('portfolio')) {
+    if (mode.startsWith('portfolio') || (mode === 'cpcv' && req.universe)) {
       if (!req.strategy || !req.universe) throw new Error('strategy and universe required');
       return this.runPortfolio(req, id, mode, tf);
     }
