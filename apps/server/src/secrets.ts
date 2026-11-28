@@ -1,9 +1,15 @@
 /**
- * Load optional feed credentials (OANDA_TOKEN, ALPACA_*, TV_SESSION/TV_SIGNATURE) from Infisical when they are not already in the
- * environment (.env or `infisical run`). Secrets stay in memory only; nothing is written to disk or logged.
- * Project comes from .infisical.json at the repo root; env from INFISICAL_ENV (default: dev).
+ * Load optional feed credentials (OANDA_TOKEN, ALPACA_*, TV_SESSION/TV_SIGNATURE) from Infisical via the official SDK
+ * (@infisical/sdk) when they are not already in the environment (.env). Secrets stay in memory only; nothing is written
+ * to disk or logged.
+ *
+ * Auth: a Machine Identity with Universal Auth. Set in .env:
+ *   INFISICAL_CLIENT_ID, INFISICAL_CLIENT_SECRET   (required; without them Infisical is skipped silently, no login prompt)
+ *   INFISICAL_ENV      (default: dev)
+ *   INFISICAL_SITE_URL (default: https://app.infisical.com)
+ *   INFISICAL_PROJECT_ID (default: workspaceId from .infisical.json)
+ * TRADER_NO_INFISICAL=1 disables it entirely.
  */
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './paths.ts';
@@ -24,44 +30,59 @@ export function tradingViewCredentials(): { session: string; signature?: string 
   return session ? { session, signature: process.env.TV_SIGNATURE?.trim() || undefined } : undefined;
 }
 
-export function loadInfisicalSecrets(log: (m: string) => void = () => {}): string[] {
-  if (process.env.TRADER_NO_INFISICAL) return [];
-  const cfgPath = path.join(ROOT, '.infisical.json');
-  if (!fs.existsSync(cfgPath)) return [];
-  const missing = KEYS.filter((k) => !process.env[k]);
-  if (!missing.length) return [];
-  let projectId: string;
+function projectId(): string | undefined {
+  if (process.env.INFISICAL_PROJECT_ID) return process.env.INFISICAL_PROJECT_ID;
   try {
-    projectId = JSON.parse(fs.readFileSync(cfgPath, 'utf8')).workspaceId;
+    return JSON.parse(fs.readFileSync(path.join(ROOT, '.infisical.json'), 'utf8')).workspaceId;
   } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fetch secrets from Infisical and fill in any feed keys missing from process.env.
+ * `override: true` replaces values previously loaded from Infisical (used for periodic re-sync); .env values always win.
+ */
+const fromInfisical = new Set<string>();
+export async function loadInfisicalSecrets(
+  log: (m: string) => void = () => {},
+  { override = false }: { override?: boolean } = {},
+): Promise<string[]> {
+  if (process.env.TRADER_NO_INFISICAL) return [];
+  const clientId = process.env.INFISICAL_CLIENT_ID?.trim();
+  const clientSecret = process.env.INFISICAL_CLIENT_SECRET?.trim();
+  if (!clientId || !clientSecret) return [];
+  const wanted = KEYS.filter((k) => !process.env[k] || (override && fromInfisical.has(k)));
+  if (!wanted.length) return [];
+  const project = projectId();
+  if (!project) {
+    log('[secrets] no Infisical project id (INFISICAL_PROJECT_ID or .infisical.json); using .env / defaults');
     return [];
   }
   const env = process.env.INFISICAL_ENV ?? 'dev';
-  let raw: string;
+  let secrets: { secretKey: string; secretValue: string }[];
   try {
-    raw = execFileSync('infisical', ['secrets', '--projectId', projectId, '--env', env, '--silent', '-o', 'json'], {
-      cwd: ROOT,
-      timeout: 15000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      encoding: 'utf8',
+    const { InfisicalSDK } = await import('@infisical/sdk');
+    const client = new InfisicalSDK({ siteUrl: process.env.INFISICAL_SITE_URL || 'https://app.infisical.com' });
+    await client.auth().universalAuth.login({ clientId, clientSecret });
+    secrets = await client.secrets().listSecretsWithImports({
+      environment: env,
+      projectId: project,
+      secretPath: '/',
+      expandSecretReferences: true,
     });
   } catch (e) {
-    const msg = String((e as any)?.stderr ?? (e as Error).message ?? e);
-    const reason = /Message: ([^\n]+)/.exec(msg)?.[1] ?? (/ENOENT/.test(msg) ? 'infisical CLI not installed' : msg.split('\n')[0]);
-    log(`[secrets] infisical unavailable (${reason}); using .env / defaults`);
+    log(`[secrets] infisical unavailable (${(e as Error)?.message?.split('\n')[0] ?? e}); using .env / defaults`);
     return [];
   }
   const loaded: string[] = [];
-  try {
-    for (const s of JSON.parse(raw) as { secretKey: string; secretValue: string }[]) {
-      const key = ALIASES[s.secretKey] ?? s.secretKey;
-      if (missing.includes(key) && s.secretValue && !process.env[key]) {
-        process.env[key] = s.secretValue;
-        loaded.push(key);
-      }
+  for (const s of secrets) {
+    const key = ALIASES[s.secretKey] ?? s.secretKey;
+    if (wanted.includes(key) && s.secretValue && process.env[key] !== s.secretValue) {
+      process.env[key] = s.secretValue;
+      fromInfisical.add(key);
+      loaded.push(key);
     }
-  } catch {
-    log('[secrets] could not parse infisical output');
   }
   if (loaded.length) log(`[secrets] loaded from infisical (${env}): ${loaded.join(', ')}`);
   return loaded;

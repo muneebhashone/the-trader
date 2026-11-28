@@ -1,6 +1,6 @@
 export type Market = 'crypto' | 'forex' | 'stock' | 'commodity';
 /** cme = energy/metals futures (Globex), cbot_grains = corn/wheat/soy, ice_softs = coffee/sugar/cocoa */
-export type SessionKind = 'crypto' | 'forex' | 'us_equity' | 'cme' | 'cbot_grains' | 'ice_softs';
+export type SessionKind = 'crypto' | 'forex' | 'us_equity' | 'psx' | 'cme' | 'cbot_grains' | 'ice_softs';
 export type Side = 'buy' | 'sell';
 export type OrderType = 'market' | 'limit' | 'stop' | 'stop_limit' | 'trailing_stop';
 export type TimeInForce = 'GTC' | 'DAY' | 'IOC' | 'FOK';
@@ -194,11 +194,37 @@ export interface Trade {
   mae: number; // max adverse excursion (USD, <=0)
   mfe: number; // max favorable excursion (USD, >=0)
   flags: TradeFlag[];
-  exitReason?: 'manual' | 'sl' | 'tp' | 'liquidation' | 'reversal' | 'order' | 'replay_end' | 'reset';
+  exitReason?: 'manual' | 'signal' | 'sl' | 'tp' | 'liquidation' | 'reversal' | 'order' | 'replay_end' | 'reset';
+}
+
+/**
+ * Self-imposed guardrails, enforced by the broker the way a prop firm enforces its rules.
+ * Each limit is off at 0. They block new exposure only; they never close what you already hold.
+ */
+export interface TradingRules {
+  enabled: boolean;
+  /** every new position must carry a stop loss */
+  requireStop: boolean;
+  /** max loss at the stop, as a fraction of equity (0.01 = 1%) */
+  maxRiskPct: number;
+  /** stop opening trades for the rest of the (UTC) day once the day's drawdown reaches this fraction */
+  maxDailyLossPct: number;
+  maxTradesPerDay: number;
+  /** after this many losing trades in a row, wait `cooldownMinutes` before the next entry */
+  cooldownAfterLosses: number;
+  cooldownMinutes: number;
 }
 
 export interface AccountSettings {
   slippage: SlippageMode;
+  /**
+   * How resting limit orders fill on simulated (bar-path) prices, i.e. in replay and backtests.
+   * 'touch': filled as soon as the bar reaches the price. 'through': price must trade beyond it —
+   * at exactly your price you would be in a queue behind earlier orders and often not filled.
+   * Live quotes always use the real bid/ask, where a touch is a genuine cross.
+   */
+  limitFill?: 'touch' | 'through';
+  rules?: TradingRules;
   stopOutLevel: number; // margin level fraction, e.g. 0.5
   marginCallLevel: number; // e.g. 1.0
   defaultLeverage: Record<Market, number>;

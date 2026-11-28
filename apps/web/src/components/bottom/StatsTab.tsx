@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { AreaSeries, ColorType, LineStyle, createChart, type IChartApi, type ISeriesApi, type Time, type UTCTimestamp } from 'lightweight-charts';
-import { type GroupStat, type Stats, fmtDuration, fmtPct, zonedParts } from '@trader/shared';
+import { type GroupStat, type Readiness, type Stats, fmtDuration, fmtPct, zonedParts } from '@trader/shared';
 import { get } from '../../lib/api';
 import { effectiveAccountId, useStore } from '../../lib/store';
 import { cssVar, flagChipClass, flagLabel, flagText, fmtR, pnlClass, useAsync, usd } from './util';
 
 type Period = 'run' | 'all' | '7d' | '30d';
 type ModeFilter = 'all' | 'live' | 'replay';
-type StatsResponse = Stats & { accountId: string; run?: number };
+type StatsResponse = Stats & { accountId: string; run?: number; readiness?: Readiness };
 
 const WEEKDAY_ORDER = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -64,8 +64,48 @@ export function StatsTab() {
             No closed trades for this period yet. Place a trade to start building your stats — or use <b>Bar Replay</b> to practice a lot of trades fast.
           </div>
         )}
+        {s?.readiness && <ReadinessCard r={s.readiness} />}
         {s && s.trades > 0 && <StatsBody s={s} />}
       </div>
+    </div>
+  );
+}
+
+/** Live-money readiness: the bars the journal has to clear before real money is a reasonable idea. */
+function ReadinessCard({ r }: { r: Readiness }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="card m-2" style={{ padding: '6px 8px', borderLeft: `3px solid var(${r.ready ? '--up' : '--warn'})` }}>
+      <div className="flex cursor-pointer items-center gap-2" onClick={() => setOpen(!open)} title="Show every check">
+        <span style={{ fontWeight: 600 }}>Live-money readiness</span>
+        <span className={`num ${r.ready ? 'up' : 'warn'}`}>
+          {r.passed}/{r.total}
+        </span>
+        <div className="flex gap-[3px]">
+          {r.checks.map((c) => (
+            <span key={c.id} title={`${c.label}: ${c.value}`} style={{ width: 14, height: 5, borderRadius: 2, background: c.pass ? 'var(--up)' : `color-mix(in srgb, var(--warn) ${Math.round(30 + c.progress * 50)}%, var(--border))` }} />
+          ))}
+        </div>
+        <span className="muted min-w-0 flex-1 truncate text-[11.5px]">{r.next}</span>
+        <span className="label">{open ? '▾' : '▸'}</span>
+      </div>
+      {open && (
+        <table className="tbl mt-1 w-full">
+          <tbody>
+            {r.checks.map((c) => (
+              <tr key={c.id} title={c.why}>
+                <td className={c.pass ? 'up' : 'warn'} style={{ width: 34 }}>
+                  {c.pass ? 'PASS' : 'fail'}
+                </td>
+                <td>{c.label}</td>
+                <td className="num">{c.value}</td>
+                <td className="label">target {c.target}</td>
+                <td className="label">{c.why}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }

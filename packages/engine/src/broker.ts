@@ -22,6 +22,8 @@ import {
   rolloverDays,
   commodityRolloverDays,
   fixedQuoteUsd,
+  psxFeePkr,
+  psxPriceBand,
   uid,
 } from '@trader/shared';
 
@@ -45,6 +47,16 @@ export interface BrokerState {
   lastClosed?: { closedAt: number; pnl: number; notional: number };
   nextRollover: Record<string, number>;
   time: number;
+  discipline?: Discipline;
+}
+
+/** Counters behind the trading rules (persisted with the broker state). */
+export interface Discipline {
+  day: number; // UTC day number
+  dayStartEquity: number;
+  tradesToday: number;
+  lossStreak: number;
+  lastLossAt: number;
 }
 
 const USD_LIKE = new Set(['USD', 'USDT', 'USDC', 'FDUSD', 'BUSD']);
@@ -67,6 +79,7 @@ export class Broker {
   private opts: Required<Pick<BrokerOptions, 'instrument' | 'rng' | 'idGen'>> & BrokerOptions;
   /** open trade notional snapshot (for revenge-size detection) */
   private tradeNotional = new Map<string, number>();
+  discipline: Discipline = { day: -1, dayStartEquity: 0, tradesToday: 0, lossStreak: 0, lastLossAt: 0 };
 
   constructor(state: Partial<BrokerState> & { account: Account }, opts: BrokerOptions) {
     this.opts = { rng: Math.random, idGen: (p) => uid(p), ...opts };
@@ -77,6 +90,7 @@ export class Broker {
     this.lastClosed = state.lastClosed;
     this.nextRollover = state.nextRollover ?? {};
     this.time = state.time ?? 0;
+    if (state.discipline) this.discipline = { ...state.discipline };
     for (const o of this.orders.values()) if (o.tif === 'DAY') this.expiries.set(o.id, dayOrderExpiry(this.inst(o.symbol).session, o.createdAt));
   }
 
@@ -183,6 +197,7 @@ export class Broker {
     if (req.type === 'trailing_stop' && !(req.trailAmount! > 0) && !(req.trailPercent! > 0)) throw new OrderError('Trail amount or percent required');
 
     const pos = this.positions.get(inst.symbol);
+    if (inst.session === 'psx') this.checkPsx(inst, req, qty, pos);
     if (req.reduceOnly) {
       if (!pos || Math.sign(pos.qty) === (req.side === 'buy' ? 1 : -1)) throw new OrderError('Reduce-only order needs an opposite open position');
     }
@@ -207,6 +222,8 @@ export class Broker {
         }
       }
     }
+
+    if (!req.reduceOnly && req.kind !== 'close' && req.kind !== 'liquidation' && this.increasingQty(inst.symbol, req.side, qty) > 0) this.checkRules(inst, req, qty, ref, t);
 
     const order: Order = {
       ...req,
@@ -243,6 +260,66 @@ export class Broker {
     }
     if (q) this.processOrder(order, q);
     return order;
+  }
+
+  /** day rollover for the rules (UTC days; replay accounts use replay time) */
+  private rollDay(t: number) {
+    const day = Math.floor(t / 86400);
+    if (day !== this.discipline.day) {
+      this.discipline.day = day;
+      this.discipline.dayStartEquity = this.summary().equity;
+      this.discipline.tradesToday = 0;
+    }
+  }
+
+  private checkRules(inst: Instrument, req: OrderRequest, qty: number, ref: number | undefined, t: number) {
+    const r = this.account.settings.rules;
+    if (!r?.enabled) return;
+    this.rollDay(t);
+    const d = this.discipline;
+    const eq = this.summary().equity;
+    const fail = (m: string) => {
+      throw new OrderError(`Rule: ${m}`);
+    };
+    if (r.maxDailyLossPct > 0 && d.dayStartEquity > 0) {
+      const dd = 1 - eq / d.dayStartEquity;
+      if (dd >= r.maxDailyLossPct) fail(`daily loss limit hit (${(dd * 100).toFixed(1)}% today, limit ${(r.maxDailyLossPct * 100).toFixed(1)}%). No new trades until tomorrow (UTC).`);
+    }
+    if (r.maxTradesPerDay > 0 && d.tradesToday >= r.maxTradesPerDay) fail(`${d.tradesToday} trades today — your limit is ${r.maxTradesPerDay}.`);
+    if (r.cooldownAfterLosses > 0 && d.lossStreak >= r.cooldownAfterLosses) {
+      const until = d.lastLossAt + r.cooldownMinutes * 60;
+      if (t < until) fail(`${d.lossStreak} losses in a row — cooling off for ${Math.ceil((until - t) / 60)} more minute(s).`);
+    }
+    if (r.requireStop && req.stopLoss === undefined && req.kind !== 'sl' && req.kind !== 'tp') fail('every new position needs a stop loss.');
+    if (r.maxRiskPct > 0 && req.stopLoss !== undefined && ref !== undefined && eq > 0) {
+      const risk = (Math.abs(ref - req.stopLoss) * qty * this.usdPerQuote(inst)) / eq;
+      if (risk > r.maxRiskPct + 1e-9) fail(`this trade risks ${(risk * 100).toFixed(2)}% of equity at the stop — your limit is ${(r.maxRiskPct * 100).toFixed(2)}%.`);
+    }
+  }
+
+  /**
+   * PSX ready-market rules that a retail account actually faces:
+   *  - no blank (naked) short selling (Regulations 10.15); a covered short needs an NCCPL securities
+   *    borrow, which this account does not have — so a sell may only reduce a long
+   *  - limit and stop prices must sit inside the daily band (±10% of the previous close or Re 1)
+   */
+  private checkPsx(inst: Instrument, req: OrderRequest, qty: number, pos: Position | undefined) {
+    if (req.side === 'sell') {
+      const long = pos && pos.qty > 0 ? pos.qty : 0;
+      const resting = [...this.orders.values()].filter((o) => o.symbol === inst.symbol && o.side === 'sell' && !o.reduceOnly).reduce((a, o) => a + o.qty - o.filledQty, 0);
+      if (!req.reduceOnly && qty + resting > long + EPS) {
+        throw new OrderError(`PSX does not allow blank short selling: you can sell at most the ${long} shares you hold${resting ? ` (${resting} already on sell orders)` : ''}.`);
+      }
+    }
+    const prev = this.quotes.get(inst.symbol)?.prevClose;
+    if (prev && prev > 0) {
+      const band = psxPriceBand(prev);
+      for (const [label, p] of [['Limit', req.price], ['Stop', req.stopPrice], ['Stop loss', req.stopLoss], ['Take profit', req.takeProfit]] as const) {
+        if (p !== undefined && (p < band.lo - 1e-9 || p > band.hi + 1e-9)) {
+          throw new OrderError(`${label} ${p} is outside today's PSX price band ${band.lo}–${band.hi} (±10% of the previous close ${prev}). It cannot trade today.`);
+        }
+      }
+    }
   }
 
   cancelOrder(id: string, reason?: string): Order {
@@ -367,6 +444,7 @@ export class Broker {
     const t = this.account.mode === 'live' && this.opts.now ? this.opts.now() : q.time;
 
     this.applyRollovers(t);
+    if (this.account.settings.rules?.enabled) this.rollDay(t);
 
     for (const [id, exp] of this.expiries) {
       if (t >= exp) {
@@ -426,6 +504,8 @@ export class Broker {
         const lim = o.price!;
         const touched = buy ? q.ask <= lim : q.bid >= lim;
         if (!touched) return;
+        // simulated path: with 'through', the bar must trade beyond the limit (queue position)
+        if (kind === 'path' && !o.marketable && this.account.settings.limitFill === 'through' && (buy ? !(q.last < lim) : !(q.last > lim))) return;
         const price = o.marketable || kind === 'open' ? (buy ? Math.min(lim, q.ask) : Math.max(lim, q.bid)) : lim;
         return this.fill(o, price, o.marketable ? 'taker' : 'maker');
       }
@@ -523,6 +603,7 @@ export class Broker {
 
   fee(inst: Instrument, side: 'buy' | 'sell', qty: number, price: number, liquidity: 'maker' | 'taker'): number {
     const notional = this.notionalUsd(inst, qty, price);
+    if (inst.session === 'psx') return psxFeePkr(qty, price) * this.usdPerQuote(inst);
     if (inst.market === 'crypto') return notional * (liquidity === 'maker' ? inst.makerFee : inst.takerFee);
     if (inst.market === 'stock') {
       let f = Math.max(inst.minCommission ?? 0, (inst.commissionPerShare ?? 0) * qty);
@@ -702,6 +783,8 @@ export class Broker {
     const lc = this.lastClosed;
     if (lc && lc.pnl < 0 && t - lc.closedAt < 1800 && notional > lc.notional * 1.5) addFlag(trade, 'revenge_size');
     this.tradeNotional.set(trade.id, notional);
+    this.rollDay(t);
+    this.discipline.tradesToday++;
     const pos: Position = {
       symbol: inst.symbol,
       qty: roundQty(signedQty, inst.qtyStep, true),
@@ -745,6 +828,12 @@ export class Broker {
     this.trades.delete(tr.id);
     delete this.nextRollover[pos.symbol];
     this.lastClosed = { closedAt: t, pnl: tr.pnl, notional: this.tradeNotional.get(tr.id) ?? 0 };
+    if (kind !== 'reset' && kind !== 'replay_end') {
+      if (tr.pnl < 0) {
+        this.discipline.lossStreak++;
+        this.discipline.lastLossAt = t;
+      } else if (tr.pnl > 0) this.discipline.lossStreak = 0;
+    }
     this.tradeNotional.delete(tr.id);
     // cancel leftover protective orders
     for (const o of [...this.orders.values()]) if (o.symbol === pos.symbol && o.reduceOnly) this.cancelOrder(o.id, 'Position closed');
@@ -896,6 +985,7 @@ export class Broker {
     this.account.balance = balance ?? this.account.startingBalance;
     if (balance) this.account.startingBalance = balance;
     this.lastClosed = undefined;
+    this.discipline = { day: -1, dayStartEquity: 0, tradesToday: 0, lossStreak: 0, lastLossAt: 0 };
     this.emit({ type: 'balance', balance: this.account.balance, reason: 'reset', amount: 0 });
   }
 
@@ -908,6 +998,7 @@ export class Broker {
       lastClosed: this.lastClosed,
       nextRollover: this.nextRollover,
       time: this.time,
+      discipline: this.discipline,
     };
   }
 

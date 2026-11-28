@@ -8,7 +8,7 @@
     "build": "npm run build -w @trader/web",
     "start": "npm run build && npm run start -w @trader/server",
     "test": "vitest run",
-    "typecheck": "tsc -p packages/shared && tsc -p packages/engine && tsc -p packages/data && tsc -p apps/server && tsc -p cli && tsc -p apps/web",
+    "typecheck": "tsc -p packages/shared && tsc -p packages/engine && tsc -p packages/data && tsc -p packages/backtest && tsc -p apps/server && tsc -p cli && tsc -p apps/web",
     "trader": "node --disable-warning=ExperimentalWarning --import tsx cli/src/index.ts"
   },
   "devDependencies": {

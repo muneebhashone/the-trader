@@ -1,0 +1,221 @@
+[
+  {
+    "id": "edgar-full-text",
+    "title": "EDGAR full-text search",
+    "subtitle": "Every filing since 2001, searchable, free, with a 15-minute lag on the real one",
+    "category": "data",
+    "tier": 1,
+    "markets": ["stocks"],
+    "who": "Anyone with a browser. Almost nobody uses it as a search engine rather than a lookup tool.",
+    "gist": "The SEC's full-text index turns filings into a queryable database; vendors charge $200/month to put a UI on it.",
+    "mechanism": "EDGAR full-text search covers filings from 2001 onward. The edge is not having the filings — it's *querying across them*. Search for phrases like 'going concern', 'material weakness', 'covenant waiver', 'substantial doubt', 'related party', or a supplier's name, and you get a cross-section of every company that just said it, ranked by recency.\n\nFunds pay for this because the alternative is reading 10-Ks. The underlying data is free and updates continuously. The `getcurrent` feed exposes filings as they are accepted, before any news aggregator or terminal renders them.",
+    "exploit": "Two workflows worth building:\n\n1. **Phrase surveillance.** Poll the current-events feed, grep the raw filing text for a list of distress phrases and accounting red flags, and alert. You will see 'covenant waiver' on a small-cap weeks before the sell-side note.\n2. **Counterparty mapping.** Search a big customer's name across filings to find every company that discloses dependence on it. When the big one guides down, you have a candidate shortlist of suppliers that have not yet reported.\n\nCombine with the 8-K item codes — Item 4.02 (non-reliance on prior financials) is the single most reliable 'get out' signal in public markets.",
+    "decay": "The data never decays; the *phrase list* does. Once a signal is widely screened, the move happens faster. Refresh your phrase list by reading the 10-K risk factors of companies that blew up last year.",
+    "risk": "Text search has no semantics. 'Material weakness' appears in boilerplate. You must read the sentence, not the hit. Also: EDGAR is rate-limited and will 403 you without a declared User-Agent.",
+    "difficulty": "low",
+    "capital": "none",
+    "halfLife": "permanent",
+    "tags": ["filings", "screening", "distress"],
+    "sources": [
+      { "label": "EDGAR full-text search", "url": "https://www.sec.gov/edgar/search/" },
+      { "label": "Current filings feed", "url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent" }
+    ]
+  },
+  {
+    "id": "form4-clusters",
+    "title": "Form 4 cluster buying",
+    "subtitle": "Insiders must disclose within two business days — the only near-real-time insider signal that exists",
+    "category": "data",
+    "tier": 1,
+    "markets": ["stocks"],
+    "who": "Academics and quant shops have published on it for 30 years. Retail sees it via a paid app; the raw data is free.",
+    "gist": "Multiple insiders buying in the open market, in size, is the most replicated insider signal — and the filing is public within 48 hours.",
+    "mechanism": "Section 16 requires Form 4 within two business days. The signal that survives replication is narrow and specific: **open-market purchases (code P), by multiple distinct insiders, at increasing sizes, with no offsetting sales.**\n\nWhat does not work: option exercises (code M), grants (A), tax withholding (F), and 10b5-1 plan sales. These are administrative noise and most retail screeners mix them in.\n\nWhy it works is structural: insiders are constrained by blackout windows, so a cluster of P-code buys in the open window after earnings is a deliberate, coordinated act under legal risk.",
+    "exploit": "Build the screen from the raw Form 4 XML rather than a vendor's 'insider score':\n\n- filter `transactionCode == P`\n- require ≥3 distinct reporting owners in a rolling 30 days\n- require aggregate purchase value > 3× the insider's trailing-year compensation proxy (or simply > $500k)\n- discard any issuer whose buys are matched by same-week sales\n\nThe asymmetry: insiders sell for diversification, taxes, and house purchases. They buy for one reason. Weight buys ~5× sells.",
+    "decay": "Heavily published since the 1990s, so the *initial* reaction is fast. The residual edge has moved to smaller caps and to the 3-12 month horizon, where it persists because most capital cannot wait that long.",
+    "risk": "Cluster buys fail frequently — a controlling family buying a falling knife is still a falling knife. The signal is a prior, not a thesis. Also watch for microcap issuers where 'insider buying' is a promotional device.",
+    "difficulty": "low",
+    "capital": "none",
+    "halfLife": "years",
+    "tags": ["insiders", "form-4", "screening"],
+    "sources": [
+      { "label": "EDGAR ownership filings", "url": "https://www.sec.gov/edgar/search/#/forms=4" },
+      { "label": "Section 16 rules", "url": "https://www.sec.gov/divisions/corpfin/guidance/section16.htm" }
+    ]
+  },
+  {
+    "id": "fails-to-deliver",
+    "title": "Fails-to-deliver and the threshold list",
+    "subtitle": "The regulatory paper trail that shows when settlement is breaking",
+    "category": "data",
+    "tier": 1,
+    "markets": ["stocks"],
+    "who": "Short sellers and market-structure people. Almost no discretionary trader reads it.",
+    "gist": "Persistent settlement failures plus a threshold-list appearance is the closest thing to public evidence of naked shorting.",
+    "mechanism": "Every US equity trade must settle T+1. When shares are not delivered, the NSCC reports a fail. The SEC publishes aggregate fails-to-deliver data twice monthly, per security. Separately, exchanges publish a daily 'threshold securities' list: names with fails exceeding 0.5% of shares outstanding for five consecutive settlement days.\n\nNeither proves manipulation. What they prove is **a shortage of borrowable supply combined with demand to short**. That is the fuel condition for a squeeze.",
+    "exploit": "Use it as a *regime filter*, not a signal:\n\n- a name on the threshold list with rising FTDs and a rising price is being shorted into strength and failing to settle — historically the setup for violent unwinds\n- FTDs spiking in a name with no options market means the only exit for shorts is buying stock\n\nCross-reference against borrow fee and utilization. FTD + high fee + low float is the triple that produced the 2021 meme squeezes.",
+    "decay": "Permanent as data. The *interpretation* has been over-marketed — every failing biotech gets called a squeeze candidate. It matters most in low-float, hard-to-borrow names and is close to meaningless in mega-caps.",
+    "risk": "FTDs are reported with a lag and are aggregated across all participants, so they cannot tell you *who* failed. They also include ordinary operational fails from options market-making and ETF creation, which are benign.",
+    "difficulty": "low",
+    "capital": "none",
+    "halfLife": "permanent",
+    "tags": ["settlement", "short-selling", "squeeze"],
+    "live": ["ftd", "threshold"],
+    "sources": [
+      { "label": "SEC fails-to-deliver data", "url": "https://www.sec.gov/data-research/sec-markets-data/fails-deliver-data" },
+      { "label": "Nasdaq threshold list", "url": "https://www.nasdaqtrader.com/aspx/thresholdlist.aspx" }
+    ]
+  },
+  {
+    "id": "cftc-cot",
+    "title": "CFTC Commitments of Traders",
+    "subtitle": "Weekly, free, and it tells you what the managed-money complex is actually holding",
+    "category": "data",
+    "tier": 1,
+    "markets": ["commodity", "forex", "crypto"],
+    "who": "CTA followers, commodity funds, and anyone who trades futures seriously. Public since the 1960s.",
+    "gist": "The disaggregated COT report is the only public census of speculative positioning in futures — including the categories that actually move price.",
+    "mechanism": "The CFTC publishes Friday, as of Tuesday, positioning by category: producer/merchant, swap dealers, managed money, other reportables, and non-reportables. The informative series is **managed money** (trend-following CTAs and macro funds) and **swap dealers** (who warehouse OTC hedges and are structurally short).\n\nThe edge is not the level, it's the *rate of change and the extremeness* relative to the contract's own history. Positioning at a 3-year extreme with price stalling is the classic setup for a violent reversal, because the marginal buyer is already fully invested.",
+    "exploit": "Compute a z-score of net managed-money positioning per contract over 3-5 years. Then:\n\n- **Crowded + price failing to make highs** = fuel for a flush. Trade the reversal, not the trend.\n- **Positioning at the opposite extreme while price bases** = the fuel for a squeeze.\n- **Swap-dealer net short growing into backwardation** = physical tightness being hedged, which historically precedes spikes.\n\nNormalize by open interest, not by contract count — OI changes with the cycle and makes raw net positions incomparable across years.",
+    "decay": "It is a 3-day-stale weekly census and everyone knows it. The alpha has migrated from 'follow the commercials' to 'measure crowding and reflexivity'. Still the best free positioning data in existence.",
+    "risk": "Categories are self-reported and firms misclassify. In some contracts index traders and swap dealers dominate for structural reasons, so 'commercials are short' is not bearish — it is how the hedging market works. Never read COT without knowing who the category actually is in that contract.",
+    "difficulty": "low",
+    "capital": "none",
+    "halfLife": "permanent",
+    "tags": ["positioning", "futures", "crowding"],
+    "live": ["cot"],
+    "sources": [
+      { "label": "CFTC Commitments of Traders", "url": "https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm" }
+    ]
+  },
+  {
+    "id": "ken-french-factors",
+    "title": "The factor libraries",
+    "subtitle": "Ken French, AQR, and the published return series that tell you what you are actually being paid for",
+    "category": "data",
+    "tier": 1,
+    "markets": ["stocks", "forex", "commodity"],
+    "who": "Academics and systematic funds. Discretionary traders mostly ignore it and then rediscover it as 'smart beta'.",
+    "gist": "Free, daily-updated series for market, size, value, momentum, profitability and investment — the benchmark against which any strategy's alpha must be judged.",
+    "mechanism": "Ken French's data library publishes factor returns back to 1926, plus the portfolios used to construct them. This lets you decompose any return stream into: how much is market beta, how much is size/value/momentum exposure, and how much is genuinely residual.\n\nMost 'edges' sold to traders are repackaged momentum or short-volatility exposure. The library is how you find out — for free — before you pay for it.",
+    "exploit": "Three uses that pay immediately:\n\n1. **Decompose your own P&L.** Regress your returns on MKT, SMB, HML, MOM, RMW, CMA. If R² is above ~0.7 and alpha is not significant, you are a factor beta and should buy the factor cheaper.\n2. **Sanity-check any backtest.** Nearly every retail backtest is long momentum plus short volatility. Check the loading before believing the equity curve.\n3. **Use the momentum factor series as a regime input** — momentum crashes (2009, 2020) are identifiable in real time by rising factor volatility.\n\nAQR's public datasets add value, momentum and trend series across asset classes, including managed futures, which is the cleanest way to see whether your trend system is just beta to the CTA index.",
+    "decay": "The published factors decay by construction — publication invites arbitrage. But the library's real use (measuring what you actually own) never decays.",
+    "risk": "Factor definitions are researcher choices, not natural laws. Value measured by book-to-market behaves nothing like value measured by cash-flow yield. Do not treat 'HML' as 'value' without reading the construction.",
+    "difficulty": "low",
+    "capital": "none",
+    "halfLife": "permanent",
+    "tags": ["factors", "attribution", "research"],
+    "sources": [
+      { "label": "Ken French data library", "url": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html" },
+      { "label": "AQR datasets", "url": "https://www.aqr.com/Insights/Datasets" }
+    ]
+  },
+  {
+    "id": "treasury-auction-mechanics",
+    "title": "Treasury auction tails and dealer takedowns",
+    "subtitle": "The cleanest real-time read on whether the world still wants duration",
+    "category": "data",
+    "tier": 1,
+    "markets": ["forex", "commodity", "stocks"],
+    "who": "Rates desks and macro funds. It is published free, minutes after each auction, and it moves every asset class.",
+    "gist": "Auction results — tail, bid-to-cover, and the dealer share — are a live stress gauge for the global collateral system.",
+    "mechanism": "Treasury publishes auction results including high yield versus the when-issued yield at deadline. A **tail** (awarded yield above when-issued) means the market demanded a concession — weak demand. The **dealer takedown** is the share the primary dealers were forced to absorb; a spike means real-money and foreign buyers stepped away and the dealers warehoused the risk.\n\nThis matters far beyond bonds: duration is the discount rate for every asset, and dealer balance-sheet absorption is the mechanism by which a weak auction transmits into tighter financial conditions.",
+    "exploit": "Subscribe to the auction results feed and build a small table of: tail in bp, bid-to-cover versus trailing 8-auction average, dealer share versus average, and indirect (foreign) share.\n\nA weak long-end auction with a dealer-takedown spike is a real-time risk-off trigger for equities and a duration signal for FX. It is one of the few macro inputs with a fixed publication time and no interpretation layer — you get the number before the narrative.",
+    "decay": "The data is permanent; the *reaction function* changes with the regime. In a QE regime, weak auctions are bought. In a supply-heavy regime, they are not. You must know which regime you are in.",
+    "risk": "One auction is noise — auction cycles have huge variance and month-end/quarter-end distortions. Also, the Treasury has changed issuance composition repeatedly, so historical averages must be matched by tenor and by CTD (cheapest-to-deliver) conditions.",
+    "difficulty": "low",
+    "capital": "none",
+    "halfLife": "permanent",
+    "tags": ["rates", "macro", "liquidity"],
+    "sources": [
+      { "label": "Treasury auction results", "url": "https://www.treasurydirect.gov/instit/annceresult/annceresult.htm" },
+      { "label": "FRED", "url": "https://fred.stlouisfed.org" }
+    ]
+  },
+  {
+    "id": "options-open-interest",
+    "title": "Open interest as a map of dealer positioning",
+    "subtitle": "The options chain is public; the inference that dealers are short gamma is not",
+    "category": "data",
+    "tier": 2,
+    "markets": ["stocks", "crypto"],
+    "who": "Vol desks and market makers live here. Retail sees a heatmap and calls it 'GEX' without knowing the assumptions.",
+    "gist": "Aggregate open interest by strike lets you infer where market makers are hedged — and therefore where their hedging will amplify or dampen a move.",
+    "mechanism": "Customers are net buyers of options (calls for upside, puts for protection). Market makers are the counterparty, so they are typically net short gamma. Being short gamma means: as spot falls, they must sell; as spot rises, they must buy. That is **procyclical hedging** — it amplifies moves away from large OI strikes and pins price into large OI strikes near expiry.\n\nThe public chain gives you open interest by strike and expiry. What it does not give you is the *dealer's sign*. You are inferring it from the customer-flow prior.",
+    "exploit": "Compute, per expiry: total OI by strike, the strike with maximum OI (the pin candidate), and an estimate of net gamma assuming dealers are short customer gamma. Then:\n\n- **Large OI above spot, price approaching it** = dealers get longer gamma as it rises, dampening; expect chop into expiry.\n- **Spot below large put OI with price falling** = dealers short more gamma, must sell more; expect acceleration.\n- **Post-expiry Monday** after a large pin is a well-documented volatility regime change.\n\nThis is the rare public-data edge that works on a 1-5 day horizon in liquid index options.",
+    "decay": "Crowded since ~2020. The naive 'GEX level' trade is largely arbitraged. The residual edge is in the *change* in OI structure intraday and in single names where the dealer book is less diversified.",
+    "risk": "The dealer-sign assumption is an assumption. If customers are net sellers (covered-call ETFs, systematic put-writers), dealers are long gamma and every inference inverts. In 2023-2025, retail 0DTE and covered-call products flipped the sign in parts of the index complex. Verify with realized-versus-implied behaviour, not faith.",
+    "difficulty": "medium",
+    "capital": "none",
+    "halfLife": "months",
+    "tags": ["options", "gamma", "dealers"],
+    "sources": [
+      { "label": "OCC open interest data", "url": "https://www.theocc.com/market-data/market-data-reports" },
+      { "label": "Cboe data", "url": "https://www.cboe.com/us/options/market_statistics/" }
+    ]
+  },
+  {
+    "id": "sec-form-d",
+    "title": "Form D: private raises before they are news",
+    "subtitle": "Companies must notice a Reg D offering within 15 days — including the amount and the use of proceeds",
+    "category": "data",
+    "tier": 2,
+    "markets": ["stocks"],
+    "who": "VC-adjacent public-market investors and small-cap desks who bother to read the feed.",
+    "gist": "Form D is the earliest public trace of private capital formation, which for small caps is the leading indicator of dilution and for private names is the financing signal.",
+    "mechanism": "Regulation D offerings (the overwhelming majority of private raises) require a Form D notice within 15 days of first sale. It discloses the issuer, the exemption relied on (506(b) vs 506(c)), the amount sold, the number of investors, and the intended use of proceeds.\n\nFor a listed microcap, a Form D shortly after a public raise often signals a second, private tranche — and the pricing of that tranche tells you where informed money cleared. For a private company, a cluster of Form Ds in a sector is a funding-cycle read that precedes the reported valuations.",
+    "exploit": "Track Form D filings for: (a) issuers in your public coverage — dilution risk and the private clearing price; (b) sector clusters — a wave of 506(c) filings (general solicitation, i.e. marketed to anyone) in one vertical typically precedes a re-rating of the public comparables; (c) the 'amount sold' versus 'amount offered' gap, which is the honest measure of demand.\n\nPair it with Form 4 and 13D/G to see who is buying what before the press release exists.",
+    "decay": "Permanent as a data source; the alpha decays as more funds scrape it. The niche that persists: *small-cap* Form D, where nobody is watching.",
+    "risk": "Form D is a notice, not audited truth. Amounts are often 'estimated' and never updated. And 506(b) filings are deliberately vague about investors.",
+    "difficulty": "medium",
+    "capital": "none",
+    "halfLife": "years",
+    "tags": ["private-markets", "dilution", "filings"],
+    "sources": [
+      { "label": "EDGAR form D filings", "url": "https://www.sec.gov/edgar/search/#/forms=D" }
+    ]
+  },
+  {
+    "id": "litigation-and-patent-dockets",
+    "title": "Dockets as a leading indicator",
+    "subtitle": "Court filings and patent challenges move biotech and tech before the press release",
+    "category": "data",
+    "tier": 2,
+    "markets": ["stocks"],
+    "who": "Specialist healthcare and IP funds. Generalists wait for the news.",
+    "gist": "Litigation and IPR dockets are public, timestamped, and often precede the company's own disclosure by days.",
+    "mechanism": "In biotech, the composition-of-matter and Hatch-Waxman dockets tell you who is challenging a patent and when the trial is scheduled. In tech, Patent Trial and Appeal Board (PTAB) institution decisions are published and are a hard, dated signal on injunction risk.\n\nCompanies are not required to disclose these promptly, and many do not. The docket is the primary source.",
+    "exploit": "Watch for: (a) PTAB institution decisions — an instituted IPR is materially negative for the patent holder and precedes the 8-K; (b) a competitor's ANDA filing in the paragraph IV certification docket, which signals generic entry 12-24 months ahead; (c) scheduling orders, which convert an unpriced legal risk into a dated event you can trade around with defined risk.\n\nFor event-driven positions, the docket gives you the date; the options market gives you the implied move. The edge is in the mismatch.",
+    "decay": "Structurally durable — dockets are primary sources and most discretionary traders will not read them. The competition is a handful of specialist funds.",
+    "risk": "Legal outcomes are genuinely bimodal and judges are unpredictable. PTAB institution rates vary wildly by art unit. Size positions for the binary, never for the base rate.",
+    "difficulty": "high",
+    "capital": "none",
+    "halfLife": "permanent",
+    "tags": ["event-driven", "biotech", "legal"],
+    "sources": [
+      { "label": "USPTO PTAB", "url": "https://www.uspto.gov/patents/ptab" },
+      { "label": "PACER", "url": "https://pacer.uscourts.gov" }
+    ]
+  },
+  {
+    "id": "etf-creation-baskets",
+    "title": "ETF creation baskets and daily holdings",
+    "subtitle": "The daily holdings file is a real-time census of what passive money owns",
+    "category": "data",
+    "tier": 2,
+    "markets": ["stocks", "commodity"],
+    "who": "Authorized participants and index-arb desks. Retail sees the ETF price, not the basket.",
+    "gist": "Daily ETF holdings plus the creation/redemption mechanism reveal demand and the arbitrage band — and expose what a fund can and cannot own.",
+    "mechanism": "ETFs publish holdings daily. Because creations and redemptions happen in kind through authorized participants, a persistent premium or discount to NAV is an arbitrage signal and also a measure of whether the wrapper is functioning.\n\nFor hard-to-access exposures (country funds, commodities, private credit), the ETF is often the *only* price. When the creation channel is closed — quota limits, futures position limits, or a hard-to-borrow underlying — the premium can persist for weeks and becomes a crowded trade in itself.",
+    "exploit": "Two trades: (a) **basket arbitrage** when premium/discount exceeds costs, sized to the AP's constraints, not yours; (b) **wrapper stress** — a widening discount in a credit or EM ETF is a liquidity signal for the underlying, because it tells you the APs do not want to warehouse the basket.\n\nAlso use holdings files to find *forced demand*: a stock added to a large fund's basket gets bought by every tracking fund on the effective date, regardless of fundamentals.",
+    "decay": "Permanent as a mechanism. Arbitrage itself is competed away within seconds by APs; the persistent edge for outsiders is in wrapper stress and forced-flow anticipation.",
+    "risk": "Holdings files can be stale or sampled (some funds publish a proxy basket). Premium/discount on a thinly traded ETF can be a quote artifact rather than a real arbitrage.",
+    "difficulty": "medium",
+    "capital": "small",
+    "halfLife": "permanent",
+    "tags": ["etf", "flows", "arbitrage"],
+    "sources": [
+      { "label": "ETF holdings (issuer sites)", "url": "https://www.ishares.com/us/products/etf-investments" }
+    ]
+  }
+]
