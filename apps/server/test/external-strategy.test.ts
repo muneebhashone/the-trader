@@ -26,8 +26,9 @@ describe('external strategy folder', () => {
     const service = new BacktestService(hub, () => {});
     const listing = await service.strategies();
     expect(listing.strategies.some((s: any) => s.name === 'external-slow')).toBe(true);
-    const result: any = await service.run({ mode: 'backtest', strategy: 'external-slow', symbol: 'SPY', data: { path: csv }, config: { financing: false, dividends: false, fast: true } as any });
+    const result: any = await service.run({ mode: 'backtest', costMultiplier: 1.5, strategy: 'external-slow', symbol: 'SPY', data: { path: csv }, config: { financing: false, dividends: false, fast: true } as any });
     expect(result.result.metrics.trades).toBeGreaterThan(0);
+    expect(result.result.config.costMultiplier).toBe(1.5);
     expect(result.manifest.code.dirty).toBe(false);
     expect(result.manifest.strategyFile.path).toBe(file);
     expect(result.manifest.strategyFile.hash).toMatch(/^[0-9a-f]{16}$/);

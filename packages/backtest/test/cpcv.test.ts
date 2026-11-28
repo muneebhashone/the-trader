@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_STRATEGIES, cpcv, cpcvPortfolio, runBacktest, runPortfolioBacktest, tradedInstrument, equalWeight } from '../src/index.ts';
+import { BUILTIN_STRATEGIES, cpcv, cpcvPortfolio, runBacktest, runPortfolioBacktest, tradedInstrument, equalWeight, optimize, lookaheadAudit } from '../src/index.ts';
 
 function walk(n: number, seed: number, drift = 0) {
   let s = seed;
@@ -47,6 +47,46 @@ describe('cpcv', () => {
     expect(r.fallbackBootstrap!.probabilitySharpePositive).toBeLessThanOrEqual(1);
   });
 
+  it('uses the same activity filter as optimize and reports it', () => {
+    const data = walk(200, 12);
+    const opts = { symbol: 'BTCUSDT', tf: '1d', minTrades: 10000, space: {}, config: { fast: true } };
+    const o = optimize(data, donchian, opts);
+    const c = cpcv(data, donchian, opts);
+    expect(o.best).toBeNull(); expect(c.best).toBeNull();
+    expect(c.headline.verdict).toBe('inconclusive');
+    expect(c.selectionRule).toEqual(o.selectionRule);
+    expect(c.headline.reasons.join(' ')).toMatch(/10000/);
+  });
+  it('keeps a heavily funded perpetual hold nonnegative and reports a wipeout', () => {
+    const data = walk(100, 22);
+    const inst = tradedInstrument('BTCUSDT', { perp: true });
+    const opts = { symbol: 'BTCUSDT', tf: '1d', inst, config: { fast: true }, financing: { source: 'test', at: () => ({ fundingRate: 2 }) } };
+    const funded = runBacktest(data, donchian, opts);
+    const plain = runBacktest(data, donchian, { ...opts, config: { ...opts.config, financing: false } });
+    expect(Math.min(...funded.equity.map(x => x.hold))).toBeGreaterThanOrEqual(0);
+    expect(funded.equity.at(-1)!.hold).toBeLessThan(plain.equity.at(-1)!.hold);
+    expect(funded.warnings.join(' ')).toMatch(/hit zero/);
+  });
+  it('ships state trend strategies which pass the lookahead audit', () => {
+    for (const name of ['ema-trend', 'sma-trend']) {
+      const strategy = BUILTIN_STRATEGIES.find(s => s.name === name)!;
+      expect(strategy).toBeDefined();
+      const data = walk(400, 11, 0.001);
+      expect(runBacktest(data, strategy, { symbol: 'BTCUSDT', tf: '1d' }).trades.length).toBeGreaterThan(0);
+      expect(lookaheadAudit(data, strategy, { symbol: 'BTCUSDT', tf: '1d' }).ok).toBe(true);
+    }
+  });
+  it('increased execution costs reduce a traded strategy result', () => {
+    const data = walk(400, 11);
+    const base = { symbol: 'BTCUSDT', tf: '1d', config: { fast: true } };
+    const a = runBacktest(data, donchian, base);
+    const b = runBacktest(data, donchian, { ...base, config: { ...base.config, costMultiplier: 2 } });
+    expect(b.metrics.fees).toBeGreaterThan(a.metrics.fees);
+    expect(b.config.costMultiplier).toBe(2);
+    const hold = BUILTIN_STRATEGIES.find(s => s.name === 'buy-and-hold')!;
+    const x = runBacktest(data, hold, base), y = runBacktest(data, hold, { ...base, config: { ...base.config, costMultiplier: 2 } });
+    expect(y.trades[0].entryPrice).toBeGreaterThanOrEqual(x.trades[0].entryPrice);
+  });
   it('charges positive perpetual funding to the benchmark used by CPCV', () => {
     const data = walk(250, 22, 0.0005);
     const inst = tradedInstrument('BTCUSDT', { perp: true });
@@ -69,6 +109,10 @@ describe('cpcv', () => {
     const funded = runPortfolioBacktest(data, equalWeight, opts);
     const unfunded = runPortfolioBacktest(data, equalWeight, { ...opts, config: { ...opts.config, financing: false } });
     expect(funded.equity.at(-1)!.hold).toBeLessThan(unfunded.equity.at(-1)!.hold);
+    const wiped = runPortfolioBacktest(data, equalWeight, { ...opts, financing: { BTCUSDT: { source: 'test', at: () => ({ fundingRate: 2 }) }, ETHUSDT: { source: 'test', at: () => ({ fundingRate: 2 }) } } });
+    expect(Math.min(...wiped.equity.map(e => e.hold))).toBeGreaterThanOrEqual(0);
+    expect(wiped.equity.at(-1)!.hold).toBeLessThan(unfunded.equity.at(-1)!.hold);
+    expect(wiped.warnings.join(' ')).toMatch(/hit zero/);
     const a = cpcvPortfolio(data, equalWeight, { ...opts, space: {}, minTrades: 0, groups: 4, testGroups: 1 });
     const b = cpcvPortfolio(data, equalWeight, { ...opts, config: { ...opts.config, financing: false }, space: {}, minTrades: 0, groups: 4, testGroups: 1 });
     expect(a.vsHold!.holdSharpe).toBeLessThan(b.vsHold!.holdSharpe);
@@ -76,13 +120,14 @@ describe('cpcv', () => {
 
   it('is deterministic and counts its trials for the ledger', () => {
     const c = walk(800, 5);
-    const a = cpcv(c, donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 12, groups: 4, testGroups: 1 });
-    const b = cpcv(c, donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 12, groups: 4, testGroups: 1 });
+    const a = cpcv(c, donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 12, groups: 4, testGroups: 1, minTrades: 10 });
+    const b = cpcv(c, donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 12, groups: 4, testGroups: 1, minTrades: 10 });
     expect(a.pathSharpes).toEqual(b.pathSharpes);
     expect(a.splits).toBe(4);
     expect(a.pathSharpes).toHaveLength(1);
     expect(a.cumulativeTrials).toBe(12);
-    expect(a.trialStats.n).toBe(a.configs);
+    expect(a.trialStats.n).toBeGreaterThanOrEqual(a.configs);
+    expect(a.warnings.join(' ')).toMatch(/not a distribution/);
   }, 120_000);
   it('scores portfolio paths on union bars and does not call random walks real', () => {
     const data = { BTCUSDT: walk(500, 99), ETHUSDT: walk(500, 77) };

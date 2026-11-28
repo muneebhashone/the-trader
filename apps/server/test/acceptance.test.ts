@@ -125,6 +125,9 @@ describe('Pro Day acceptance (mocked feeds)', () => {
     const res = r.json.result?.cpcv ?? r.json.result ?? r.json;
     expect(['likely-real', 'inconclusive', 'likely-overfit']).toContain(res.headline.verdict);
     expect(res.splits).toBe(15); // C(6, 2)
+    expect(res.walkForward).toHaveProperty('oosSharpe');
+    expect(res.walkForward).toHaveProperty('efficiency');
+    expect(res.warnings.join(' ')).toMatch(/not a distribution/);
     runId = r.json.manifest?.id ?? r.json.manifest;
     expect(runId).toBeTruthy();
     const rp = await call('POST', `/api/lab-runs/${runId}/replay`);
