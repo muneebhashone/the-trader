@@ -21400,6 +21400,7 @@ var StdioServerTransport = class {
 
 // apps/mcp/src/main.ts
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41804,7 +41805,15 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
 }
 
 // apps/mcp/src/main.ts
-var DESK = path.join(process.env.TRADER_ROOT ?? process.env.CLAUDE_PLUGIN_DATA ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.."), "bridge", "desk");
+var repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+var inRepo = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")).name === "the-trader";
+  } catch {
+    return false;
+  }
+})();
+var DESK = path.join(process.env.TRADER_ROOT || process.env.CLAUDE_PLUGIN_DATA || (inRepo ? repoRoot : path.join(os.homedir(), ".the-trader")), "bridge", "desk");
 fs.mkdirSync(DESK, { recursive: true });
 var write = (file2, data) => {
   try {

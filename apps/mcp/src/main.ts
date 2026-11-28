@@ -7,6 +7,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TraderApi } from './api.ts';
@@ -14,7 +15,17 @@ import { ConfirmStore } from './confirm.ts';
 import { type PendingExec, registerTools } from './tools.ts';
 
 /** bridge/desk/: pending confirmations (read by the PreToolUse hook) and the log of orders placed through Claude */
-const DESK = path.join(process.env.TRADER_ROOT ?? process.env.CLAUDE_PLUGIN_DATA ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..'), 'bridge', 'desk');
+// the desk folder: TRADER_ROOT, the plugin's data dir, this repo when run from it, else ~/.the-trader (a bundled copy
+// outside the repo must never write next to whatever folder it happens to sit in)
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const inRepo = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).name === 'the-trader';
+  } catch {
+    return false;
+  }
+})();
+const DESK = path.join(process.env.TRADER_ROOT || process.env.CLAUDE_PLUGIN_DATA || (inRepo ? repoRoot : path.join(os.homedir(), '.the-trader')), 'bridge', 'desk');
 fs.mkdirSync(DESK, { recursive: true });
 const write = (file: string, data: string) => {
   try {
