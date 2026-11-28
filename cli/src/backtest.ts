@@ -1,0 +1,239 @@
+/**
+ * Backtesting commands: strategies, backtest, optimize, walkforward.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  type BacktestConfig,
+  type BacktestResult,
+  type CandleFetcher,
+  type Objective,
+  OBJECTIVES,
+  type SearchSpace,
+  allStrategies,
+  defaultParams,
+  findStrategy,
+  formatBacktest,
+  formatOptimize,
+  formatWalkForward,
+  gridFromSpecs,
+  loadHistory,
+  lookaheadAudit,
+  optimize,
+  runBacktest,
+  spaceSize,
+  walkForward,
+  warmupBars,
+} from '@trader/backtest';
+import { type Candle, resolveInstrument, tfSeconds } from '@trader/shared';
+import { STRATEGY_DIR } from '../../apps/server/src/paths.ts';
+
+export { STRATEGY_DIR };
+
+export const BACKTEST_HELP = `
+Backtesting (every fill goes through the same broker as the paper account: spread, fees, slippage, swaps, stop-outs)
+  strategies                    Built-in and your own strategies (./strategies/*.ts) with their parameters
+  backtest <STRATEGY> <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--set k=v,k=v]
+           [--risk 0.01] [--balance 10000] [--leverage L] [--spread X] [--slippage off|realistic|harsh]
+           [--fill next_open|close] [--magnify 5m] [--no-financing] [--trades N] [--audit] [--csv file]
+                                Full report: return, CAGR, Sharpe/Sortino/Calmar, drawdown, PSR, bootstrap CI of
+                                expectancy, Monte Carlo of drawdown and ruin, buy-and-hold benchmark, warnings.
+                                --magnify walks each bar with real lower-timeframe bars (resolves stop-vs-target).
+                                --audit re-runs on truncated history to prove the strategy does not see the future.
+  optimize <STRATEGY> <SYMBOL> <tf> [--only a,b] [--grid "fast=5:50:5,slow=50|100|200"] [--objective sharpe]
+           [--min-trades 30] [--max-dd 0.3] [--max-trials 2000] [--top 10]   (+ backtest flags)
+                                Grid search with a Deflated Sharpe (luck-adjusted for the number of tries) and a
+                                plateau score (do neighbouring settings also work, or is it a lone spike?).
+                                Objectives: ${OBJECTIVES.join(', ')}.
+  walkforward <STRATEGY> <SYMBOL> <tf> [--folds 5] [--oos 0.25] [--anchored]   (+ optimize flags)
+                                Optimise on each window, trade the next unseen one, stitch only unseen results.`;
+
+type Flags = Record<string, string | boolean>;
+
+function num(flags: Flags, k: string): number | undefined {
+  const v = flags[k];
+  if (v === undefined || v === true) return undefined;
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new Error(`--${k} must be a number`);
+  return n;
+}
+
+function parseSet(s: string | boolean | undefined): Record<string, number> {
+  if (!s || s === true) return {};
+  const out: Record<string, number> = {};
+  for (const part of s.split(',')) {
+    const [k, v] = part.split('=');
+    if (!k || v === undefined || !Number.isFinite(Number(v))) throw new Error(`bad --set "${part}" (use name=value)`);
+    out[k.trim()] = Number(v);
+  }
+  return out;
+}
+
+/** "fast=5:50:5,slow=50|100|200" → { fast: [5,10,…,50], slow: [50,100,200] } */
+function parseGrid(s: string): Record<string, number[]> {
+  const out: Record<string, number[]> = {};
+  for (const part of s.split(',')) {
+    const [k, spec] = part.split('=');
+    if (!k || !spec) throw new Error(`bad --grid "${part}"`);
+    if (spec.includes(':')) {
+      const [a, b, st] = spec.split(':').map(Number);
+      const step = st || 1;
+      const vals: number[] = [];
+      for (let v = a; v <= b + step / 1e6; v += step) vals.push(Number(v.toFixed(10)));
+      out[k.trim()] = vals;
+    } else out[k.trim()] = spec.split('|').map(Number);
+  }
+  return out;
+}
+
+function parseTime(s: string | boolean | undefined): number | undefined {
+  if (!s || s === true) return undefined;
+  if (/^\d+$/.test(s)) return Number(s);
+  const t = Date.parse(s);
+  if (Number.isNaN(t)) throw new Error(`bad date: ${s}`);
+  return Math.floor(t / 1000);
+}
+
+function configFrom(flags: Flags): BacktestConfig {
+  const fill = flags.fill as BacktestConfig['fill'] | undefined;
+  if (fill && fill !== 'next_open' && fill !== 'close') throw new Error('--fill must be next_open or close');
+  const slip = flags.slippage as BacktestConfig['slippage'] | undefined;
+  if (slip && !['off', 'realistic', 'harsh'].includes(slip)) throw new Error('--slippage must be off, realistic or harsh');
+  return {
+    balance: num(flags, 'balance'),
+    risk: num(flags, 'risk'),
+    leverage: num(flags, 'leverage'),
+    spread: num(flags, 'spread'),
+    slippage: slip,
+    fill,
+    financing: !flags['no-financing'],
+  };
+}
+
+async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Flags) {
+  const from = parseTime(flags.from);
+  const to = parseTime(flags.to);
+  const limit = num(flags, 'limit') ?? (from === undefined ? 5000 : undefined);
+  const { candles, sources } = await loadHistory(fetch, symbol, tf, { from, to, limit });
+  if (candles.length < 50) throw new Error(`only ${candles.length} ${tf} bars of ${symbol} available — try a longer range or a higher timeframe`);
+  let magnifier: Candle[] | undefined;
+  if (flags.magnify && flags.magnify !== true) {
+    const mtf = String(flags.magnify);
+    if (!(tfSeconds(mtf) < tfSeconds(tf))) throw new Error('--magnify must be a lower timeframe than the test timeframe');
+    const m = await loadHistory(fetch, symbol, mtf, { from: candles[0].time, to: candles[candles.length - 1].time + tfSeconds(tf) });
+    magnifier = m.candles;
+    const covered = magnifier.length ? (magnifier[magnifier.length - 1].time - Math.max(magnifier[0].time, candles[0].time)) / (candles[candles.length - 1].time - candles[0].time) : 0;
+    if (covered < 0.9) process.stderr.write(`note: ${mtf} history covers ~${Math.round(covered * 100)}% of the range; uncovered bars use the default intrabar path\n`);
+  }
+  return { candles, sources, magnifier };
+}
+
+function writeCsv(file: string, r: BacktestResult) {
+  const rows = ['entry_time,exit_time,side,qty,entry,exit,pnl,r,fees,swap,exit_reason,tag'];
+  for (const t of r.trades)
+    rows.push(
+      [new Date(t.openedAt * 1000).toISOString(), t.closedAt ? new Date(t.closedAt * 1000).toISOString() : '', t.side, t.qty, t.entryPrice, t.exitPrice ?? '', t.pnl.toFixed(2), t.rMultiple?.toFixed(3) ?? '', t.fees.toFixed(2), t.swap.toFixed(2), t.exitReason ?? '', JSON.stringify(t.tag ?? '')].join(','),
+    );
+  fs.writeFileSync(file, rows.join('\n') + '\n');
+}
+
+export async function backtestCommand(cmd: string, pos: string[], flags: Flags, fetch: () => CandleFetcher, out: (obj: unknown, human?: () => void) => void): Promise<boolean> {
+  switch (cmd) {
+    case 'strategies': {
+      const { strategies, errors } = await allStrategies(STRATEGY_DIR);
+      return (
+        out({ strategies: strategies.map((s) => ({ name: s.name, builtin: !!(s as any).builtin, description: s.description, params: s.params })), errors, dir: STRATEGY_DIR }, () => {
+          for (const s of strategies) {
+            console.log(`${s.name}${(s as any).builtin ? '' : '  (yours)'}\n  ${s.description}`);
+            for (const [k, p] of Object.entries(s.params)) console.log(`    ${k.padEnd(10)} ${String(p.default).padEnd(6)} ${p.min !== undefined ? `[${p.min}…${p.max} step ${p.step ?? 1}]` : ''} ${p.label ?? ''}`);
+          }
+          console.log(`\nYour strategies live in ${STRATEGY_DIR} (copy strategies/example-breakout.ts to start).`);
+          for (const e of errors) console.log(`  ! ${path.basename(e.file)}: ${e.error}`);
+        }),
+        true
+      );
+    }
+
+    case 'backtest': {
+      const [name, symbol, tf = '1d'] = pos;
+      if (!name || !symbol) throw new Error('usage: backtest <STRATEGY> <SYMBOL> <tf>  (see `strategies`)');
+      const strategy = await findStrategy(name, STRATEGY_DIR);
+      const { candles, sources, magnifier } = await data(fetch(), symbol, tf, flags);
+      const inst = resolveInstrument(symbol);
+      const params = parseSet(flags.set);
+      const unknown = Object.keys(params).filter((k) => !(k in strategy.params));
+      if (unknown.length) throw new Error(`unknown parameter(s) ${unknown.join(', ')} for ${strategy.name}`);
+      const opts = { symbol: inst.symbol, tf, params, config: { ...configFrom(flags), magnifier } };
+      const r = runBacktest(candles, strategy, opts);
+      const audit = flags.audit ? lookaheadAudit(candles, strategy, opts) : undefined;
+      if (flags.csv && flags.csv !== true) writeCsv(String(flags.csv), r);
+      const showTrades = num(flags, 'trades') ?? 0;
+      return (
+        out({ ...r, sources, audit, equity: flags.full ? r.equity : undefined, signals: undefined }, () => {
+          console.log(formatBacktest(r));
+          console.log(`  data: ${sources.join(', ')}`);
+          if (audit) {
+            console.log(audit.ok ? `\nLookahead audit: PASS (${audit.checked} checks on truncated histories).` : `\nLookahead audit: FAIL — the strategy uses future data:`);
+            for (const m of audit.mismatches) console.log(`  bar ${m.bar}: full run ${m.full ?? '(nothing)'} · truncated ${m.truncated ?? '(nothing)'}`);
+          }
+          if (showTrades) {
+            console.log('');
+            for (const t of r.trades.slice(-showTrades))
+              console.log(
+                `  ${new Date(t.openedAt * 1000).toISOString().slice(0, 16)}  ${t.side.padEnd(5)} ${String(t.entryPrice).padEnd(12)} → ${String(t.exitPrice ?? '').padEnd(12)} ${(t.pnl >= 0 ? '+' : '') + t.pnl.toFixed(2)}`.padEnd(70) +
+                  ` ${t.rMultiple !== undefined ? t.rMultiple.toFixed(2) + 'R' : ''} ${t.exitReason ?? ''} ${t.tag ?? ''}`,
+              );
+          }
+          if (flags.csv && flags.csv !== true) console.log(`\ntrades written to ${flags.csv}`);
+        }),
+        true
+      );
+    }
+
+    case 'optimize':
+    case 'walkforward': {
+      const [name, symbol, tf = '1d'] = pos;
+      if (!name || !symbol) throw new Error(`usage: ${cmd} <STRATEGY> <SYMBOL> <tf>`);
+      const strategy = await findStrategy(name, STRATEGY_DIR);
+      const { candles, sources, magnifier } = await data(fetch(), symbol, tf, flags);
+      const inst = resolveInstrument(symbol);
+      const fixed = parseSet(flags.set);
+      let space: SearchSpace = gridFromSpecs(strategy, flags.only && flags.only !== true ? String(flags.only).split(',') : undefined, fixed);
+      if (flags.grid && flags.grid !== true) space = { ...space, ...parseGrid(String(flags.grid)) };
+      const objective = (flags.objective as Objective | undefined) ?? 'sharpe';
+      if (!OBJECTIVES.includes(objective)) throw new Error(`--objective must be one of ${OBJECTIVES.join(', ')}`);
+      const size = spaceSize(space);
+      const maxTrials = num(flags, 'max-trials') ?? 2000;
+      const opts = {
+        symbol: inst.symbol,
+        tf,
+        params: { ...defaultParams(strategy), ...fixed },
+        config: { ...configFrom(flags), magnifier },
+        space,
+        objective,
+        minTrades: num(flags, 'min-trades') ?? 30,
+        maxDrawdown: num(flags, 'max-dd'),
+        maxTrials,
+        onProgress: (d: number, t: number) => {
+          if (!flags.json && (d % 25 === 0 || d === t)) process.stderr.write(`\r  ${cmd === 'optimize' ? 'tested' : 'fold'} ${d}/${t}   `);
+        },
+      };
+      process.stderr.write(`${candles.length} bars from ${sources.join(', ')}; ${size} parameter sets${size > maxTrials ? ` (sampling ${maxTrials})` : ''}; warm-up ${warmupBars(strategy, opts.params)} bars\n`);
+      if (cmd === 'optimize') {
+        const o = optimize(candles, strategy, opts);
+        process.stderr.write('\n');
+        return (
+          out({ ...o, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, signals: undefined } : null, trials: o.trials.slice(0, num(flags, 'top') ?? 50) }, () => {
+            console.log(formatOptimize(o, num(flags, 'top') ?? 10));
+            if (o.bestResult) console.log('\nBest set, full report:\n' + formatBacktest(o.bestResult));
+          }),
+          true
+        );
+      }
+      const w = walkForward(candles, strategy, { ...opts, folds: num(flags, 'folds') ?? 5, oosFraction: num(flags, 'oos') ?? 0.25, anchored: !!flags.anchored });
+      process.stderr.write('\n');
+      return (out(w, () => console.log(formatWalkForward(w))), true);
+    }
+  }
+  return false;
+}

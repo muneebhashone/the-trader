@@ -8,3 +8,4 @@ export * from './pivots.ts';
 export * from './content.ts';
 export * from './format.ts';
 export * from './desk.ts';
+export * from './quant.ts';

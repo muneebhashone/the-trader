@@ -32,6 +32,7 @@ import { CONTENT_DIR, INBOX_DIR, ROOT, SNAPSHOT_DIR, STATE_FILE } from '../../ap
 import { loadEdges } from '../../apps/server/src/content.ts';
 import { edgeData } from '../../apps/server/src/edgedata.ts';
 import { deskSnapshot, saveResolutions } from '../../apps/server/src/desk.ts';
+import { BACKTEST_HELP, backtestCommand } from './backtest.ts';
 
 const PORT = Number(process.env.PORT ?? 4317);
 const API = `http://127.0.0.1:${PORT}/api`;
@@ -173,6 +174,8 @@ const HELP = `the-trader CLI (coach tools)
   lessons                       Lesson & mission progress
   inbox                         Validate coach-inbox files and show errors
   paths                         Where everything lives
+
+${BACKTEST_HELP}
 
 Add --json to any command for raw JSON. Accounts: --account <id|name|replay>.`;
 
@@ -801,6 +804,7 @@ async function main() {
     }
 
     default:
+      if (await backtestCommand(cmd, pos, flags, () => (sym, tf, range) => hub().getCandles(sym, tf, range), out)) return;
       console.error(`unknown command "${cmd}"\n`);
       console.log(HELP);
       process.exitCode = 1;

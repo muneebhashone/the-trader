@@ -194,7 +194,7 @@ export interface Trade {
   mae: number; // max adverse excursion (USD, <=0)
   mfe: number; // max favorable excursion (USD, >=0)
   flags: TradeFlag[];
-  exitReason?: 'manual' | 'sl' | 'tp' | 'liquidation' | 'reversal' | 'order' | 'replay_end' | 'reset';
+  exitReason?: 'manual' | 'signal' | 'sl' | 'tp' | 'liquidation' | 'reversal' | 'order' | 'replay_end' | 'reset';
 }
 
 export interface AccountSettings {

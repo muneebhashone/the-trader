@@ -28,6 +28,7 @@ import { Bridge } from './bridge.ts';
 import { deskSnapshot } from './desk.ts';
 import { loadEdges, loadGlossary, loadLessons, loadScenarios } from './content.ts';
 import { edgeData } from './edgedata.ts';
+import { BacktestService } from './backtest.ts';
 
 export interface ServerOptions {
   port?: number;
@@ -312,6 +313,17 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   // free primary-source datasets the library points at (COT, Reg SHO threshold list).
   // `?refresh=1` forces a refetch; otherwise served from cache with its original timestamp.
   app.get('/api/edge-data', async (req: any) => edgeData.get(req.query?.refresh === '1'));
+
+  // backtesting (runs in a worker thread; progress is pushed over the websocket as { t: 'backtest_progress' })
+  const backtests = new BacktestService(hub, (id, p) => bus.broadcast({ t: 'backtest_progress', id, ...p }));
+  app.get('/api/strategies', async () => backtests.strategies());
+  app.post('/api/backtest', async (req: any) => {
+    try {
+      return await backtests.run(req.body ?? {}, req.body?.id);
+    } catch (e) {
+      throw new HttpError(400, (e as Error).message);
+    }
+  });
 
   // replay
   app.get('/api/replay', async () => ({ state: replay.current, history: replay.history(), restore: replay.restore }));
