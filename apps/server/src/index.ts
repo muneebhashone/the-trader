@@ -4,7 +4,7 @@ import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
-import { MarketHub, type MoverKind, deribitDvolHistory, macroSnapshot, movers } from '@trader/data';
+import { MarketHub, type MoverKind, deribitDvolHistory, eventCalendar, macroSnapshot, movers } from '@trader/data';
 import { OrderError } from '@trader/engine';
 import {
   type AccountMode,
@@ -360,6 +360,22 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   });
 
   const derivatives = registerDerivatives(app, { brokers, hub, bus, acct });
+
+  app.get('/api/events', async (req: any, reply) => {
+    const q = req.query ?? {};
+    const parse = (value: unknown, end: boolean) => {
+      if (value === undefined || value === '') return undefined;
+      const s = String(value);
+      const n = /^\d+$/.test(s) ? Number(s) : Date.parse(s) / 1000 + (end && /^\d{4}-\d\d-\d\d$/.test(s) ? 86399 : 0);
+      return Number.isFinite(n) ? n : NaN;
+    };
+    const from = parse(q.from, false) ?? Math.floor(Date.now() / 1000);
+    const to = parse(q.to, true) ?? from + 14 * 86400;
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to < from || to - from > 5 * 366 * 86400) return reply.code(400).send({ error: 'Invalid event range (maximum five years)' });
+    const id = acct(q.accountId);
+    const symbols = q.symbols !== undefined ? String(q.symbols).split(',').map((s) => s.trim()).filter(Boolean) : [...brokers.get(id).positions.keys(), ...derivatives.optionUnderlyings(id)];
+    return eventCalendar({ from, to, symbols });
+  });
 
   // execution algos (TWAP / VWAP)
   app.post('/api/algos', async (req: any) => {

@@ -204,5 +204,11 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
   });
 
   /** option legs of an account for the book's VaR (none when the account has never traded options) */
-  return { optionLegs: (accountId: string) => (books.has(accountId) || repo.kvGet<OptionsState | null>(`options:${accountId}`, null)?.positions?.length ? bookFor(accountId).riskLegs() : []) };
+  return {
+    optionLegs: (accountId: string) => (books.has(accountId) || repo.kvGet<OptionsState | null>(`options:${accountId}`, null)?.positions?.length ? bookFor(accountId).riskLegs() : []),
+    optionUnderlyings: (accountId: string) => {
+      const positions = books.get(accountId)?.positions;
+      return positions ? [...positions.values()].map((p) => p.contract.underlying) : (repo.kvGet<OptionsState | null>(`options:${accountId}`, null)?.positions ?? []).map((p) => p.contract.underlying);
+    },
+  };
 }

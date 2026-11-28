@@ -10,9 +10,9 @@
 import { DIVIDEND_TREE_STEPS, type FuturesQuote, type OptionQuote, futuresCarry, impliedVol, impliedVolAmerican, parseDeribit, parseOcc, yearsTo } from '@trader/shared';
 
 import { yahooDividends } from './yahoo.ts';
+import { UA } from './http.ts';
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 const DERIBIT = 'https://www.deribit.com/api/v2/public';
 
 async function json<T>(f: Fetch, url: string, headers: Record<string, string> = {}): Promise<T> {
@@ -87,10 +87,10 @@ export async function deribitSettlement(root: string, expiry: number, f: Fetch =
 }
 
 /** Project a regular monthly or quarterly dividend from recent Yahoo ex-dates. */
-export async function estimatedNextDividend(root: string, f: Fetch = fetch, now = Date.now() / 1000): Promise<{ time: number; amount: number; gapDays: number; estimated: true } | undefined> {
+export async function estimatedNextDividend(root: string, f: Fetch = fetch, now = Date.now() / 1000, strict = false): Promise<{ time: number; amount: number; gapDays: number; estimated: true } | undefined> {
   const key = root.toUpperCase();
   const hit = dividendCache.get(key);
-  if (hit && Date.now() - hit.at < 12 * 3600_000) return hit.value;
+  if (!strict && hit && Date.now() - hit.at < 12 * 3600_000) return hit.value;
   let value: { time: number; amount: number; gapDays: number; estimated: true } | undefined;
   try {
     const rows = await yahooDividends(key, now - 3 * 365 * 86400, now, f);
@@ -104,8 +104,8 @@ export async function estimatedNextDividend(root: string, f: Fetch = fetch, now 
         value = { time, amount: recent.at(-1)!.amount, gapDays: gap, estimated: true };
       }
     }
-  } catch { /* no estimate */ }
-  dividendCache.set(key, { at: Date.now(), value });
+  } catch (e) { if (strict) throw e; }
+  if (!strict) dividendCache.set(key, { at: Date.now(), value });
   return value;
 }
 
@@ -201,7 +201,7 @@ export async function deribitFutures(currency: string, f: Fetch = fetch, now = D
 let yahooSession: { cookie: string; crumb: string; at: number } | null = null;
 
 /** Yahoo's option endpoint needs a session cookie and a matching crumb (both free, no login). */
-async function yahooAuth(f: Fetch, force = false): Promise<{ cookie: string; crumb: string }> {
+export async function yahooAuth(f: Fetch, force = false): Promise<{ cookie: string; crumb: string }> {
   if (yahooSession && !force && Date.now() - yahooSession.at < 3600_000) return yahooSession;
   const r = await f('https://fc.yahoo.com', { headers: { 'User-Agent': UA }, redirect: 'manual', signal: AbortSignal.timeout(15000) }).catch(() => null);
   const cookie = (r?.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ');

@@ -10,3 +10,4 @@ export * from './zip.ts';
 export * from './ticks.ts';
 export * from './sp500.ts';
 export * from './derivatives.ts';
+export * from './event-calendar.ts';
