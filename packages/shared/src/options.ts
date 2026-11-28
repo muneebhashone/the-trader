@@ -333,7 +333,15 @@ export interface Smile {
   rr25: number | null;
   /** 25-delta butterfly: mean(25Δ call, 25Δ put) − ATM; the smile's curvature */
   bf25: number | null;
+  /** 1σ move to expiry as a fraction of the forward: ATM IV × √(days/365). Null when ATM IV is missing. */
+  expectedMove: number | null;
   points: SmilePoint[];
+}
+
+/** 1σ move to expiry as a fraction of the forward. The chain term and the vol surface both use this. */
+export function expectedMove(atmIv: number | null, days: number): number | null {
+  if (atmIv === null || !(days > 0)) return null;
+  return atmIv * Math.sqrt(days / 365);
 }
 
 /** Linear interpolation of y at x over points sorted by x; null outside the range. */
@@ -372,13 +380,15 @@ export function buildSmile(quotes: OptionQuote[], expiry: number, now: number, r
   };
   const c25 = wing('call');
   const p25 = wing('put');
+  const days = T * 365;
   return {
     expiry,
-    days: T * 365,
+    days,
     forward,
     atmIv,
     rr25: c25 !== null && p25 !== null ? c25 - p25 : null,
     bf25: c25 !== null && p25 !== null && atmIv !== null ? (c25 + p25) / 2 - atmIv : null,
+    expectedMove: expectedMove(atmIv, days),
     points: pts,
   };
 }
@@ -389,12 +399,26 @@ export function termStructure(quotes: OptionQuote[], now: number, r = 0): Smile[
   return expiries.map((e) => buildSmile(quotes, e, now, r)).filter((s): s is Smile => s !== null);
 }
 
+/** Per-expiry summary the chain's `term` and the surface both return: ATM IV, 25Δ RR, 25Δ BF, expected move. */
+export function termSummary(quotes: OptionQuote[], now: number, r = 0) {
+  return termStructure(quotes, now, r).map(({ points, ...s }) => s);
+}
+
 /** IV surface on a fixed log-moneyness grid × expiries (null where the chain has no strikes). */
 export function volSurface(quotes: OptionQuote[], now: number, grid = [-0.4, -0.3, -0.2, -0.1, -0.05, 0, 0.05, 0.1, 0.2, 0.3, 0.4], r = 0) {
   const smiles = termStructure(quotes, now, r);
   return {
     moneyness: grid,
-    rows: smiles.map((s) => ({ expiry: s.expiry, days: s.days, iv: grid.map((x) => interp(s.points.map((p) => p.logMoneyness), s.points.map((p) => p.iv), x)) })),
+    rows: smiles.map((s) => ({
+      expiry: s.expiry,
+      days: s.days,
+      forward: s.forward,
+      atmIv: s.atmIv,
+      rr25: s.rr25,
+      bf25: s.bf25,
+      expectedMove: s.expectedMove,
+      iv: grid.map((x) => interp(s.points.map((p) => p.logMoneyness), s.points.map((p) => p.iv), x)),
+    })),
   };
 }
 

@@ -16,7 +16,7 @@ Output: a one-page brief the trader can read in two minutes, saved to `bridge/de
 1. **Book:** `account_state`, `risk_book` (VaR95/ES, tail contributors, "two positions are one bet" warnings), `exec_algos`, `deriv_book` if options are held. Flag positions without a stop and any position whose loss to its stop exceeds 1% of equity.
 2. **Tape:** `market_scan` (the watchlist by absolute move), `market_macro` (DXY, US2Y/10Y and 2s10s, VIX, SPX/NDX, gold, oil, BTC), `market_feeds`.
 3. **Positioning and plumbing:** run `npm run -s trader -- edge-live --json` for CFTC crowding percentiles, the Reg SHO threshold list and fails-to-deliver against the watchlist. Cite the report date (CFTC is Tuesday data published Friday).
-4. **Event risk:** call `market_events` for the active book and next 14 days. Flag today's macro releases and earnings for held names, and events within each held option's life (extend `to` to the latest expiry). Report estimated dates, source coverage, stale schedule constants and outages; never imply coverage you don't have.
+4. **Event risk:** call `market_events` for the active book and next 14 days. Flag today's macro releases and central-bank decisions (FOMC, BoJ, ECB, BoE) and earnings for held names, and events within each held option's life (extend `to` to the latest expiry). Report estimated dates, source coverage, stale schedule constants, dated fallbacks and outages; never imply coverage you don't have.
 5. **Desk calls:** `desk_snapshot`: open calls, those due within 48h, and the Brier score.
 6. **Vol:** for held or watched optionable names, `deriv_surface` (ATM IV, 25Δ RR, the expected move to the nearest expiry).
 
