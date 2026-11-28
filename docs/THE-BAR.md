@@ -114,6 +114,6 @@ A type is **ultra-high** only when every free requirement relevant to it is ✅.
 | Pro | all of sections 1, 3, 4, 5, 6 | 🟡 E6, E9, G2. Sections 3 (OMS), 4 (analytics) and 5 (derivatives) are fully met |
 
 What would still make each 🟡 a ✅:
-- **E6:** run shadow mode through a week of FX and US-stock sessions until every venue × market has ≥ 20 mirrored fills, then `trader calibrate`.
+- **E6:** paper/practice shadow mode only builds consistency-check samples (≥ 20 per venue × market, then `trader calibrate`); it never upgrades E6. Live execution evidence needs micro-live fills (`MICRO_LIVE_LIMITS`), which only a human can arm.
 - **E9:** nothing free closes it; the factor stays a user assumption and the report says so.
 - **G2:** a review rule, not a feature: it is met PR by PR, never once and for all.
