@@ -173,6 +173,8 @@ export interface Order extends OrderRequest {
   rejectReason?: string;
   /** limit order was marketable on placement => taker */
   marketable?: boolean;
+  /** mid quote when the order was placed: the arrival price for transaction-cost analysis */
+  arrivalMid?: number;
 }
 
 export interface Position {
@@ -201,6 +203,14 @@ export interface Fill {
   realizedPnl: number;
   kind: OrderKind;
   tradeId: string;
+  /** mid quote at the moment of the fill (half-spread paid = |price - mid|) */
+  mid?: number;
+  /** quoted ask - bid at the fill */
+  spread?: number;
+  /** mid quote when the parent order was placed (implementation shortfall reference) */
+  arrivalMid?: number;
+  /** order type that produced the fill */
+  orderType?: OrderType;
 }
 
 export type TradeFlag =

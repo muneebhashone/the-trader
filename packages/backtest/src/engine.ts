@@ -12,6 +12,7 @@
  *   4. bar i+1 closes → equity is marked, onBar(i+1) …
  */
 import { Broker, DEFAULT_SETTINGS, OrderError, sizeForRisk } from '@trader/engine';
+import { statsVsHold } from '@trader/shared';
 import { seriesView } from './series.ts';
 import {
   type Account,
@@ -570,5 +571,7 @@ export function computeMetrics(equity: EquityPoint[], trades: BacktestTrade[], b
     expectancyRCI: ci ? { lo: ci.lo, hi: ci.hi } : null,
     monteCarlo: !fast ? monteCarloTrades(trades.map((t) => t.ret)) : null,
     rejectedOrders: rejected,
+    // alpha / beta / tracking error / capture against the buy-and-hold column (daily, so any timeframe works)
+    vsHold: !fast ? statsVsHold(equity, 'buy & hold') : null,
   };
 }

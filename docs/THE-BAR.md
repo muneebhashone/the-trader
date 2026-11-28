@@ -45,7 +45,7 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 | R4 | **Point-in-time universes** where free data exists (S&P 500 membership history), with members that later left the index kept in the test | `@sp500-pit` universe; a backtest in 2008 includes names removed since | ❌ |
 | R5 | Delisted-stock prices | — | 💰 (members with no free price history are listed, never silently dropped) |
 | R6 | **Forward test**: a Lab strategy runs unchanged on live data on the paper account, and its live results are compared with what the backtest predicted for the same period | `trader run <strategy>`; drift report | ❌ |
-| R7 | Factor attribution: returns explained by market, size, value, momentum (Fama–French, free) with alpha and its t-stat | `trader attribution` | ❌ |
+| R7 | Factor attribution: returns explained by market, size, value, momentum (Fama–French, free) with alpha and its t-stat | `trader attribution` | ✅ FF5 + momentum, Newey–West t-stats, for the account and for backtests. Prices exclude dividends, and the report says so (a stock's alpha reads low by its dividend yield) |
 | R8 | Multiple-testing ledger: every optimisation run is recorded and the deflation counts all trials ever run on that dataset, not just this one | trials ledger in the DB | ❌ |
 
 ## 3. Order management (pro desk)
@@ -66,10 +66,10 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 | # | Requirement | Check | Status |
 |---|---|---|---|
 | A1 | VaR / ES / correlations / tail share / what-if | Risk tab | ✅ |
-| A2 | **Transaction-cost analysis**: shortfall vs arrival, spread paid, impact, by symbol/size/hour | `trader tca` | ❌ |
-| A3 | Benchmark-relative performance: alpha, beta, tracking error, information ratio, up/down capture | Stats | ❌ |
-| A4 | Tax lots (FIFO / LIFO / HIFO), US wash-sale detection, PSX CGT | `trader tax` | 🟡 (PSX only) |
-| A5 | Stress tests from named historical crises (2008, 2020, 2022 rates, LUNA/FTX) replayed on today's book | Risk tab | 🟡 (worst days only) |
+| A2 | **Transaction-cost analysis**: shortfall vs arrival, spread paid, impact, by symbol/size/hour | `trader tca` | ✅ delay / half-spread / impact / fees per fill. The broker now records the arrival mid, fill mid and spread; older fills are estimated from 1m bars and counted separately |
+| A3 | Benchmark-relative performance: alpha, beta, tracking error, information ratio, up/down capture | Stats | ✅ account (realised equity) vs an SPY/BTC blend or any symbol; every backtest gets `vsHold` |
+| A4 | Tax lots (FIFO / LIFO / HIFO), US wash-sale detection, PSX CGT | `trader tax` | ✅ FIFO/LIFO/HIFO, short/long-term, stock wash sales (±30 days, basis and holding period carried over), PSX CGT. "Substantially identical" = same symbol only |
+| A5 | Stress tests from named historical crises (2008, 2020, 2022 rates, LUNA/FTX) replayed on today's book | Risk tab | ✅ 7 crises from real closes, labelled proxies, worst peak-to-trough. Close-to-close only; PSX names have no free index proxy |
 
 ## 5. Derivatives
 
