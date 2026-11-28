@@ -234,6 +234,37 @@ describe('trader-mcp tools', () => {
     const again = await call('market_positioning', { refresh: true });
     expect(again.error).toBe(false);
     expect(seen[1].searchParams.get('refresh')).toBe('1');
+    expect(spec?.description).toMatch(/freshness|delayed-by-holiday/);
+    expect(spec?.description).toMatch(/relevant/);
+    const ranked = await call('market_positioning', { relevantTo: ['BTCUSDT', 'ETHUSDT'] });
+    expect(ranked.error).toBe(false);
+    expect(seen[2].searchParams.get('relevantTo')).toBe('BTCUSDT,ETHUSDT');
+    expect(seen[2].searchParams.get('refresh')).toBeNull();
+    await client.close();
+  });
+  it('labels a stored live account as paper on live prices and keeps the stored mode', async () => {
+    const { f } = fakeServer({
+      'GET /api/accounts': () => ({
+        active: 'main',
+        accounts: [
+          { accountId: 'main', account: { name: 'Main', mode: 'live' }, summary: { equity: 10000 }, positions: [], orders: [] },
+          { accountId: 'rep', account: { name: 'Replay', mode: 'replay' }, summary: { equity: 5000 } },
+        ],
+      }),
+    });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const live = await call('account_state');
+    expect(live.error).toBe(false);
+    expect(live.json.data.account.mode).toBe('paper (live market data)');
+    expect(live.json.data.account.storedMode).toBe('live');
+    expect(live.json.data.modeLabel).toBe('paper (live market data)');
+    expect(live.json.data.otherAccounts[0]).toMatchObject({ mode: 'replay', storedMode: 'replay' });
+    expect(live.json.provenance.notes.join(' ')).toMatch(/paper on live prices/);
+    expect(live.json.provenance.notes.join(' ')).toMatch(/not real money/);
+    const replay = await call('account_state', { accountId: 'rep' });
+    expect(replay.json.data.account.mode).toBe('replay');
+    expect(replay.json.data.account.storedMode).toBe('replay');
+    expect(replay.json.provenance.notes ?? []).toEqual([]);
     await client.close();
   });
   it('sets, lists and deletes price alerts without an order confirmation token', async () => {

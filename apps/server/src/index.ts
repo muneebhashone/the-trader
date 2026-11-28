@@ -43,7 +43,7 @@ import { Bridge } from './bridge.ts';
 import { deskSnapshot, saveResolutions } from './desk.ts';
 import { listRuns, loadRun } from './manifest.ts';
 import { loadEdges, loadGlossary, loadLessons, loadScenarios } from './content.ts';
-import { edgeData } from './edgedata.ts';
+import { edgeData, presentEdge } from './edgedata.ts';
 import { BacktestService } from './backtest.ts';
 import { registerDerivatives } from './derivatives-routes.ts';
 import { registerScenarioRoutes } from './scenario-routes.ts';
@@ -512,9 +512,29 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   app.get('/api/glossary', async () => loadGlossary());
   app.get('/api/scenarios', async () => loadScenarios());
   app.get('/api/edges', async () => loadEdges());
-  // free primary-source datasets the library points at (COT, Reg SHO threshold list).
+  // free primary-source datasets the library points at (COT, TFF, Reg SHO threshold list, ETF flows).
   // `?refresh=1` forces a refetch; otherwise served from cache with its original timestamp.
-  app.get('/api/edge-data', async (req: any) => edgeData.get(req.query?.refresh === '1'));
+  // `relevantTo` ranks the book first. Omitted, it is the active book's underlyings plus the watchlist.
+  app.get('/api/edge-data', async (req: any) => {
+    const data = await edgeData.get(req.query?.refresh === '1');
+    const raw = req.query?.relevantTo;
+    const symbols =
+      raw != null && String(raw).trim()
+        ? [...new Set(String(raw).split(',').map((s: string) => s.trim()).filter(Boolean))]
+        : bookSymbols();
+    return presentEdge(data, symbols);
+  });
+  const bookSymbols = () => {
+    const id = acct();
+    const held: string[] = [];
+    try {
+      held.push(...brokers.get(id).positions.keys(), ...derivatives.optionUnderlyings(id));
+    } catch {
+      /* no such account */
+    }
+    const watch = repo.kvGet<string[]>('watchlist', DEFAULT_WATCHLIST) ?? [];
+    return [...new Set([...held, ...watch])];
+  };
 
   // backtesting (runs in a worker thread; progress is pushed over the websocket as { t: 'backtest_progress' })
   const backtests = new BacktestService(hub, (id, p) => bus.broadcast({ t: 'backtest_progress', id, ...p }));
