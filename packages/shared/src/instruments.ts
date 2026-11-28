@@ -133,6 +133,42 @@ export function stockInstrument(symbol: string, name?: string, spread = 0.01): I
  * restricted. Pretending you have 4:1 on a PSX name would flatter every position size you
  * compute. Whole shares only, because PSX does not trade fractions.
  */
+/**
+ * What a PSX retail trade really costs, per side. Verified sources:
+ *  - brokerage floor: Rs 0.03/share or 0.15% of value, whichever is higher (PSX Regulations
+ *    Annexure-III §4.28, Sept 2026); most retail brokers charge exactly the floor
+ *  - PSX trading fee (laga) Rs 3.50 per Rs 100,000 and SECP levy Rs 0.65 per Rs 100,000
+ *    (PSX Schedule of Charges, 18 Dec 2024); CVT and advance tax are 0%
+ *  - Sindh sales tax 15% on brokerage and exchange/regulatory fees
+ * Not included (unverified, together under 0.01% of value): CDC and NCCPL transaction charges.
+ * The intraday rule (a same-day round trip pays the minimum brokerage on one side only) is not
+ * modelled, so day trades are charged slightly more than a broker would.
+ */
+export const PSX_FEES = {
+  commissionRate: 0.0015,
+  commissionPerSharePkr: 0.03,
+  laga: 0.000035,
+  secp: 0.0000065,
+  salesTax: 0.15,
+  /** daily price limit: ±10% of the previous close or Re 1, whichever is wider (Regulations 19.3) */
+  priceBand: 0.1,
+  priceBandMinPkr: 1,
+} as const;
+
+/** PSX fee for one side in PKR. */
+export function psxFeePkr(qty: number, price: number): number {
+  const value = Math.abs(qty) * price;
+  const brokerage = Math.max(value * PSX_FEES.commissionRate, Math.abs(qty) * PSX_FEES.commissionPerSharePkr);
+  const levies = value * (PSX_FEES.laga + PSX_FEES.secp);
+  return (brokerage + levies) * (1 + PSX_FEES.salesTax);
+}
+
+/** The PSX price band around the previous close. */
+export function psxPriceBand(prevClose: number): { lo: number; hi: number } {
+  const w = Math.max(prevClose * PSX_FEES.priceBand, PSX_FEES.priceBandMinPkr);
+  return { lo: Math.round((prevClose - w) * 100) / 100, hi: Math.round((prevClose + w) * 100) / 100 };
+}
+
 export function psxStockInstrument(symbol: string, name: string): Instrument {
   return {
     symbol,
