@@ -99,6 +99,8 @@ interface State extends UiPrefs {
   palette: boolean;
   /** The unfair-advantage library overlay. */
   edgeOpen: boolean;
+  /** Strategy Lab: backtest / optimise / walk-forward */
+  backtestOpen: boolean;
   set: (p: Partial<State>) => void;
 }
 
@@ -138,6 +140,7 @@ export const useStore = create<State>((set) => ({
   focus: false,
   palette: false,
   edgeOpen: false,
+  backtestOpen: false,
   charts: defaultCharts(),
   layout: 1,
   activeChart: 0,

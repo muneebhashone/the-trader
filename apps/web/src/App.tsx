@@ -19,6 +19,7 @@ import { StatsTab } from './components/bottom/StatsTab';
 import { AccountTab } from './components/bottom/AccountTab';
 import { LearnPanel } from './components/learn/LearnPanel';
 import { EdgeLibrary } from './components/edge/EdgeLibrary';
+import { BacktestPanel } from './components/backtest/BacktestPanel';
 import { CoachPanel } from './components/learn/CoachPanel';
 import { ensureGlossary } from './components/learn/Term';
 import { Icons } from './components/icons';
@@ -40,6 +41,7 @@ export function App() {
   const orders = useStore((s) => s.accounts[effectiveAccountId(s)]?.orders.length ?? 0);
   const unread = useStore((s) => s.coach.messages.filter((m) => !m.read).length);
   const edgeOpen = useStore((s) => s.edgeOpen);
+  const backtestOpen = useStore((s) => s.backtestOpen);
   const [search, setSearch] = useState<string | null>(null);
 
   useEffect(() => {
@@ -219,6 +221,7 @@ export function App() {
       {search !== null && <SymbolSearch initial={search} onClose={() => setSearch(null)} />}
       <CommandPalette />
       {edgeOpen && <EdgeLibrary />}
+      {backtestOpen && <BacktestPanel />}
       <Toasts />
       {focus && (
         <button className="toast fixed bottom-10 left-1/2 z-[150] -translate-x-1/2 px-3 py-1.5 text-[11.5px]" onClick={() => S().set({ focus: false })}>

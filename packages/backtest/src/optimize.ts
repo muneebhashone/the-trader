@@ -1,0 +1,353 @@
+/**
+ * Parameter search that tells you how much of the result is luck.
+ *
+ * Naive optimisers (including the "optimize a TradingView strategy in seconds" tools) rank thousands of
+ * parameter sets by net profit and hand you the top one — which is, almost by construction, the most
+ * overfit. This one reports, next to the winner:
+ *   - the Deflated Sharpe Ratio: the chance the winner's Sharpe beats the best of N worthless tries
+ *   - plateau robustness: how the neighbouring parameter sets did (a lone spike is a curve-fit)
+ *   - walk-forward: optimise on one window, trade the next unseen one, stitch only unseen results
+ */
+import { type Candle, deflatedSharpe, expectedMaxSharpe, moments } from '@trader/shared';
+import { defaultParams, runBacktest, type RunOptions, warmupBars } from './engine.ts';
+import type { BacktestMetrics, BacktestResult, Params, Strategy } from './types.ts';
+
+export type Objective = 'sharpe' | 'sortino' | 'return' | 'calmar' | 'expectancy' | 'profit_factor';
+
+export const OBJECTIVES: Objective[] = ['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor'];
+
+export function score(m: BacktestMetrics, objective: Objective): number {
+  switch (objective) {
+    case 'sharpe':
+      return m.sharpe;
+    case 'sortino':
+      return m.sortino;
+    case 'return':
+      return m.totalReturn;
+    case 'calmar':
+      return m.calmar ?? (m.totalReturn > 0 ? Infinity : 0);
+    case 'expectancy':
+      return m.expectancyR ?? m.expectancyUsd;
+    case 'profit_factor':
+      return m.profitFactor ?? 0;
+  }
+}
+
+export interface SearchSpace {
+  [param: string]: number[];
+}
+
+/** Grid from each parameter's min/max/step (fixed parameters stay at `fixed` or their default). */
+export function gridFromSpecs(s: Strategy<any>, only?: string[], fixed: Params = {}): SearchSpace {
+  const space: SearchSpace = {};
+  for (const [k, spec] of Object.entries(s.params)) {
+    if (k in fixed) {
+      space[k] = [fixed[k]];
+      continue;
+    }
+    if ((only && !only.includes(k)) || spec.min === undefined || spec.max === undefined) {
+      space[k] = [spec.default];
+      continue;
+    }
+    const step = spec.step ?? (Number.isInteger(spec.min) && Number.isInteger(spec.max) ? 1 : (spec.max - spec.min) / 10);
+    const vals: number[] = [];
+    for (let v = spec.min; v <= spec.max + step / 1e6; v += step) vals.push(Number(v.toFixed(10)));
+    space[k] = vals;
+  }
+  return space;
+}
+
+export function spaceSize(space: SearchSpace): number {
+  return Object.values(space).reduce((a, v) => a * v.length, 1);
+}
+
+function* product(space: SearchSpace): Generator<Params> {
+  const keys = Object.keys(space);
+  const ix = keys.map(() => 0);
+  if (keys.some((k) => space[k].length === 0)) return;
+  while (true) {
+    const p: Params = {};
+    keys.forEach((k, j) => (p[k] = space[k][ix[j]]));
+    yield p;
+    let j = keys.length - 1;
+    while (j >= 0 && ++ix[j] >= space[keys[j]].length) ix[j--] = 0;
+    if (j < 0) return;
+  }
+}
+
+export interface Trial {
+  params: Params;
+  score: number;
+  sharpe: number;
+  /** per-bar Sharpe (unannualised) for the deflation math */
+  srBar: number;
+  totalReturn: number;
+  maxDrawdown: number;
+  trades: number;
+  expectancyR: number | null;
+  profitFactor: number | null;
+  valid: boolean;
+}
+
+export interface OptimizeOptions extends RunOptions {
+  objective?: Objective;
+  space?: SearchSpace;
+  /** a set with fewer trades than this is ranked last (default 30) */
+  minTrades?: number;
+  /** cap on the number of backtests; a bigger grid is sampled at random (seeded) */
+  maxTrials?: number;
+  /** a constraint the user cares about, e.g. reject sets with a drawdown over 0.3 */
+  maxDrawdown?: number;
+  onProgress?: (done: number, total: number) => void;
+  seed?: number;
+}
+
+export interface OptimizeResult {
+  objective: Objective;
+  trials: Trial[];
+  tested: number;
+  gridSize: number;
+  best: Trial | null;
+  bestResult: BacktestResult | null;
+  /** P(best's true Sharpe > best-of-N luck). Under ~0.95 means the winner is not distinguishable from noise. */
+  deflatedSharpe: number | null;
+  /** the annualised Sharpe the best of N worthless tries would reach by chance */
+  luckSharpe: number;
+  /** mean score of the best set's grid neighbours ÷ best score (1 = flat plateau, ~0 = isolated spike) */
+  plateau: number | null;
+  verdict: string;
+}
+
+export function optimize(candles: Candle[], strategy: Strategy<any>, opts: OptimizeOptions): OptimizeResult {
+  const objective = opts.objective ?? 'sharpe';
+  const minTrades = opts.minTrades ?? 30;
+  const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
+  const gridSize = spaceSize(space);
+  const maxTrials = opts.maxTrials ?? 2000;
+  let sets = [...product(space)];
+  if (sets.length > maxTrials) {
+    // seeded Fisher–Yates sample, so a rerun tests the same sets
+    let s = (opts.seed ?? 1) >>> 0;
+    const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+    for (let i = sets.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [sets[i], sets[j]] = [sets[j], sets[i]];
+    }
+    sets = sets.slice(0, maxTrials);
+  }
+  const trials: Trial[] = [];
+  sets.forEach((p, k) => {
+    let r: BacktestResult;
+    try {
+      r = runBacktest(candles, strategy, { ...opts, params: p, config: { ...opts.config, fast: true } });
+    } catch {
+      return;
+    }
+    const m = r.metrics;
+    const valid = m.trades >= minTrades && (opts.maxDrawdown === undefined || m.maxDrawdown <= opts.maxDrawdown);
+    const s = score(m, objective);
+    trials.push({
+      params: p,
+      score: Number.isFinite(s) ? s : 1e9,
+      sharpe: m.sharpe,
+      srBar: m.barsPerYear > 0 ? m.sharpe / Math.sqrt(m.barsPerYear) : 0,
+      totalReturn: m.totalReturn,
+      maxDrawdown: m.maxDrawdown,
+      trades: m.trades,
+      expectancyR: m.expectancyR,
+      profitFactor: m.profitFactor,
+      valid,
+    });
+    opts.onProgress?.(k + 1, sets.length);
+  });
+  trials.sort((a, b) => Number(b.valid) - Number(a.valid) || b.score - a.score);
+  const best = trials.find((t) => t.valid) ?? null;
+  let bestResult: BacktestResult | null = null;
+  let dsr: number | null = null;
+  let luck = 0;
+  let plateau: number | null = null;
+  if (best) {
+    bestResult = runBacktest(candles, strategy, { ...opts, params: best.params });
+    const srVar = moments(trials.filter((t) => t.trades > 0).map((t) => t.srBar)).std ** 2;
+    const eq = bestResult.equity.map((e) => e.equity);
+    const rets = eq.slice(1).map((e, i) => (eq[i] > 0 ? e / eq[i] - 1 : 0));
+    dsr = deflatedSharpe(rets, trials.length, srVar);
+    luck = expectedMaxSharpe(trials.length, srVar) * Math.sqrt(bestResult.metrics.barsPerYear);
+    plateau = plateauScore(best, trials, space);
+  }
+  return { objective, trials, tested: trials.length, gridSize, best, bestResult, deflatedSharpe: dsr, luckSharpe: luck, plateau, verdict: verdictOf(best, dsr, plateau) };
+}
+
+/** Neighbours = sets one grid step away in exactly one parameter. */
+function plateauScore(best: Trial, trials: Trial[], space: SearchSpace): number | null {
+  if (!(best.score > 0)) return null;
+  const keyOf = (p: Params) => Object.keys(space).map((k) => p[k]).join('|');
+  const byKey = new Map(trials.map((t) => [keyOf(t.params), t]));
+  const scores: number[] = [];
+  for (const [k, vals] of Object.entries(space)) {
+    const j = vals.indexOf(best.params[k]);
+    for (const d of [-1, 1]) {
+      const v = vals[j + d];
+      if (v === undefined) continue;
+      const t = byKey.get(keyOf({ ...best.params, [k]: v }));
+      if (t) scores.push(t.valid ? t.score : 0);
+    }
+  }
+  if (!scores.length) return null;
+  return scores.reduce((a, b) => a + b, 0) / scores.length / best.score;
+}
+
+function verdictOf(best: Trial | null, dsr: number | null, plateau: number | null): string {
+  if (!best) return 'No parameter set produced enough trades. Loosen the filters or test a longer period.';
+  const parts: string[] = [];
+  if (dsr === null) parts.push('Not enough data to deflate the Sharpe.');
+  else if (dsr >= 0.95) parts.push(`Deflated Sharpe ${(dsr * 100).toFixed(0)}%: the winner beats best-of-N luck with high confidence.`);
+  else if (dsr >= 0.5) parts.push(`Deflated Sharpe ${(dsr * 100).toFixed(0)}%: better than luck more often than not, but not proven.`);
+  else parts.push(`Deflated Sharpe ${(dsr * 100).toFixed(0)}%: the winner is what you'd expect from trying this many random variations. Treat it as noise.`);
+  if (plateau !== null) {
+    if (plateau >= 0.7) parts.push('Neighbouring settings score similarly (a plateau) — the edge is not a knife-edge fit.');
+    else if (plateau >= 0.3) parts.push('Neighbouring settings are noticeably worse — partly fitted to this sample.');
+    else parts.push('Neighbouring settings collapse — an isolated spike. Classic curve-fit.');
+  }
+  parts.push('Confirm with walk-forward before trusting it.');
+  return parts.join(' ');
+}
+
+// ------------------------------------------------------------------ walk-forward
+
+export interface WalkForwardOptions extends OptimizeOptions {
+  folds?: number;
+  /** fraction of each window used for the out-of-sample test (default 0.25) */
+  oosFraction?: number;
+  /** anchored: in-sample always starts at bar 0 (expanding window). Default rolling. */
+  anchored?: boolean;
+}
+
+export interface Fold {
+  fold: number;
+  isFrom: number;
+  isTo: number;
+  oosFrom: number;
+  oosTo: number;
+  params: Params | null;
+  isScore: number | null;
+  isReturnAnn: number | null;
+  oos: BacktestMetrics | null;
+}
+
+export interface WalkForwardResult {
+  objective: Objective;
+  folds: Fold[];
+  /** out-of-sample equity, stitched by compounding each fold's returns */
+  equity: { time: number; equity: number }[];
+  oosReturn: number;
+  oosCagr: number;
+  oosSharpe: number;
+  oosMaxDrawdown: number;
+  oosTrades: number;
+  /** annualised OOS return ÷ annualised IS return. > 0.5 is good; < 0 means the optimisation only found noise */
+  efficiency: number | null;
+  /** how often the chosen parameters changed between folds (0 = stable, 1 = new every fold) */
+  paramChurn: number;
+  verdict: string;
+}
+
+export function walkForward(candles: Candle[], strategy: Strategy<any>, opts: WalkForwardOptions): WalkForwardResult {
+  const folds = Math.max(2, opts.folds ?? 5);
+  const oosFrac = Math.min(0.5, Math.max(0.05, opts.oosFraction ?? 0.25));
+  const objective = opts.objective ?? 'sharpe';
+  const n = candles.length;
+  const warm = Math.max(warmupBars(strategy, defaultParams(strategy)), maxWarm(strategy, opts));
+  // windows: each fold = in-sample L bars then out-of-sample O bars, with L / (L + O) = 1 - oosFrac.
+  // The OOS segments tile the end of the data, so every OOS bar is tested exactly once.
+  const usable = n - warm;
+  const ratio = (1 - oosFrac) / oosFrac;
+  const O = Math.floor(usable / (folds + ratio));
+  const L = Math.floor(O * ratio);
+  if (O < 20 || L < 50) throw new Error(`not enough data for ${folds} folds (${n} bars). Use fewer folds or a longer period.`);
+  const firstOos = n - O * folds;
+  const out: Fold[] = [];
+  const stitched: { time: number; equity: number }[] = [];
+  let mult = 1;
+  const oosRets: number[] = [];
+  let oosTrades = 0;
+  let isAnnSum = 0;
+  let isAnnN = 0;
+  for (let f = 0; f < folds; f++) {
+    const oosFrom = firstOos + f * O;
+    const oosTo = oosFrom + O - 1;
+    const isTo = oosFrom - 1;
+    const isFrom = opts.anchored ? 0 : Math.max(0, isTo - L + 1 - warm);
+    const isCandles = candles.slice(isFrom, isTo + 1);
+    const opt = optimize(isCandles, strategy, { ...opts, onProgress: undefined, config: { ...opts.config, tradeFrom: Math.min(warm, isCandles.length - 1) } });
+    const fold: Fold = { fold: f + 1, isFrom: candles[isFrom].time, isTo: candles[isTo].time, oosFrom: candles[oosFrom].time, oosTo: candles[oosTo].time, params: opt.best?.params ?? null, isScore: opt.best?.score ?? null, isReturnAnn: null, oos: null };
+    if (opt.best && opt.bestResult) {
+      fold.isReturnAnn = opt.bestResult.metrics.cagr;
+      isAnnSum += opt.bestResult.metrics.cagr;
+      isAnnN++;
+      // the OOS run gets warm-up history but may only trade from oosFrom
+      const from = Math.max(0, oosFrom - warm);
+      const r = runBacktest(candles.slice(from, oosTo + 1), strategy, { ...opts, params: opt.best.params, config: { ...opts.config, tradeFrom: oosFrom - from } });
+      fold.oos = r.metrics;
+      oosTrades += r.metrics.trades;
+      const e = r.equity;
+      for (let k = 0; k < e.length; k++) {
+        const ret = k === 0 ? 0 : e[k].equity / e[k - 1].equity - 1;
+        if (k > 0) oosRets.push(ret);
+        mult *= 1 + ret;
+        stitched.push({ time: e[k].time, equity: mult });
+      }
+    }
+    out.push(fold);
+    opts.onProgress?.(f + 1, folds);
+  }
+  const years = stitched.length > 1 ? (stitched[stitched.length - 1].time - stitched[0].time) / (365.25 * 86400) : 0;
+  const oosCagr = years > 0 ? mult ** (1 / years) - 1 : 0;
+  const m = moments(oosRets);
+  const bpy = years > 0 ? oosRets.length / years : 0;
+  let peak = -Infinity;
+  let mdd = 0;
+  for (const p of stitched) {
+    peak = Math.max(peak, p.equity);
+    mdd = Math.max(mdd, 1 - p.equity / peak);
+  }
+  const isAnn = isAnnN ? isAnnSum / isAnnN : 0;
+  const efficiency = isAnnN && isAnn > 0 ? oosCagr / isAnn : null;
+  const keys = out.filter((f) => f.params).map((f) => JSON.stringify(f.params));
+  let changes = 0;
+  for (let i = 1; i < keys.length; i++) if (keys[i] !== keys[i - 1]) changes++;
+  const churn = keys.length > 1 ? changes / (keys.length - 1) : 0;
+  const res: WalkForwardResult = {
+    objective,
+    folds: out,
+    equity: stitched,
+    oosReturn: mult - 1,
+    oosCagr,
+    oosSharpe: m.std > 0 ? (m.mean / m.std) * Math.sqrt(bpy) : 0,
+    oosMaxDrawdown: mdd,
+    oosTrades,
+    efficiency,
+    paramChurn: churn,
+    verdict: '',
+  };
+  res.verdict = wfVerdict(res);
+  return res;
+}
+
+function maxWarm(s: Strategy<any>, opts: OptimizeOptions): number {
+  const space = opts.space ?? gridFromSpecs(s, undefined, opts.params as Params);
+  const p: Params = {};
+  for (const [k, v] of Object.entries(space)) p[k] = Math.max(...v);
+  return warmupBars(s, p);
+}
+
+function wfVerdict(r: WalkForwardResult): string {
+  const parts: string[] = [];
+  if (r.oosTrades < 30) parts.push(`Only ${r.oosTrades} out-of-sample trades — inconclusive.`);
+  if (r.oosReturn <= 0) parts.push('The strategy lost money on data it was not tuned on. The in-sample results were fitted noise.');
+  else if (r.efficiency !== null && r.efficiency >= 0.5) parts.push(`Out-of-sample kept ${(r.efficiency * 100).toFixed(0)}% of the in-sample return — a robust result.`);
+  else if (r.efficiency !== null) parts.push(`Out-of-sample kept only ${(r.efficiency * 100).toFixed(0)}% of the in-sample return — much of the in-sample edge was fit.`);
+  else parts.push('Profitable out of sample.');
+  if (r.paramChurn > 0.6) parts.push('The best parameters changed almost every fold — the optimum is unstable.');
+  return parts.join(' ');
+}
