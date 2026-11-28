@@ -21,7 +21,7 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - Crypto: live Binance prices and order book, with Bybit/OKX as fallbacks.
 - Forex, metals and US stocks/ETFs stream in real time from TradingView with a real bid/ask, with no keys needed. Yahoo is the fallback.
 - Commodities stream in real time from TradingView spot CFDs: gold, silver, platinum, palladium, WTI and Brent oil, natural gas, copper, corn, wheat, soybeans, coffee, sugar and cocoa. They trade in lots of one exchange contract, with real exchange hours. OKX perps and Yahoo futures are the fallbacks.
-- PSX (Pakistan Stock Exchange): eight liquid names (OGDC, PPL, PSO, LUCK, HBL, MEBL, ENGRO, SYS) quote in PKR through the same feeds, on the real PSX session: Mon–Thu 09:32–15:30, and Friday 09:17–12:00 and 14:32–16:30 PKT, with the 2026 holiday calendar. Sizing is cash-only (no leverage, whole shares) because PSX retail is a cash market. Real per-side costs are charged: brokerage of 0.15% or Rs 0.03/share, whichever is higher, plus PSX laga and the SECP levy, plus 15% sales tax, about 0.35% round trip. The ±10% daily price band is enforced, and blank short selling is refused, as the PSX rulebook requires. Any other PSX name can be opened by typing its Yahoo form, e.g. `FFC.KA`. PKR is converted to the USD account through the live USDPKR rate.
+- PSX (Pakistan Stock Exchange): the **full KSE-100** (as of 2026-11-27, with sectors) quotes in PKR through the same feeds, on the real PSX session: Mon–Thu 09:32–15:30, and Friday 09:17–12:00 and 14:32–16:30 PKT. **Ramadan hours** switch in by themselves (Mon–Thu 09:17–13:30, Fri 09:17–12:30). The holiday calendar covers 2026 and 2027 (2027's Islamic dates are moon-sighting estimates and are marked as such). Sizing is cash-only (no leverage, whole shares) because PSX retail is a cash market. Real per-side costs are charged: brokerage of 0.15% or Rs 0.03/share, whichever is higher, plus PSX laga, the SECP levy, NCCPL and CDC charges, and 15% sales tax on all of them. The ±10% daily price band is enforced, and blank short selling is refused, as the PSX rulebook requires. **Stats → After-tax (PSX)** applies capital-gains tax by July–June tax year: 15% for filers and 30% for non-filers, with losses carried forward three years (`trader stats --non-filer`). Any other PSX name can be opened by typing its Yahoo form, e.g. `FFC.KA`. PKR is converted to the USD account through the live USDPKR rate.
 - Optional free OANDA / Alpaca keys in `.env` (see `.env.example`) take priority over TradingView when set. Optional TradingView account cookies unlock what your plan allows (Pine indicators, longer intraday history).
 - The feed reconnects by itself. When TradingView can't serve a request (older intraday history, an outage), the next feed does, so charts never go blank.
 
@@ -43,6 +43,9 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - SL/TP brackets you can drag on the chart.
 - Size by risk %, with leverage and margin.
 - Realistic costs: spread, slippage, fees, swap/funding, margin call and liquidation.
+- **Market impact grows with size**, using the square-root law: impact = σ_daily × √(order ÷ average daily volume). An order above 10% of a day's volume is refused, because no real venue would fill it at one price.
+- **TWAP / VWAP execution algos** (Order panel → *Execution*, or `trader algo`): work a big order over minutes or hours in slices. VWAP follows the intraday volume curve. A limit price skips slices that would pay more. Each algo reports its average price against the arrival price, which is the implementation shortfall in basis points.
+- **Broker bridge** (Account → Settings, `trader route`): connects to Alpaca for US stocks and crypto, and to OANDA for FX and spot metals. **Shadow mode** mirrors every paper fill to the broker's *paper* account and logs both prices, which audits how realistic the simulator is. Real-money endpoints need `TRADER_ROUTE_LIVE=1` and are never used by shadow mode.
 
 **Strategy Lab: backtest, optimise, walk-forward** (top bar → *Lab*, or the CLI)
 - Every backtest fill goes through **the same broker as the paper account**, so a backtest pays the same spread, fees, slippage, swaps and stop-outs. There is no second, friendlier cost model.
@@ -58,6 +61,8 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - **Optimiser:** grid search with the **Deflated Sharpe Ratio**, which asks whether the winner beats the best of N worthless tries. It also gives a **plateau score**: do neighbouring settings work too, or is the winner a lone spike? A score heatmap shows which.
 - **Walk-forward:** tune on one window, trade the next unseen one, repeat, and stitch only the unseen results. It reports efficiency and parameter churn. This is where most strategies die, and the Lab says so.
 - **Lookahead audit:** re-runs the strategy on truncated history and checks custom indicators for repainting.
+- **Historical financing:** a backtest pays the swap, funding or margin interest that applied *at that time*, not today's. Perps (`--perp`) pay the real 8-hourly funding history from Bybit. FX carry comes from the central-bank policy rates of 13 currencies (FRED). Stock margin interest follows the Fed funds rate.
+- **Portfolio backtests** (Lab → *Portfolio*, `trader portfolio`): run one strategy across a whole universe on **one shared account**, with the same broker, margin and costs. Built-in universes are `@crypto`, `@sectors`, `@assets`, `@allweather`, `@megacaps`, `@fx`, `@kse100` and `@kse_liquid`, or give your own list. The built-in strategies are equal weight, cross-sectional momentum, risk parity and a trend portfolio. The result shows equity against an equal-weight hold of the same universe, each symbol's contribution, and the latest weights. Optimise and walk-forward work on portfolios too, with the same luck deflation. A survivorship warning reminds you that a list chosen today hides the losers that were delisted.
 - Seven built-in published systems: buy-and-hold, SMA cross, Donchian/Turtle, Connors RSI(2), Bollinger reversion, MACD trend, and trend pullback. Write your own in `strategies/*.ts`; `strategies/example-breakout.ts` documents the API.
 
 **Live-money readiness and trading rules**
@@ -75,9 +80,10 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
   It ends with the next thing to fix.
 - **Trading rules** (Account → Settings) are enforced by the broker the way a prop firm enforces them: require a stop, a max risk per trade, a daily loss limit, max trades per day, and a cool-off after a losing streak.
 
-**Portfolio risk** (`trader risk`, `/api/risk`)
+**Portfolio risk** (bottom panel → *Risk*, `trader risk`, `/api/risk`)
 - It shows the book's historical 1-day VaR (95/99%), expected shortfall (97.5%), the correlation matrix, each position's share of the tail loss, and the worst real days replayed against today's positions.
 - `--add BTCUSDT:3000` tests a trade before you place it. The output warns when two positions are really one bet.
+- In the app it is the **Risk** tab under the chart, with a what-if box.
 
 **Bar Replay**
 - Pick a date, hide the future, and trade candle by candle on a separate Replay account.
@@ -155,6 +161,11 @@ npm run -s trader -- strategies
 npm run -s trader -- backtest donchian-breakout BTCUSDT 1d --from 2018-01-01 --audit
 npm run -s trader -- optimize donchian-breakout BTCUSDT 1d --from 2018-01-01 --only entry,exit
 npm run -s trader -- walkforward donchian-breakout BTCUSDT 1d --from 2018-01-01 --only entry,exit
+npm run -s trader -- universes
+npm run -s trader -- portfolio xs-momentum @crypto 1d --from 2021-01-01 --audit
+npm run -s trader -- portfolio-walkforward risk-parity @allweather 1d --from 2008-01-01
+npm run -s trader -- algo BTCUSDT buy 2 --style vwap --minutes 60
+npm run -s trader -- route status   # Alpaca / OANDA paper connection
 ```
 
 ## Folders

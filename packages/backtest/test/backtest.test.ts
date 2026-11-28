@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { type Candle, deflatedSharpe, expectedMaxSharpe, normCdf, normInv, probabilisticSharpe, seededRng, bootstrapMeanCI, monteCarloTrades } from '@trader/shared';
+import { type Candle, resolveInstrument, deflatedSharpe, expectedMaxSharpe, normCdf, normInv, probabilisticSharpe, seededRng, bootstrapMeanCI, monteCarloTrades } from '@trader/shared';
 import {
   BUILTIN_STRATEGIES,
   buyAndHold,
   donchianBreakout,
   gridFromSpecs,
+  liquidityModel,
   lookaheadAudit,
   optimize,
   runBacktest,
@@ -18,7 +19,7 @@ const DAY = 86400;
 const T0 = Date.UTC(2020, 0, 1) / 1000;
 
 /** Geometric random walk with optional drift, deterministic. */
-function walk(n: number, opts: { drift?: number; vol?: number; seed?: number; start?: number } = {}): Candle[] {
+function walk(n: number, opts: { drift?: number; vol?: number; seed?: number; start?: number; volume?: number } = {}): Candle[] {
   const rng = seededRng(opts.seed ?? 1);
   const out: Candle[] = [];
   let p = opts.start ?? 100;
@@ -28,7 +29,7 @@ function walk(n: number, opts: { drift?: number; vol?: number; seed?: number; st
     const c = o * Math.exp((opts.drift ?? 0) + (opts.vol ?? 0.02) * z);
     const h = Math.max(o, c) * (1 + 0.005 * rng());
     const l = Math.min(o, c) * (1 - 0.005 * rng());
-    out.push({ time: T0 + i * DAY, open: o, high: h, low: l, close: c, volume: 1000 });
+    out.push({ time: T0 + i * DAY, open: o, high: h, low: l, close: c, volume: opts.volume ?? 1e9 });
     p = c;
   }
   return out;
@@ -210,5 +211,50 @@ describe('optimiser and walk-forward', () => {
     }
     expect(w.equity.length).toBeGreaterThan(0);
     expect(w.verdict.length).toBeGreaterThan(0);
+  });
+});
+
+describe('market impact and historical financing', () => {
+  it('liquidityModel only uses complete past days', () => {
+    const c = walk(60, { volume: 500 });
+    c[40] = { ...c[40], volume: 1e9 }; // a huge day: must not be visible on that same day
+    const liq = liquidityModel(c);
+    expect(liq(c[40].time)!.adv).toBeCloseTo(500, 6);
+    expect(liq(c[41].time)!.adv).toBeGreaterThan(1e7);
+    expect(liq(c[2].time)).toBeUndefined();
+  });
+
+  it('a thin market costs the square root of participation, and too big an order is refused', () => {
+    const s: Strategy = { name: 't', description: '', params: {}, warmup: () => 1, onBar: (ctx) => ctx.i === 30 && ctx.buy({ qty: 1 }) };
+    const deep = runBacktest(walk(60, { seed: 3 }), s, { ...base, config: { slippage: 'off', spread: 0 } });
+    const thin = runBacktest(walk(60, { seed: 3, volume: 50 }), s, { ...base, config: { slippage: 'off', spread: 0 } });
+    const off = runBacktest(walk(60, { seed: 3, volume: 50 }), s, { ...base, config: { slippage: 'off', spread: 0, impact: false } });
+    expect(thin.trades[0].entryPrice).toBeGreaterThan(deep.trades[0].entryPrice * 1.001);
+    expect(off.trades[0].entryPrice).toBeCloseTo(deep.trades[0].entryPrice, 8);
+    const huge: Strategy = { ...s, onBar: (ctx) => ctx.i === 30 && ctx.buy({ qty: 20 }) };
+    const r = runBacktest(walk(60, { seed: 3, volume: 50 }), huge, { ...base, config: { slippage: 'off', spread: 0, balance: 1e7 } });
+    expect(r.trades.length).toBe(0);
+    expect(r.warnings.join(' ')).toMatch(/average daily volume/);
+  });
+
+  it('charges the historical funding print at each settlement, not one fixed rate', () => {
+    const c = flat(10, 100);
+    const s: Strategy = { name: 't', description: '', params: {}, warmup: () => 1, onBar: (ctx) => ctx.i === 1 && ctx.buy({ qty: 10 }) };
+    const inst = { ...resolveInstrument('BTCUSDT'), perp: true, financing: 'funding' as const, fundingRate: 0 };
+    const mid = c[5].time;
+    const r = runBacktest(c, s, {
+      ...base,
+      inst,
+      config: { slippage: 'off', spread: 0 },
+      financing: { at: (t) => ({ fundingRate: t < mid ? 0.001 : -0.001 }), source: 'test' },
+    });
+    const run = (f: (t: number) => number) => runBacktest(c, s, { ...base, inst, config: { slippage: 'off', spread: 0 }, financing: { at: (t) => ({ fundingRate: f(t) }), source: 'test' } }).trades[0].swap;
+    const pays = run(() => 0.001);
+    const earns = run(() => -0.001);
+    const varying = run((t) => (t < mid ? 0.001 : -0.001));
+    expect(pays).toBeLessThan(-20); // long pays positive funding: 0.1% of $1000 per 8h
+    expect(earns).toBeCloseTo(-pays, 6);
+    expect(varying).toBeGreaterThan(pays + 5);
+    expect(varying).toBeLessThan(earns - 5);
   });
 });

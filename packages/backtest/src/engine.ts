@@ -12,6 +12,7 @@
  *   4. bar i+1 closes → equity is marked, onBar(i+1) …
  */
 import { Broker, DEFAULT_SETTINGS, OrderError, sizeForRisk } from '@trader/engine';
+import { seriesView } from './series.ts';
 import {
   type Account,
   type Candle,
@@ -61,8 +62,62 @@ export interface RunOptions {
   inst?: Instrument;
   params?: Partial<Params>;
   config?: BacktestConfig;
+  /** conversion series (e.g. USDJPY daily) so non-USD quotes convert at the rate of the day, not 1:1 */
+  fx?: Record<string, Candle[]>;
+  /** historical financing at settlement time t (from @trader/data historicalFinancing); default: catalog rate */
+  financing?: { at: (t: number) => { fundingRate?: number; swapLong?: number; swapShort?: number } | undefined; source: string; note?: string };
   /** called once per custom indicator the strategy uses (the lookahead audit checks them for repainting) */
   onCustom?: (name: string, compute: (candles: readonly Candle[]) => (number | null)[]) => void;
+}
+
+const IMPACT = new Set(['stock', 'crypto']);
+
+/**
+ * Causal liquidity: average daily volume and daily volatility from the 20 complete UTC days *before*
+ * the day of `t` — never the current day's volume, which a real trader could not know yet.
+ */
+export function liquidityModel(candles: readonly Candle[], days = 20): (t: number) => { adv: number; dailyVol: number } | undefined {
+  const dayVol: number[] = [];
+  const dayClose: number[] = [];
+  const dayIdx: number[] = [];
+  for (const c of candles) {
+    const d = Math.floor(c.time / 86400);
+    if (dayIdx[dayIdx.length - 1] !== d) {
+      dayIdx.push(d);
+      dayVol.push(0);
+      dayClose.push(c.close);
+    }
+    dayVol[dayVol.length - 1] += c.volume || 0;
+    dayClose[dayClose.length - 1] = c.close;
+  }
+  const memo = new Map<number, { adv: number; dailyVol: number } | undefined>();
+  return (t) => {
+    const d = Math.floor(t / 86400);
+    if (memo.has(d)) return memo.get(d);
+    // index of the first day >= d
+    let lo = 0;
+    let hi = dayIdx.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (dayIdx[mid] < d) lo = mid + 1;
+      else hi = mid;
+    }
+    const end = lo; // days [end-days, end) are complete and in the past
+    const start = Math.max(0, end - days);
+    let out: { adv: number; dailyVol: number } | undefined;
+    if (end - start >= 5) {
+      let v = 0;
+      for (let k = start; k < end; k++) v += dayVol[k];
+      const rets: number[] = [];
+      for (let k = Math.max(1, start); k < end; k++) if (dayClose[k - 1] > 0) rets.push(Math.log(dayClose[k] / dayClose[k - 1]));
+      const m = rets.reduce((a, b) => a + b, 0) / Math.max(1, rets.length);
+      const sd = rets.length > 1 ? Math.sqrt(rets.reduce((a, r) => a + (r - m) ** 2, 0) / (rets.length - 1)) : 0;
+      const adv = v / (end - start);
+      out = adv > 0 && sd > 0 ? { adv, dailyVol: sd } : undefined;
+    }
+    memo.set(d, out);
+    return out;
+  };
 }
 
 export function defaultParams(s: Strategy<any>): Params {
@@ -91,6 +146,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     tradeFrom: opts.config?.tradeFrom ?? 0,
     closeAtEnd: opts.config?.closeAtEnd ?? true,
     fast: opts.config?.fast ?? false,
+    impact: opts.config?.impact ?? true,
   };
   const params: Params = { ...defaultParams(strategy), ...(opts.params as Params) };
   let inst: Instrument = opts.inst ?? resolveInstrument(opts.symbol);
@@ -114,12 +170,23 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
       slippage: cfg.slippage,
       limitFill: cfg.limitFill,
       swaps: cfg.financing,
+      impact: { ...DEFAULT_SETTINGS.impact!, enabled: cfg.impact },
       defaultLeverage: { ...DEFAULT_SETTINGS.defaultLeverage, [inst.market]: leverage },
       maxLeverage: { ...DEFAULT_SETTINGS.maxLeverage, [inst.market]: Math.max(leverage, DEFAULT_SETTINGS.maxLeverage[inst.market]) },
     },
   };
   let seq = 0;
-  const broker = new Broker({ account }, { instrument: () => inst, rng: () => 0.5, idGen: (p) => `${p}${++seq}` });
+  const liquidity = liquidityModel(candles);
+  const broker = new Broker(
+    { account },
+    {
+      instrument: () => inst,
+      rng: () => 0.5,
+      idGen: (p) => `${p}${++seq}`,
+      financing: opts.financing ? (_i, t) => opts.financing!.at(t) : undefined,
+      liquidity: (_s, t) => liquidity(t),
+    },
+  );
   const usdPerQuote = () => broker.usdPerQuote(inst);
 
   // ---- bookkeeping
@@ -140,71 +207,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   });
 
   // ---- data accessors
-  const closes = candles.map((c) => c.close);
-  const memo = new Map<string, unknown>();
-  const cached = <T>(key: string, make: () => T): T => {
-    let v = memo.get(key) as T | undefined;
-    if (v === undefined) {
-      v = make();
-      memo.set(key, v);
-    }
-    return v;
-  };
-  const at = (s: Series, back = 0): number | null => {
-    const k = bar - back;
-    return k >= 0 && k < s.length ? s[k] : null;
-  };
-  const idx = (back = 0) => {
-    if (back < 0) throw new Error('lookahead: back must be >= 0');
-    return Math.max(0, bar - back);
-  };
-  const ind: Indicators = {
-    sma: (p, b) => at(cached(`sma${p}`, () => smaSeries(closes, p)), b),
-    ema: (p, b) => at(cached(`ema${p}`, () => emaSeries(closes, p)), b),
-    rsi: (p = 14, b) => at(cached(`rsi${p}`, () => rsiSeries(closes, p)), b),
-    atr: (p = 14, b) => at(cached(`atr${p}`, () => atrSeries(candles, p)), b),
-    stdev: (p, b) => at(cached(`sd${p}`, () => stdevSeries(closes, p)), b),
-    vwap: (b) => at(cached('vwap', () => vwapSeries(candles)), b),
-    bb: (p = 20, m = 2, b) => {
-      const s = cached(`bb${p}:${m}`, () => bollinger(closes, p, m));
-      const u = at(s.upper, b);
-      const mid = at(s.middle, b);
-      const l = at(s.lower, b);
-      return u === null || mid === null || l === null ? null : { upper: u, middle: mid, lower: l };
-    },
-    macd: (f = 12, sl = 26, sg = 9, b) => {
-      const s = cached(`macd${f}:${sl}:${sg}`, () => macdSeries(closes, f, sl, sg));
-      const m = at(s.macd, b);
-      const g = at(s.signal, b);
-      const h = at(s.histogram, b);
-      return m === null || g === null || h === null ? null : { macd: m, signal: g, hist: h };
-    },
-    stoch: (k = 14, sm = 3, d = 3, b) => {
-      const s = cached(`st${k}:${sm}:${d}`, () => stochastic(candles, k, sm, d));
-      const kv = at(s.k, b);
-      const dv = at(s.d, b);
-      return kv === null || dv === null ? null : { k: kv, d: dv };
-    },
-    custom: (name, compute, b) =>
-      at(
-        cached(`custom:${name}`, () => {
-          opts.onCustom?.(name, compute);
-          return compute(candles);
-        }),
-        b,
-      ),
-    donchian: (len, b = 0) => {
-      const end = bar - b - 1; // the channel of the bars *before* the reference bar
-      if (end - len + 1 < 0) return null;
-      let hi = -Infinity;
-      let lo = Infinity;
-      for (let j = end - len + 1; j <= end; j++) {
-        if (candles[j].high > hi) hi = candles[j].high;
-        if (candles[j].low < lo) lo = candles[j].low;
-      }
-      return { upper: hi, lower: lo };
-    },
-  };
+  const { ind, idx } = seriesView(candles, () => bar, opts.onCustom);
 
   // ---- orders
   let queue: Action[] = [];
@@ -390,8 +393,19 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   const startBar = Math.max(0, Math.min(cfg.tradeFrom, n - 1));
   const holdBase = candles[startBar].close;
   let ambiguous = 0;
+  const fxPtr = new Map(Object.keys(opts.fx ?? {}).map((k) => [k, -1]));
+  const fxTick = (t: number) => {
+    for (const [k, cs] of Object.entries(opts.fx ?? {})) {
+      let j = fxPtr.get(k)!;
+      while (j + 1 < cs.length && cs[j + 1].time < t) j++;
+      fxPtr.set(k, j);
+      const c0 = j >= 0 ? cs[j] : cs[0];
+      if (c0) broker.quotes.set(k, { symbol: k, bid: c0.close, ask: c0.close, last: c0.close, time: t, kind: 'path', synthSpread: true });
+    }
+  };
   for (bar = 0; bar < n; bar++) {
     const c = candles[bar];
+    fxTick(c.time);
     // ambiguity: both the stop and the target sit inside this bar, so the intrabar path decides the outcome
     const pv = broker.positions.size ? positionView() : null;
     if (!magnifier && pv && pv.stop !== undefined && pv.target !== undefined) {
@@ -440,6 +454,10 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   if (cfg.fill === 'close') warnings.push("fill=close executes on the signal bar's close — optimistic; next_open is the honest default.");
   if (inst.financing === 'none' && cfg.financing && inst.market !== 'stock')
     warnings.push('No historical financing for this instrument: overnight swap/funding is not charged. Real carry can be material for multi-day holds.');
+  else if (cfg.financing && inst.financing !== 'none' && !opts.financing)
+    warnings.push("Financing uses today's rate for every past day (no free history for this instrument). Carry in other rate regimes may have been very different.");
+  if (opts.financing?.note) warnings.push(`Financing: ${opts.financing.note}.`);
+  if (cfg.impact && IMPACT.has(inst.market) && !liquidity(candles[n - 1].time)) warnings.push('No volume in this data: market impact could not be modelled (fills assume unlimited liquidity).');
 
   const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast);
   if (metrics.trades < 30) warnings.unshift(`Only ${metrics.trades} trades — far too few to separate skill from luck (aim for 100+).`);
@@ -451,7 +469,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     tf: opts.tf,
     from: candles[startBar].time,
     to: candles[n - 1].time,
-    config: { ...cfg, leverage, spread, magnifier: !!magnifier },
+    config: { ...cfg, leverage, spread, magnifier: !!magnifier, financingSource: opts.financing?.source },
     metrics,
     trades: closed,
     equity,

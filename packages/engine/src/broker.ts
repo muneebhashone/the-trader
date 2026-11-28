@@ -1,4 +1,6 @@
 import {
+  type AlgoOrder,
+  type AlgoRequest,
   type Account,
   type AccountSummary,
   type BrokerEvent,
@@ -15,6 +17,7 @@ import {
   barPath,
   dayOrderExpiry,
   isMarketOpen,
+  nextOpen,
   nextForexRollover,
   nextFunding,
   zonedParts,
@@ -37,7 +40,16 @@ export interface BrokerOptions {
   idGen?: (prefix: string) => string;
   /** latest live order book (price levels) for a symbol, if a real depth feed is streaming */
   book?: (symbol: string) => { bids: { price: number; qty: number }[]; asks: { price: number; qty: number }[]; time: number } | undefined;
+  /**
+   * Historical financing: the rate that applied at settlement time `t` (backtests). Overrides the
+   * instrument's fundingRate / swapLong / swapShort for that one event.
+   */
+  financing?: (inst: Instrument, t: number) => { fundingRate?: number; swapLong?: number; swapShort?: number } | undefined;
+  /** average daily volume (in instrument units) and daily volatility (fraction), known before time `t` */
+  liquidity?: (symbol: string, t: number) => { adv: number; dailyVol: number } | undefined;
 }
+
+const IMPACT_MARKETS = new Set(['stock', 'crypto']);
 
 export interface BrokerState {
   account: Account;
@@ -48,6 +60,7 @@ export interface BrokerState {
   nextRollover: Record<string, number>;
   time: number;
   discipline?: Discipline;
+  algos?: AlgoOrder[];
 }
 
 /** Counters behind the trading rules (persisted with the broker state). */
@@ -80,6 +93,8 @@ export class Broker {
   /** open trade notional snapshot (for revenge-size detection) */
   private tradeNotional = new Map<string, number>();
   discipline: Discipline = { day: -1, dayStartEquity: 0, tradesToday: 0, lossStreak: 0, lastLossAt: 0 };
+  /** execution algos (TWAP/VWAP parents) by id; finished ones stay until the next restart for reporting */
+  algos = new Map<string, AlgoOrder>();
 
   constructor(state: Partial<BrokerState> & { account: Account }, opts: BrokerOptions) {
     this.opts = { rng: Math.random, idGen: (p) => uid(p), ...opts };
@@ -91,6 +106,7 @@ export class Broker {
     this.nextRollover = state.nextRollover ?? {};
     this.time = state.time ?? 0;
     if (state.discipline) this.discipline = { ...state.discipline };
+    for (const a of state.algos ?? []) this.algos.set(a.id, a);
     for (const o of this.orders.values()) if (o.tif === 'DAY') this.expiries.set(o.id, dayOrderExpiry(this.inst(o.symbol).session, o.createdAt));
   }
 
@@ -223,7 +239,14 @@ export class Broker {
       }
     }
 
-    if (!req.reduceOnly && req.kind !== 'close' && req.kind !== 'liquidation' && this.increasingQty(inst.symbol, req.side, qty) > 0) this.checkRules(inst, req, qty, ref, t);
+    if (!req.reduceOnly && req.kind !== 'close' && req.kind !== 'liquidation' && this.increasingQty(inst.symbol, req.side, qty) > 0) {
+      this.checkRules(inst, req, qty, ref, t);
+      const imp = this.account.settings.impact;
+      const liq = imp?.enabled && IMPACT_MARKETS.has(inst.market) ? this.opts.liquidity?.(inst.symbol, t) : undefined;
+      if (!req.algoId && liq && liq.adv > 0 && qty > imp!.maxParticipation * liq.adv) {
+        throw new OrderError(`${qty} is ${((qty / liq.adv) * 100).toFixed(1)}% of ${inst.display}'s average daily volume (${Math.round(liq.adv)}); orders above ${(imp!.maxParticipation * 100).toFixed(0)}% cannot be filled at a sane price. Work it over time with a TWAP/VWAP algo or trade smaller.`);
+      }
+    }
 
     const order: Order = {
       ...req,
@@ -463,6 +486,7 @@ export class Broker {
     for (const o of active) {
       if (this.orders.has(o.id)) this.processOrder(o, q);
     }
+    this.runAlgos(q);
 
     // excursions
     const pos = this.positions.get(q.symbol);
@@ -559,11 +583,28 @@ export class Broker {
    */
   private withSlippage(inst: Instrument, q: Quote, o: Order, price: number): number {
     const mode = this.account.settings.slippage;
-    if (mode === 'off') return price;
     let px = price;
     const live = (q.kind ?? 'live') === 'live';
     const book = live ? this.opts.book?.(inst.symbol) : undefined;
     const fresh = book && Math.abs(Date.now() - book.time) < 5000;
+    const imp = this.account.settings.impact;
+    if (!(book && fresh) && imp?.enabled && IMPACT_MARKETS.has(inst.market)) {
+      const liq = this.opts.liquidity?.(inst.symbol, q.time);
+      // an algo child moves the price by the size of the whole metaorder so far (square-root law on
+      // cumulative quantity), not just by its own slice — slicing spreads impact, it does not erase it
+      const parent = o.algoId ? this.algos.get(o.algoId) : undefined;
+      const left = o.qty - o.filledQty + (parent ? parent.filledQty : 0);
+      if (liq && liq.adv > 0 && liq.dailyVol > 0 && left > 0) {
+        const frac = Math.min(0.5, imp.y * liq.dailyVol * Math.sqrt(left / liq.adv));
+        // below 0.1 bp it is noise, not impact
+        if (frac >= 1e-5) px = o.side === 'buy' ? px * (1 + frac) : px * (1 - frac);
+      }
+    }
+    if (mode === 'off') {
+      // ideal fills: no spread walk, no harsh penalty — but size still moves a thin market
+      const f0 = 10 ** inst.pricePrecision;
+      return px === price ? price : o.side === 'buy' ? Math.ceil(px * f0 - 1e-9) / f0 : Math.floor(px * f0 + 1e-9) / f0;
+    }
     if (book && fresh) {
       const levels = o.side === 'buy' ? book.asks : book.bids;
       let left = o.qty - o.filledQty;
@@ -850,7 +891,7 @@ export class Broker {
     }
     if (model === 'funding') {
       // spot crypto (no leverage) has no funding; perps and CFD-style metals/energy always do
-      if (inst.market === 'crypto' && pos.leverage <= 1) return;
+      if (inst.market === 'crypto' && pos.leverage <= 1 && !inst.perp) return;
       this.nextRollover[pos.symbol] = this.nextFundingAfter(inst, t);
     } else if (model === 'swap') this.nextRollover[pos.symbol] = nextForexRollover(t);
     else this.nextRollover[pos.symbol] = nextStockRollover(t);
@@ -885,16 +926,18 @@ export class Broker {
         } else if (model === 'swap') {
           const wd = zonedParts(next, 'America/New_York').weekday;
           const days = inst.swapDays ? inst.swapDays[wd] ?? 0 : inst.market === 'commodity' ? commodityRolloverDays(next) : rolloverDays(next);
-          amount = notional * ((pos.qty > 0 ? inst.swapLong : inst.swapShort) / 365) * days;
+          const h = this.opts.financing?.(inst, next);
+          amount = notional * ((pos.qty > 0 ? h?.swapLong ?? inst.swapLong : h?.swapShort ?? inst.swapShort) / 365) * days;
           label = 'swap';
           next = nextForexRollover(next);
         } else if (model === 'funding') {
-          amount = -Math.sign(pos.qty) * notional * (inst.fundingRate ?? 0);
+          amount = -Math.sign(pos.qty) * notional * (this.opts.financing?.(inst, next)?.fundingRate ?? inst.fundingRate ?? 0);
           label = 'funding';
           next = this.nextFundingAfter(inst, next);
         } else {
           // stock margin: interest on the borrowed portion only (Alpaca accrues on a 360-day year)
-          if (pos.qty > 0) amount = notional * (1 - 1 / pos.leverage) * (inst.swapLong / 360);
+          const hm = this.opts.financing?.(inst, next);
+          if (pos.qty > 0) amount = notional * (1 - 1 / pos.leverage) * ((hm?.swapLong ?? inst.swapLong) / 360);
           else amount = notional * (inst.swapShort / 360);
           label = pos.qty > 0 ? 'margin interest' : 'borrow fee';
           next = nextStockRollover(next);
@@ -999,7 +1042,144 @@ export class Broker {
       nextRollover: this.nextRollover,
       time: this.time,
       discipline: this.discipline,
+      algos: [...this.algos.values()].filter((a) => a.status === 'active' || a.updatedAt > this.time - 86400),
     };
+  }
+
+  // ---------------------------------------------------------------- execution algos
+
+  /**
+   * Start a TWAP or VWAP parent order. Children are market orders sent as quotes arrive, sized so the
+   * filled quantity tracks the schedule: TWAP linear in time, VWAP along the session's typical volume
+   * curve (U-shaped for US stocks, flat for 24/7 markets). A limit price skips slices that would cross it.
+   */
+  placeAlgo(req: AlgoRequest): AlgoOrder {
+    const inst = this.inst(req.symbol);
+    const t = this.now();
+    const qty = roundQty(req.qty, inst.qtyStep);
+    if (!(qty > 0)) throw new OrderError('Quantity must be greater than 0');
+    if (!(req.durationSec >= 60)) throw new OrderError('An algo needs at least a 60-second window');
+    if (req.durationSec > 7 * 86400) throw new OrderError('Algo windows are limited to 7 days');
+    const slices = Math.max(2, Math.min(200, Math.round(req.slices ?? Math.min(120, Math.max(5, req.durationSec / 60)))));
+    if (qty / slices < inst.minQty) throw new OrderError(`${slices} slices of ${qty} are below the minimum quantity ${inst.minQty}; use fewer slices`);
+    // validate as if it were one order (margin, rules, PSX), without placing it
+    const pos = this.positions.get(inst.symbol);
+    if (inst.session === 'psx') this.checkPsx(inst, { symbol: inst.symbol, side: req.side, type: 'market', qty }, qty, pos);
+    if (req.reduceOnly && (!pos || Math.sign(pos.qty) === (req.side === 'buy' ? 1 : -1))) throw new OrderError('Reduce-only algo needs an opposite open position');
+    const q = this.quotes.get(inst.symbol);
+    const start = isMarketOpen(inst.session, t) ? t : nextOpen(inst.session, t);
+    const algo: AlgoOrder = {
+      ...req,
+      qty,
+      id: this.opts.idGen('a_'),
+      accountId: this.account.id,
+      status: 'active',
+      createdAt: t,
+      start,
+      end: start + req.durationSec,
+      slices,
+      filledQty: 0,
+      notional: 0,
+      childCount: 0,
+      skipped: 0,
+      arrivalPrice: start === t && q ? mid(q) : undefined,
+      updatedAt: t,
+    };
+    this.algos.set(algo.id, algo);
+    this.emit({ type: 'algo', algo });
+    if (start > t) this.notice('info', `${inst.display}: market closed — the ${req.style.toUpperCase()} starts at the next open.`);
+    if (q) this.runAlgos(q);
+    return algo;
+  }
+
+  cancelAlgo(id: string): AlgoOrder {
+    const a = this.algos.get(id);
+    if (!a) throw new OrderError('Unknown algo');
+    if (a.status === 'active') {
+      a.status = 'cancelled';
+      a.updatedAt = this.now();
+      this.emit({ type: 'algo', algo: a });
+    }
+    return a;
+  }
+
+  /** fraction of the algo's quantity that should be done by time t */
+  private algoTarget(a: AlgoOrder, inst: Instrument, t: number): number {
+    if (t >= a.end) return 1;
+    if (t < a.start) return 0;
+    if (a.style === 'twap' || inst.session !== 'us_equity') {
+      // discrete schedule: slice k is due at start + k × interval
+      const k = Math.floor(((t - a.start) / (a.end - a.start)) * a.slices) + 1;
+      return Math.min(1, k / a.slices);
+    }
+    const w = (x: number) => usVolumeCurve(x);
+    const total = integrate(w, a.start, a.end);
+    if (!(total > 0)) return Math.min(1, (t - a.start) / (a.end - a.start));
+    const k = Math.floor(((t - a.start) / (a.end - a.start)) * a.slices) + 1;
+    const tk = Math.min(a.end, a.start + (k / a.slices) * (a.end - a.start));
+    return Math.min(1, integrate(w, a.start, tk) / total);
+  }
+
+  private runAlgos(q: Quote) {
+    if (!this.algos.size) return;
+    const t = this.account.mode === 'live' && this.opts.now ? this.opts.now() : q.time;
+    for (const a of this.algos.values()) {
+      if (a.status !== 'active' || a.symbol !== q.symbol || t < a.start) continue;
+      const inst = this.inst(a.symbol);
+      if (!isMarketOpen(inst.session, t) && this.account.mode === 'live') continue;
+      if (a.arrivalPrice === undefined) a.arrivalPrice = mid(q);
+      const want = roundQty(a.qty * this.algoTarget(a, inst, t), inst.qtyStep);
+      let child = roundQty(Math.min(a.qty, want) - a.filledQty, inst.qtyStep);
+      const last = t >= a.end;
+      if (child + EPS < inst.minQty) {
+        if (last) this.finishAlgo(a, t);
+        continue;
+      }
+      const px = a.side === 'buy' ? q.ask : q.bid;
+      if (a.limitPrice !== undefined && (a.side === 'buy' ? px > a.limitPrice : px < a.limitPrice)) {
+        a.skipped++;
+        a.updatedAt = t;
+        if (last) this.finishAlgo(a, t, 'limit price never allowed the rest');
+        continue;
+      }
+      if (a.reduceOnly) {
+        const pos = this.positions.get(a.symbol);
+        const open = pos && Math.sign(pos.qty) !== (a.side === 'buy' ? 1 : -1) ? Math.abs(pos.qty) : 0;
+        child = Math.min(child, open);
+        if (child + EPS < inst.minQty) {
+          this.finishAlgo(a, t, 'position already closed');
+          continue;
+        }
+      }
+      try {
+        const o = this.placeOrder({ symbol: a.symbol, side: a.side, type: 'market', qty: child, leverage: a.leverage, reduceOnly: a.reduceOnly, kind: a.reduceOnly ? 'close' : 'entry', algoId: a.id, note: `${a.style.toUpperCase()} ${a.id}` });
+        a.childCount++;
+        if (o.status === 'filled' && o.avgFillPrice !== undefined) {
+          a.filledQty = roundQty(a.filledQty + o.filledQty, inst.qtyStep);
+          a.notional += o.avgFillPrice * o.filledQty;
+          a.avgPrice = a.notional / a.filledQty;
+          const sign = a.side === 'buy' ? 1 : -1;
+          a.shortfallBps = a.arrivalPrice ? (sign * (a.avgPrice - a.arrivalPrice) / a.arrivalPrice) * 1e4 : undefined;
+        }
+      } catch (e) {
+        if (!(e instanceof OrderError)) throw e;
+        this.finishAlgo(a, t, `stopped: ${e.message}`);
+        continue;
+      }
+      a.updatedAt = t;
+      if (a.filledQty + EPS >= a.qty || last) this.finishAlgo(a, t);
+      else this.emit({ type: 'algo', algo: a });
+    }
+  }
+
+  private finishAlgo(a: AlgoOrder, t: number, note?: string) {
+    a.status = a.filledQty + EPS >= a.qty ? 'done' : 'cancelled';
+    a.updatedAt = t;
+    if (note) a.note = note;
+    this.emit({ type: 'algo', algo: a });
+    const inst = this.inst(a.symbol);
+    const sb = a.shortfallBps !== undefined ? `, shortfall ${a.shortfallBps.toFixed(1)} bps vs arrival` : '';
+    this.notice(a.status === 'done' ? 'info' : 'warn', `${a.style.toUpperCase()} ${a.side} ${inst.display}: ${a.filledQty}/${a.qty} filled in ${a.childCount} slices at ${a.avgPrice?.toFixed(inst.pricePrecision) ?? '—'}${sb}${note ? ` (${note})` : ''}.`);
   }
 
   setTime(t: number) {
@@ -1022,4 +1202,23 @@ export function roundQty(q: number, step: number, signed = false): number {
   const r = Math.round(a / step) * step;
   const v = Number(r.toFixed(Math.min(decimals, 12)));
   return signed ? sign * v : v;
+}
+
+/**
+ * Typical US equity intraday volume share by minute of the session (U-shape: heavy open and close).
+ * Relative weights per half hour from 09:30 to 16:00 New York, a widely used stylised profile.
+ */
+const US_HALF_HOURS = [0.12, 0.09, 0.075, 0.065, 0.06, 0.055, 0.055, 0.055, 0.06, 0.065, 0.075, 0.09, 0.135];
+function usVolumeCurve(t: number): number {
+  const p = zonedParts(t, 'America/New_York');
+  const m = p.hour * 60 + p.minute - (9 * 60 + 30);
+  if (m < 0 || m >= 390 || p.weekday === 0 || p.weekday === 6) return 0;
+  return US_HALF_HOURS[Math.floor(m / 30)];
+}
+function integrate(f: (t: number) => number, a: number, b: number): number {
+  if (!(b > a)) return 0;
+  const step = Math.max(60, (b - a) / 2000);
+  let s = 0;
+  for (let t = a; t < b; t += step) s += f(t) * Math.min(step, b - t);
+  return s;
 }

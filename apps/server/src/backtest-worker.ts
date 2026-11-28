@@ -3,14 +3,49 @@
  * never stalls live quotes, the paper broker or the websocket.
  */
 import { parentPort, workerData } from 'node:worker_threads';
-import { findStrategy, lookaheadAudit, optimize, runBacktest, walkForward, backtestVerdict } from '@trader/backtest';
-import type { BacktestJob } from './backtest.ts';
+import {
+  backtestVerdict,
+  findPortfolioStrategy,
+  findStrategy,
+  lookaheadAudit,
+  optimize,
+  optimizePortfolio,
+  portfolioLookaheadAudit,
+  runBacktest,
+  runPortfolioBacktest,
+  walkForward,
+  walkForwardPortfolio,
+} from '@trader/backtest';
+import { financingFrom } from '@trader/data';
+import type { BacktestJob, FinancingPayload } from './backtest.ts';
+
+const fin = (f?: FinancingPayload) => (f ? financingFrom(f.data, f.source, f.note) : undefined);
 
 const job = workerData as BacktestJob;
 
+async function portfolio() {
+  const strategy = await findPortfolioStrategy(job.strategy, job.strategyDir);
+  const progress = (d: number, t: number) => parentPort?.postMessage({ progress: { done: d, total: t } });
+  const financing = Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, fin(f)!]));
+  const base = { tf: job.tf, params: job.params, config: job.config, instruments: job.instruments, fx: job.fx, financing };
+  const data = job.universe!;
+  if (job.mode === 'portfolio') {
+    const r = runPortfolioBacktest(data, strategy, { ...base, onProgress: progress });
+    const audit = job.audit ? portfolioLookaheadAudit(data, strategy, base) : undefined;
+    return { kind: 'portfolio', result: r, audit, financingSources: Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, f.source])) };
+  }
+  const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, onProgress: progress };
+  if (job.mode === 'portfolio-optimize') {
+    const o = optimizePortfolio(data, strategy, opt);
+    return { kind: 'portfolio-optimize', result: { ...o, trials: o.trials.slice(0, 200) } };
+  }
+  return { kind: 'portfolio-walkforward', result: walkForwardPortfolio(data, strategy, { ...opt, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored }) };
+}
+
 async function main() {
+  if (job.mode.startsWith('portfolio')) return portfolio();
   const strategy = await findStrategy(job.strategy, job.strategyDir);
-  const base = { symbol: job.symbol, tf: job.tf, params: job.params, config: { ...job.config, magnifier: job.magnifier } };
+  const base = { symbol: job.symbol, tf: job.tf, params: job.params, inst: job.inst, fx: job.fx, financing: fin(job.financing), config: { ...job.config, magnifier: job.magnifier } };
   if (job.mode === 'backtest') {
     const r = runBacktest(job.candles, strategy, base);
     const audit = job.audit ? lookaheadAudit(job.candles, strategy, base) : undefined;

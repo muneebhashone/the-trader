@@ -19,4 +19,5 @@ export const DEFAULT_SETTINGS: AccountSettings = {
   secFees: true,
   swaps: true,
   showPkr: false,
+  impact: { enabled: true, y: 1, maxParticipation: 0.1 },
 };

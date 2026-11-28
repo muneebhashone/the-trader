@@ -80,6 +80,10 @@ export interface Instrument {
    * 'margin' = stock margin interest / borrow fee; 'none' = no real rate available, nothing charged.
    */
   financing?: 'swap' | 'funding' | 'margin' | 'none';
+  /** industry / sector (PSX names carry the PSX sector) */
+  sector?: string;
+  /** a perpetual swap: pays/receives funding even at 1× (spot crypto at 1× does not) */
+  perp?: boolean;
   /** days charged per rollover, indexed by New York weekday (0 = Sun … 6 = Sat), e.g. Wed = 3 */
   swapDays?: number[];
   fundingIntervalSec?: number;
@@ -107,6 +111,49 @@ export interface OrderRequest {
   takeProfit?: number;
   ocoGroup?: string;
   kind?: OrderKind;
+  note?: string;
+  /** child of an execution algo (TWAP/VWAP) */
+  algoId?: string;
+}
+
+export type AlgoStyle = 'twap' | 'vwap';
+
+export interface AlgoRequest {
+  symbol: string;
+  side: Side;
+  qty: number;
+  style: AlgoStyle;
+  /** execution window in seconds from now (or from the next open if the market is closed) */
+  durationSec: number;
+  /** number of child orders (default: one per minute, 5..120) */
+  slices?: number;
+  /** never buy above / sell below this price; slices that would are skipped and caught up later */
+  limitPrice?: number;
+  leverage?: number;
+  reduceOnly?: boolean;
+}
+
+export interface AlgoOrder extends AlgoRequest {
+  id: string;
+  accountId: string;
+  status: 'active' | 'done' | 'cancelled';
+  createdAt: number;
+  start: number;
+  end: number;
+  slices: number;
+  filledQty: number;
+  /** cost of what has filled (price × qty, quote currency) */
+  notional: number;
+  childCount: number;
+  skipped: number;
+  /** mid price when the algo started (the benchmark for implementation shortfall) */
+  arrivalPrice?: number;
+  avgPrice?: number;
+  /** (avg − arrival) / arrival, signed so that positive = cost; in basis points */
+  shortfallBps?: number;
+  /** interval VWAP of the market over the execution window, when known */
+  marketVwap?: number;
+  updatedAt: number;
   note?: string;
 }
 
@@ -224,7 +271,19 @@ export interface AccountSettings {
    * Live quotes always use the real bid/ask, where a touch is a genuine cross.
    */
   limitFill?: 'touch' | 'through';
+  /**
+   * Square-root market impact for taker fills when no live order book is walked:
+   * price moves against you by y × σ_daily × √(qty / ADV), from volume and volatility known before
+   * the fill. Orders adding more than `maxParticipation` of ADV are refused (there is no liquidity
+   * for them at any sane price). Stocks, PSX and crypto only — FX/CFD volume is not real volume.
+   */
+  impact?: { enabled: boolean; y: number; maxParticipation: number };
   rules?: TradingRules;
+  /**
+   * Broker bridge. shadow: mirror every fill of this (live paper) account to the broker's paper account
+   * (Alpaca for US stocks/crypto, OANDA for FX/metals) and log real vs simulated fill prices.
+   */
+  route?: { shadow: boolean };
   stopOutLevel: number; // margin level fraction, e.g. 0.5
   marginCallLevel: number; // e.g. 1.0
   defaultLeverage: Record<Market, number>;
@@ -267,7 +326,8 @@ export type BrokerEvent =
   | { type: 'balance'; balance: number; reason: string; amount: number; symbol?: string }
   | { type: 'margin_call'; marginLevel: number }
   | { type: 'liquidation'; symbol: string; marginLevel: number }
-  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string };
+  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string }
+  | { type: 'algo'; algo: AlgoOrder };
 
 export interface DrawingPoint {
   t: number; // unix seconds

@@ -76,7 +76,7 @@ export function formatWalkForward(w: WalkForwardResult): string {
   L.push(row(['fold', 'IS from', 'OOS from', 'chosen params', 'IS score', 'OOS ret', 'OOS DD', 'trades']));
   for (const f of w.folds) L.push(row([String(f.fold), date(f.isFrom), date(f.oosFrom), prm(f), num(f.isScore), pct(f.oos?.totalReturn), pct(f.oos?.maxDrawdown), String(f.oos?.trades ?? 0)]));
   L.push('');
-  L.push(`Stitched out-of-sample: return ${pct(w.oosReturn)} (CAGR ${pct(w.oosCagr)}), Sharpe ${num(w.oosSharpe)}, max DD ${pct(w.oosMaxDrawdown)}, ${w.oosTrades} trades`);
+  L.push(`Stitched out-of-sample: return ${pct(w.oosReturn)} (CAGR ${pct(w.oosCagr)}), Sharpe ${num(w.oosSharpe)}, max DD ${pct(w.oosMaxDrawdown)}, ${w.oosTrades} ${w.oosUnit ?? 'trades'}`);
   L.push(`Walk-forward efficiency: ${w.efficiency === null ? '—' : pct(w.efficiency, 0)}   Parameter churn: ${pct(w.paramChurn, 0)}`);
   L.push(`Verdict: ${w.verdict}`);
   return L.join('\n');

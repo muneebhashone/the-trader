@@ -25,7 +25,10 @@ import {
   walkForward,
   warmupBars,
 } from '@trader/backtest';
+import { historicalFinancing } from '@trader/data';
 import { type Candle, resolveInstrument, tfSeconds } from '@trader/shared';
+import { conversionSeries, tradedInstrument } from '@trader/backtest';
+const asTraded = (s: string, flags: Flags) => tradedInstrument(s, { perp: !!flags.perp });
 import { STRATEGY_DIR } from '../../apps/server/src/paths.ts';
 
 export { STRATEGY_DIR };
@@ -35,11 +38,15 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
   strategies                    Built-in and your own strategies (./strategies/*.ts) with their parameters
   backtest <STRATEGY> <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--set k=v,k=v]
            [--risk 0.01] [--balance 10000] [--leverage L] [--spread X] [--slippage off|realistic|harsh]
-           [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--trades N] [--audit] [--csv file]
+           [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--no-impact] [--perp]
+           [--trades N] [--audit] [--csv file]
                                 Full report: return, CAGR, Sharpe/Sortino/Calmar, drawdown, PSR, bootstrap CI of
                                 expectancy, Monte Carlo of drawdown and ruin, buy-and-hold benchmark, warnings.
                                 --magnify walks each bar with real lower-timeframe bars (resolves stop-vs-target).
                                 --audit re-runs on truncated history to prove the strategy does not see the future.
+                                Financing uses real history where it is free: Bybit funding prints (--perp crypto),
+                                FRED policy-rate carry (FX), Fed-funds-linked margin rates (stocks).
+                                Market impact: √(size ÷ 20-day ADV) × daily vol on stocks/crypto (--no-impact).
   optimize <STRATEGY> <SYMBOL> <tf> [--only a,b] [--grid "fast=5:50:5,slow=50|100|200"] [--objective sharpe]
            [--min-trades 30] [--max-dd 0.3] [--max-trials 2000] [--top 10]   (+ backtest flags)
                                 Grid search with a Deflated Sharpe (luck-adjusted for the number of tries) and a
@@ -108,7 +115,19 @@ function configFrom(flags: Flags): BacktestConfig {
     limitFill: flags['limit-fill'] === 'touch' ? 'touch' : flags['limit-fill'] === 'through' || flags['limit-fill'] === undefined ? undefined : (() => { throw new Error('--limit-fill must be touch or through'); })(),
     fill,
     financing: !flags['no-financing'],
+    impact: !flags['no-impact'],
   };
+}
+
+async function financingFor(fetch: CandleFetcher, symbol: string, candles: Candle[], flags: Flags) {
+  const from = candles[0].time;
+  const to = candles[candles.length - 1].time;
+  const { fx, missing } = await conversionSeries(fetch, [resolveInstrument(symbol).symbol], from, to);
+  if (missing.length) process.stderr.write(`note: no ${missing.join(', ')}→USD history; P&L converts at the catalog rate
+`);
+  const inst = flags['no-financing'] ? undefined : asTraded(symbol, flags);
+  const h = inst ? await historicalFinancing(inst, from, to).catch(() => null) : null;
+  return { inst, financing: h ?? undefined, fx };
 }
 
 async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Flags) {
@@ -164,7 +183,8 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const params = parseSet(flags.set);
       const unknown = Object.keys(params).filter((k) => !(k in strategy.params));
       if (unknown.length) throw new Error(`unknown parameter(s) ${unknown.join(', ')} for ${strategy.name}`);
-      const opts = { symbol: inst.symbol, tf, params, config: { ...configFrom(flags), magnifier } };
+      const fin = await financingFor(fetch(), symbol, candles, flags);
+      const opts = { symbol: inst.symbol, tf, params, inst: fin.inst, financing: fin.financing, fx: fin.fx, config: { ...configFrom(flags), magnifier } };
       const r = runBacktest(candles, strategy, opts);
       const audit = flags.audit ? lookaheadAudit(candles, strategy, opts) : undefined;
       if (flags.csv && flags.csv !== true) writeCsv(String(flags.csv), r);
@@ -172,7 +192,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       return (
         out({ ...r, sources, audit, equity: flags.full ? r.equity : undefined, signals: undefined }, () => {
           console.log(formatBacktest(r));
-          console.log(`  data: ${sources.join(', ')}`);
+          console.log(`  data: ${sources.join(', ')}${fin.financing ? ` · financing: ${fin.financing.source}` : ''}${Object.keys(fin.fx).length ? ` · fx ${Object.keys(fin.fx).join(', ')}` : ''}`);
           if (audit) {
             console.log(audit.ok ? `\nLookahead audit: PASS (${audit.checked} checks on truncated histories).` : `\nLookahead audit: FAIL — the strategy uses future data:`);
             for (const m of audit.mismatches) console.log(`  bar ${m.bar}: full run ${m.full ?? '(nothing)'} · truncated ${m.truncated ?? '(nothing)'}`);
@@ -205,9 +225,13 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       if (!OBJECTIVES.includes(objective)) throw new Error(`--objective must be one of ${OBJECTIVES.join(', ')}`);
       const size = spaceSize(space);
       const maxTrials = num(flags, 'max-trials') ?? 2000;
+      const fin = await financingFor(fetch(), symbol, candles, flags);
       const opts = {
         symbol: inst.symbol,
         tf,
+        inst: fin.inst,
+        financing: fin.financing,
+        fx: fin.fx,
         params: { ...defaultParams(strategy), ...fixed },
         config: { ...configFrom(flags), magnifier },
         space,

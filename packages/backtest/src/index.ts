@@ -4,3 +4,6 @@ export * from './optimize.ts';
 export * from './strategies.ts';
 export * from './load.ts';
 export * from './report.ts';
+export * from './portfolio.ts';
+export * from './portfolio-strategies.ts';
+export * from './series.ts';
