@@ -238,6 +238,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       testGroups: z.number().int().min(1).optional().describe('cpcv: k test groups per split (default 2)'),
       audit: z.boolean().optional().describe('lookahead audit: re-run on truncated history'),
       calibrated: z.boolean().optional().describe('use slippage fitted from real broker fills'),
+      costMultiplier: z.number().min(0).optional().describe('scale fees and slippage, for example 1.5'),
       perp: z.boolean().optional().describe('crypto as the perpetual swap with real funding history'),
       magnify: z.string().optional().describe('lower timeframe for the bar magnifier, e.g. 5m'),
       maxTrials: z.number().int().optional(),
@@ -263,7 +264,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     text(envelope('GET /api/lab-runs', await api.get('lab-runs', { limit }))),
   );
   tool('research_walkforward', 'Walk-forward optimisation with optional trade-count and drawdown filters.', {
-    strategy: z.string(), symbol: z.string().optional(), universe: z.string().optional(), tf: z.string().default('1d'), from: z.string().optional(), to: z.string().optional(), params: z.record(z.string(), z.number()).optional(), optimize: z.array(z.string()).optional(), objective: z.enum(['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor']).optional(), folds: z.number().int().optional(), oosFraction: z.number().min(0).max(1).optional(), anchored: z.boolean().optional(), minTrades: z.number().int().min(0).optional(), maxDrawdown: z.number().min(0).optional(), maxTrials: z.number().int().optional(), perp: z.boolean().optional(), calibrated: z.boolean().optional(),
+    strategy: z.string(), symbol: z.string().optional(), universe: z.string().optional(), tf: z.string().default('1d'), from: z.string().optional(), to: z.string().optional(), params: z.record(z.string(), z.number()).optional(), optimize: z.array(z.string()).optional(), objective: z.enum(['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor']).optional(), folds: z.number().int().optional(), oosFraction: z.number().min(0).max(1).optional(), anchored: z.boolean().optional(), minTrades: z.number().int().min(0).optional(), maxDrawdown: z.number().min(0).optional(), maxTrials: z.number().int().optional(), perp: z.boolean().optional(), calibrated: z.boolean().optional(), costMultiplier: z.number().min(0).optional(),
   }, { readOnlyHint: false, openWorldHint: true, idempotentHint: true }, async ({ from, to, ...args }) => text(envelope('POST /api/backtest (walkforward)', await api.post('backtest', { ...args, mode: args.universe ? 'portfolio-walkforward' : 'walkforward', from: toUnix(from), to: toUnix(to) }, 600_000), { drop: ['candles', 'plots', 'trades'], max: 60 })));
   tool(
     'research_replay',

@@ -130,6 +130,7 @@ export interface OptimizeOptions extends RunOptions {
 
 export interface OptimizeResult<R extends Scored = BacktestResult> {
   objective: Objective;
+  selectionRule: { minTrades: number; maxDrawdown: number | null; activity: 'closed trades' | 'orders' };
   trials: Trial[];
   tested: number;
   gridSize: number;
@@ -185,6 +186,7 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
     sets = sets.slice(0, maxTrials);
   }
   const trials: Trial[] = [];
+  let activityUnit: 'closed trades' | 'orders' = 'closed trades';
   sets.forEach((p, k) => {
     let r: R;
     try {
@@ -192,6 +194,7 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
     } catch {
       return;
     }
+    if (r.activity !== undefined) activityUnit = 'orders';
     const m = r.metrics;
     const valid = (r.activity ?? m.trades) >= minTrades && (opts.maxDrawdown === undefined || m.maxDrawdown <= opts.maxDrawdown);
     const s = score(m, objective);
@@ -231,7 +234,7 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
   }
   let verdict = verdictOf(best, dsr, plateau);
   if (prior) verdict = `Deflated against all ${N} trials run on this data so far (${prior.n} in earlier runs, ${trials.length} now). ` + verdict;
-  return { objective, trials, tested: trials.length, gridSize, best, bestResult, deflatedSharpe: dsr, luckSharpe: luck, plateau, verdict, trialStats, priorTrials: prior?.n ?? 0, cumulativeTrials: N };
+  return { objective, selectionRule: { minTrades, maxDrawdown: opts.maxDrawdown ?? null, activity: activityUnit }, trials, tested: trials.length, gridSize, best, bestResult, deflatedSharpe: dsr, luckSharpe: luck, plateau, verdict, trialStats, priorTrials: prior?.n ?? 0, cumulativeTrials: N };
 }
 
 /** Neighbours = sets one grid step away in exactly one parameter. */

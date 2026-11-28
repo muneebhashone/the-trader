@@ -31,6 +31,8 @@ import {
 } from '@trader/shared';
 
 export interface BrokerOptions {
+  /** Replay execution cost stress; defaults to 1. */
+  costMultiplier?: number;
   instrument: (symbol: string) => Instrument;
   /** external USD conversion fallback: USD value of 1 unit of `ccy` */
   usdRate?: (ccy: string) => number | undefined;
@@ -766,6 +768,8 @@ export class Broker {
     }
     const cal = this.account.settings.calibration?.[inst.market];
     if (cal && cal > 0) px = o.side === 'buy' ? px * (1 + cal / 1e4) : px * (1 - cal / 1e4);
+    const mid = (q.bid + q.ask) / 2;
+    px = mid + (px - mid) * (this.opts.costMultiplier ?? 1);
     const f = 10 ** inst.pricePrecision;
     return o.side === 'buy' ? Math.ceil(px * f - 1e-9) / f : Math.floor(px * f + 1e-9) / f;
   }
@@ -779,14 +783,15 @@ export class Broker {
 
   fee(inst: Instrument, side: 'buy' | 'sell', qty: number, price: number, liquidity: 'maker' | 'taker'): number {
     const notional = this.notionalUsd(inst, qty, price);
-    if (inst.session === 'psx') return psxFeePkr(qty, price) * this.usdPerQuote(inst);
-    if (inst.market === 'crypto') return notional * (liquidity === 'maker' ? inst.makerFee : inst.takerFee);
+    const mult = this.opts.costMultiplier ?? 1;
+    if (inst.session === 'psx') return mult * psxFeePkr(qty, price) * this.usdPerQuote(inst);
+    if (inst.market === 'crypto') return mult * notional * (liquidity === 'maker' ? inst.makerFee : inst.takerFee);
     if (inst.market === 'stock') {
       let f = Math.max(inst.minCommission ?? 0, (inst.commissionPerShare ?? 0) * qty);
       if (this.account.settings.secFees && side === 'sell') f += notional * 0.0000278 + Math.min(qty * 0.000166, 8.3);
-      return f;
+      return mult * f;
     }
-    return notional * inst.takerFee;
+    return mult * notional * inst.takerFee;
   }
 
   private fill(o: Order, price: number, liquidity: 'maker' | 'taker') {

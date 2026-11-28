@@ -41546,6 +41546,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
       testGroups: external_exports.number().int().min(1).optional().describe("cpcv: k test groups per split (default 2)"),
       audit: external_exports.boolean().optional().describe("lookahead audit: re-run on truncated history"),
       calibrated: external_exports.boolean().optional().describe("use slippage fitted from real broker fills"),
+      costMultiplier: external_exports.number().min(0).optional().describe("scale fees and slippage, for example 1.5"),
       perp: external_exports.boolean().optional().describe("crypto as the perpetual swap with real funding history"),
       magnify: external_exports.string().optional().describe("lower timeframe for the bar magnifier, e.g. 5m"),
       maxTrials: external_exports.number().int().optional(),
@@ -41590,7 +41591,8 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     maxDrawdown: external_exports.number().min(0).optional(),
     maxTrials: external_exports.number().int().optional(),
     perp: external_exports.boolean().optional(),
-    calibrated: external_exports.boolean().optional()
+    calibrated: external_exports.boolean().optional(),
+    costMultiplier: external_exports.number().min(0).optional()
   }, { readOnlyHint: false, openWorldHint: true, idempotentHint: true }, async ({ from, to, ...args }) => text(envelope("POST /api/backtest (walkforward)", await api.post("backtest", { ...args, mode: args.universe ? "portfolio-walkforward" : "walkforward", from: toUnix(from), to: toUnix(to) }, 6e5), { drop: ["candles", "plots", "trades"], max: 60 })));
   tool(
     "research_replay",

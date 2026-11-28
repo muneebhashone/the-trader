@@ -19,6 +19,32 @@ export const buyAndHold: Strategy<{}> = {
   },
 };
 
+type TrendParams = { fast: number; slow: number; shorts: number };
+function stateTrend(kind: 'ema' | 'sma'): Strategy<TrendParams> {
+  return {
+    name: `${kind}-trend`, description: `State-based ${kind.toUpperCase()} trend: hold long above the slow average, optionally short below.`,
+    params: {
+      fast: { type: 'number', default: 20, min: 5, max: 50, step: 5 },
+      slow: { type: 'number', default: 100, min: 50, max: 250, step: 25 },
+      shorts: { type: 'number', ...shortsSpec },
+    },
+    warmup: p => Math.max(p.fast, p.slow) + 2,
+    onBar(ctx) {
+      const { fast, slow, shorts } = ctx.params;
+      if (fast >= slow) return;
+      const f = ctx.ind[kind](fast), s = ctx.ind[kind](slow);
+      if (f === null || s === null) return;
+      if (f > s && ctx.position?.side !== 'long') ctx.buy({ notional: 1, tag: 'trend long' });
+      else if (f < s && ctx.position?.side !== 'short') {
+        if (shorts) ctx.sell({ notional: 1, tag: 'trend short' });
+        else if (ctx.position?.side === 'long') ctx.exit();
+      }
+    },
+  };
+}
+export const emaTrend = stateTrend('ema');
+export const smaTrend = stateTrend('sma');
+
 export const smaCross: Strategy<{ fast: number; slow: number; atrStop: number; shorts: number }> = {
   name: 'sma-cross',
   description: 'Moving-average crossover: long when the fast SMA crosses above the slow, out (or short) on the cross back. ATR stop as a disaster stop.',
@@ -227,4 +253,4 @@ export const pairsZscore: Strategy<{ lookback: number; entryZ: number; exitZ: nu
   },
 };
 
-export const BUILTIN_STRATEGIES: Strategy<any>[] = [buyAndHold, smaCross, donchianBreakout, rsiReversion, bollingerReversion, macdTrend, trendPullback, pairsZscore];
+export const BUILTIN_STRATEGIES: Strategy<any>[] = [buyAndHold, emaTrend, smaTrend, smaCross, donchianBreakout, rsiReversion, bollingerReversion, macdTrend, trendPullback, pairsZscore];

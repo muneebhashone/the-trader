@@ -80,6 +80,7 @@ export interface BacktestJob {
 export interface BacktestRequest {
   /** apply the cost calibration fitted from real broker fills (`trader calibrate --apply`) */
   calibrated?: boolean;
+  costMultiplier?: number;
   mode?: BacktestJob['mode'];
   strategy: string;
   /** single-symbol modes */
@@ -214,7 +215,7 @@ export class BacktestService {
       symbol: '',
       tf,
       params: req.params ?? {},
-      config: { ...(req.config ?? {}), calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
+      config: { ...(req.config ?? {}), costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
       candles: [],
       universe,
       instruments,
@@ -294,6 +295,8 @@ export class BacktestService {
   async run(req: BacktestRequest, id = String(Date.now())) {
     const mode = req.mode ?? 'backtest';
     const tf = req.tf ?? '1d';
+    const costMultiplier = req.costMultiplier ?? req.config?.costMultiplier;
+    if (costMultiplier !== undefined && (!Number.isFinite(costMultiplier) || costMultiplier < 0)) throw new Error('costMultiplier must be a finite non-negative number');
     if (!isValidTf(tf)) throw new Error(`invalid timeframe ${tf}`);
     if (this.running >= 2) throw new Error('two backtests are already running — wait for one to finish');
     if (mode.startsWith('portfolio') || (mode === 'cpcv' && req.universe)) {
@@ -336,7 +339,7 @@ export class BacktestService {
       symbol: inst.symbol,
       tf,
       params: req.params ?? {},
-      config: { ...(req.config ?? {}), calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
+      config: { ...(req.config ?? {}), costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
       candles,
       dataWarnings: own?.warnings,
       assets,

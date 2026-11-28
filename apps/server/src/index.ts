@@ -436,7 +436,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     return repo.getNote(req.params.id);
   });
   // multiple-testing ledger: every optimisation ever run, by dataset
-  app.get('/api/trials', async () => ({ datasets: trialsSummary() }));
+  app.get('/api/trials', async () => ({ datasets: await trialsSummary() }));
   app.get('/api/stats', async (req: any) => {
     const accountId = acct(req.query.accountId);
     const b = brokers.get(accountId);

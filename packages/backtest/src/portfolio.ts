@@ -178,6 +178,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   const cfg = {
     balance: opts.config?.balance ?? 10000,
     slippage: opts.config?.slippage ?? 'realistic',
+    costMultiplier: opts.config?.costMultiplier ?? 1,
     limitFill: opts.config?.limitFill ?? 'through',
     financing: opts.config?.financing ?? true,
     impact: opts.config?.impact ?? true,
@@ -230,6 +231,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   const broker = new Broker(
     { account },
     {
+      costMultiplier: cfg.costMultiplier,
       instrument: (s) => insts.get(s) ?? resolveInstrument(s),
       rng: () => 0.5,
       idGen: (p) => `${p}${++seq}`,
@@ -429,7 +431,8 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   const holdCash = { v: cfg.balance };
   const holdNextFunding = new Map<string, number>();
   const missingHoldFunding = new Set<string>();
-  const pitFundingPerUnit = new Map<string, number>();
+  const pitFundingFactor = new Map<string, number>();
+  const wipedHold = new Set<string>();
   const fundingAfter = (inst: Instrument, t: number) => {
     const interval = inst.fundingIntervalSec ?? 28800, anchor = inst.nextFundingTime;
     if (anchor === undefined) return nextFunding(t);
@@ -444,9 +447,10 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     if (units && next !== undefined) while (next <= time) {
       const rate = opts.financing?.[s]?.at(next)?.fundingRate;
       if (rate === undefined) missingHoldFunding.add(s);
-      const cost = Math.max(0, price - sp / 2) * (rate ?? inst.fundingRate ?? 0);
-      if (pit) pitFundingPerUnit.set(s, (pitFundingPerUnit.get(s) ?? 0) + cost);
-      else holdCash.v -= units * cost * broker.usdPerQuote(inst);
+      const factor = Math.max(0, 1 - (rate ?? inst.fundingRate ?? 0));
+      if (factor === 0) wipedHold.add(s);
+      if (pit) pitFundingFactor.set(s, (pitFundingFactor.get(s) ?? 1) * factor);
+      else holdUnits.set(s, (holdUnits.get(s) ?? 0) * factor);
       next = fundingAfter(inst, next);
       holdNextFunding.set(s, next);
     }
@@ -465,7 +469,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   let pitHold: number | undefined;
   for (let ti = 0; ti < times.length; ti++) {
     const t = times[ti];
-    pitFundingPerUnit.clear();
+    pitFundingFactor.clear();
     decisionBarTime = t;
     now = t;
     // conversion rates: the latest close strictly before t (known at t), as a quote
@@ -565,7 +569,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
         if (i > 0 && isMember(s, t)) {
           const prev = data[s][i - 1].close;
           if (prev > 0) {
-            sum += c.close / prev - 1 - (pitFundingPerUnit.get(s) ?? 0) / prev;
+            sum += (c.close / prev) * (pitFundingFactor.get(s) ?? 1) - 1;
             k++;
           }
         }
@@ -619,7 +623,8 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   const missing = symbols.filter((s) => data[s][0].time > t0 + 30 * 86400);
   if (opts.dividends && Object.keys(opts.dividends).length) warnings.push(`Total return: ${divCount} dividend payment(s), ${divCash >= 0 ? '+' : ''}$${divCash.toFixed(2)} before tax; the equal-weight hold reinvests them.`);
   if (missingHoldFunding.size) warnings.push(`Perpetual hold funding history unavailable for ${[...missingHoldFunding].join(', ')}; the benchmark uses fallback rates (zero if absent).`);
-  if ([...insts.values()].some(i => i.perp && i.financing === 'funding') && cfg.financing) warnings.push('Perpetual benchmark pays funding; non-PIT hold uses fixed units and pays from cash without liquidation.');
+  if ([...insts.values()].some(i => i.perp && i.financing === 'funding') && cfg.financing) warnings.push('Perpetual benchmark models 1x longs; funding compounds on current equity.');
+  if (wipedHold.size) warnings.push(`Perpetual benchmark equity hit zero for ${[...wipedHold].join(', ')} after funding.`);
   if (pit) {
     warnings.push(`Point-in-time universe (${pit.source}): only index members at each date could be held; the benchmark is the equal-weight index of members with data.`);
     if (forcedExits) warnings.push(`${forcedExits} holding(s) were sold because they left the index.`);
