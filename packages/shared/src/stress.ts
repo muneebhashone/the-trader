@@ -94,6 +94,10 @@ export interface StressResult {
 
 export interface StressReport {
   equity: number;
+  /** when the replay ran (ISO); the windows themselves are historical */
+  asOf?: string;
+  windowsRun?: number;
+  windowsNotRun?: string[];
   results: StressResult[];
   warnings: string[];
 }
@@ -295,7 +299,8 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
   const warnings: string[] = [];
   if (proxiedAny.size) warnings.push(`Proxies used where the instrument had no history: ${[...proxiedAny].join(', ')}. A proxy moves like its market, not like the name — single-stock and alt-coin moves were usually larger.`);
   const miss = [...new Set(results.flatMap((r) => r.missing))];
-  if (miss.length) warnings.push(`No data or proxy for ${miss.join(', ')} in some windows; they are excluded from those results (not assumed flat).`);
+  const notRun = results.filter((r) => r.pnl === null).map((r) => r.crisis.name);
+  if (miss.length) warnings.push(`No data or proxy for ${miss.join(', ')} in ${results.filter((r) => r.missing.length).map((r) => r.crisis.name).join(', ')}; excluded there (not assumed flat). ${results.length - notRun.length} of ${results.length} windows ran${notRun.length ? `; not run: ${notRun.join(', ')}` : ''}.`);
   warnings.push('Paths are close-to-close: intraday lows (e.g. 12 Mar 2020 for crypto) were worse, and margin calls happen intraday.');
   if (options.length)
     warnings.push(
@@ -309,7 +314,7 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
     warnings.push(`Rolled: options that expired inside a window were settled and re-opened at the same moneyness and original tenor at that day's price and IV (sticky moneyness, no roll costs beyond the model's mid): ${[...rolledIn].join(', ')}.`);
   if (expiredIn.length)
     warnings.push(`Options that expire inside a window are held to expiry (no roll), settled at intrinsic on that day, and held as cash after: ${expiredIn.join('; ')}. For a spread that often makes the window's result its max loss; re-run with roll to keep the hedge on at constant tenor.`);
-  return { equity, results, warnings };
+  return { equity, asOf: new Date().toISOString(), windowsRun: results.length - notRun.length, windowsNotRun: notRun, results, warnings };
 }
 
 /** Fetch daily history for the book and every proxy, then run the stress test. */
