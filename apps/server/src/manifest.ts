@@ -103,7 +103,8 @@ function headline(out: any): RunManifest['headline'] {
     maxDrawdown: pick(m.maxDrawdown, r.oosMaxDrawdown),
     deflatedSharpe: pick(r.deflatedSharpe),
     efficiency: pick(r.efficiency),
-    outOfSample: typeof r.oosSharpe === 'number' ? 'yes' : 'no',
+    outOfSample: typeof r.oosSharpe === 'number' || r.headline ? 'yes' : 'no',
+    ...(r.headline ? { sharpe: r.headline.oosSharpeMedian, pbo: r.headline.pbo, verdict: r.headline.verdict } : {}),
   };
 }
 

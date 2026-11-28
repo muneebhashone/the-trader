@@ -193,11 +193,12 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     'research_run',
     [
       'Run the Strategy Lab. Every fill goes through the same broker as the paper account (spread, fees, slippage, impact, financing at the historical rate), orders fill at the next bar open, and optimise/walk-forward deflate the winner against every trial ever run on that data.',
-      'mode: backtest | optimize | walkforward | portfolio | portfolio-optimize | portfolio-walkforward. Single-symbol modes need `symbol`; portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
+      'mode: backtest | optimize | walkforward | cpcv | portfolio | portfolio-optimize | portfolio-walkforward. Single-symbol modes need `symbol`; portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
+      '`cpcv` is the headline edge test: combinatorial purged CV paths (OOS Sharpe 5/50/95%), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Quote that verdict and its reasons.',
       'Report the deflated / out-of-sample numbers, not the in-sample best. Long equity curves are downsampled.',
     ].join(' '),
     {
-      mode: z.enum(['backtest', 'optimize', 'walkforward', 'portfolio', 'portfolio-optimize', 'portfolio-walkforward']).default('backtest'),
+      mode: z.enum(['backtest', 'optimize', 'walkforward', 'cpcv', 'portfolio', 'portfolio-optimize', 'portfolio-walkforward']).default('backtest'),
       strategy: z.string(),
       symbol: z.string().optional(),
       universe: z.string().optional(),
@@ -208,6 +209,8 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       optimize: z.array(z.string()).optional().describe('parameter names to search'),
       objective: z.enum(['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor']).optional(),
       folds: z.number().int().optional(),
+      groups: z.number().int().min(3).max(12).optional().describe('cpcv: N groups (default 6)'),
+      testGroups: z.number().int().min(1).optional().describe('cpcv: k test groups per split (default 2)'),
       audit: z.boolean().optional().describe('lookahead audit: re-run on truncated history'),
       calibrated: z.boolean().optional().describe('use slippage fitted from real broker fills'),
       perp: z.boolean().optional().describe('crypto as the perpetual swap with real funding history'),

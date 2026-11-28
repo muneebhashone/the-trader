@@ -29,7 +29,7 @@ import {
 } from '@trader/backtest';
 import { dividendsFor, historicalFinancing } from '@trader/data';
 import { type Candle, resolveInstrument, tfSeconds } from '@trader/shared';
-import { conversionSeries, tradedInstrument } from '@trader/backtest';
+import { type CpcvResult, conversionSeries, cpcv, tradedInstrument } from '@trader/backtest';
 const asTraded = (s: string, flags: Flags) => tradedInstrument(s, { perp: !!flags.perp });
 import { STRATEGY_DIR } from '../../apps/server/src/paths.ts';
 import * as repo from '../../apps/server/src/repo.ts';
@@ -64,7 +64,13 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
                                 plateau score (do neighbouring settings also work, or is it a lone spike?).
                                 Objectives: ${OBJECTIVES.join(', ')}.
   walkforward <STRATEGY> <SYMBOL> <tf> [--folds 5] [--oos 0.25] [--anchored]   (+ optimize flags)
-                                Optimise on each window, trade the next unseen one, stitch only unseen results.`;
+                                Optimise on each window, trade the next unseen one, stitch only unseen results.
+  cpcv <STRATEGY> <SYMBOL> <tf> [--groups 6] [--test 2] [--purge 20] [--embargo 0.01] [--max-trials 200]   (+ optimize flags)
+                                The headline edge test. Combinatorial purged cross-validation: every choice of k of N
+                                blocks is a test set, the train-best config is scored on it, and the pieces make
+                                k/N·C(N,k) full out-of-sample paths. Plus PBO (how often the in-sample winner is below
+                                median out of sample), Deflated Sharpe vs the trials ledger, MinBTL and Hansen's SPA,
+                                and one verdict: likely-real | inconclusive | likely-overfit.`;
 
 type Flags = Record<string, string | boolean>;
 
@@ -269,7 +275,8 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
     }
 
     case 'optimize':
-    case 'walkforward': {
+    case 'walkforward':
+    case 'cpcv': {
       const [name, symbol, tf] = strategyArgs(pos, flags);
       if (!name || !symbol) throw new Error(`usage: ${cmd} <STRATEGY> <SYMBOL> <tf>`);
       const strategy = await findStrategy(name, STRATEGY_DIR);
@@ -282,7 +289,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const objective = (flags.objective as Objective | undefined) ?? 'sharpe';
       if (!OBJECTIVES.includes(objective)) throw new Error(`--objective must be one of ${OBJECTIVES.join(', ')}`);
       const size = spaceSize(space);
-      const maxTrials = num(flags, 'max-trials') ?? 2000;
+      const maxTrials = num(flags, 'max-trials') ?? (cmd === 'cpcv' ? 200 : 2000);
       const fin = await financingFor(fetch(), symbol, candles, flags);
       const assets = await loadStrategyAssets(fetch(), strategy, tf, candles);
       const opts = {
@@ -308,6 +315,12 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const range: [number, number] = [candles[0].time, candles[candles.length - 1].time];
       const prior = priorTrials([inst.symbol], tf, ...range);
       if (prior.runs) process.stderr.write(`ledger: ${prior.stats.n} trials in ${prior.runs} earlier run(s) on this data (${prior.strategies.join(', ')}) — the deflation counts them (see \`trader trials\`)\n`);
+      if (cmd === 'cpcv') {
+        const r = cpcv(candles, strategy, { ...opts, minTrades: num(flags, 'min-trades') ?? 10, priorTrials: prior.stats, groups: num(flags, 'groups'), testGroups: num(flags, 'test'), purge: num(flags, 'purge'), embargo: num(flags, 'embargo') });
+        recordTrials([inst.symbol], tf, strategy.name, 'cpcv', ...range, r.trialStats);
+        process.stderr.write('\n');
+        return (out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, warnings }, () => console.log(formatCpcv(r))), true);
+      }
       if (cmd === 'optimize') {
         const o = optimize(candles, strategy, { ...opts, priorTrials: prior.stats });
         recordTrials([inst.symbol], tf, strategy.name, 'optimize', ...range, o.trialStats);
@@ -341,4 +354,24 @@ export async function backtestFromArgs(pos: string[], flags: Flags, fetch: Candl
   const result = runBacktest(candles, strategy, { symbol: inst.symbol, tf, params: parseSet(flags.set), inst: fin.inst, financing: fin.financing, fx: fin.fx, assets, dividends: fin.dividends, config: configFrom(flags) });
   result.warnings.push(...warnings);
   return result;
+}
+
+export function formatCpcv(r: CpcvResult): string {
+  const h = r.headline;
+  const pct = (x: number | null | undefined) => (x === null || x === undefined ? 'n/a' : `${(x * 100).toFixed(0)}%`);
+  const lines = [
+    `CPCV  ${r.configs} configs traded (of ${r.gridSize} in the grid) · ${r.bars} bars · N=${r.groups}, k=${r.testGroups}: ${r.splits} splits, ${r.pathSharpes.length} OOS paths`,
+    `  OOS Sharpe (ann.)  median ${r.oosSharpe.p50.toFixed(2)}   5% ${r.oosSharpe.p5.toFixed(2)}   95% ${r.oosSharpe.p95.toFixed(2)}   paths: ${r.pathSharpes.map((x) => x.toFixed(2)).join(' ')}`,
+    `  PBO                ${pct(r.pbo?.pbo)}${r.pbo ? `   degradation slope ${r.pbo.degradationSlope.toFixed(2)}   P(OOS loss) ${pct(r.pbo.probLoss)}   (${r.pbo.combinations} CSCV splits)` : ''}`,
+    `  Deflated Sharpe    ${pct(r.deflatedSharpe)}   best full-sample SR ${r.best?.sharpe.toFixed(2) ?? 'n/a'} vs luck ${r.luckSharpe.toFixed(2)} over ${r.cumulativeTrials} trials`,
+    r.minBtl ? `  MinBTL             ${r.minBtl.years.toFixed(1)} years needed, ${r.minBtl.haveYears.toFixed(1)} available ${r.minBtl.ok ? '✓' : '✗'}` : '  MinBTL             n/a (best Sharpe ≤ 0)',
+    r.spa ? `  Hansen SPA         p = ${r.spa.pValue.toFixed(3)} (bounds ${r.spa.pLower.toFixed(3)}…${r.spa.pUpper.toFixed(3)}) for "some config beats cash"` : '',
+    r.vsHold ? `  vs buy & hold      hold Sharpe ${r.vsHold.holdSharpe.toFixed(2)}${r.vsHold.spaPValue !== null ? `   SPA vs hold p = ${r.vsHold.spaPValue.toFixed(3)}` : ''}   ${r.vsHold.beats ? 'beats holding ✓' : 'does not beat holding ✗'}` : '',
+    `  Most chosen        ${r.chosen.slice(0, 3).map((c) => `${JSON.stringify(c.params)} ×${c.times}`).join('  ')}`,
+    '',
+    `VERDICT: ${h.verdict.toUpperCase()}`,
+    ...h.reasons.map((x) => `  - ${x}`),
+  ];
+  const i = lines.findIndex((l) => l.startsWith('VERDICT'));
+  return [...lines.slice(0, i).filter((l) => l !== ''), '', ...lines.slice(i)].join('\n');
 }

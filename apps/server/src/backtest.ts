@@ -35,7 +35,7 @@ export interface FinancingPayload {
 }
 
 export interface BacktestJob {
-  mode: 'backtest' | 'optimize' | 'walkforward' | 'portfolio' | 'portfolio-optimize' | 'portfolio-walkforward';
+  mode: 'backtest' | 'optimize' | 'walkforward' | 'cpcv' | 'portfolio' | 'portfolio-optimize' | 'portfolio-walkforward';
   /** portfolio modes: candles per symbol */
   universe?: Record<string, Candle[]>;
   instruments?: Record<string, Instrument>;
@@ -64,6 +64,11 @@ export interface BacktestJob {
   folds?: number;
   oosFraction?: number;
   anchored?: boolean;
+  /** cpcv: N groups, k test groups, purge bars, embargo fraction */
+  groups?: number;
+  testGroups?: number;
+  purge?: number;
+  embargo?: number;
   /** multiple-testing ledger: trials already run on this data */
   priorTrials?: TrialStats;
   /** point-in-time universe membership (intervals, structured-clone safe) */
@@ -98,6 +103,11 @@ export interface BacktestRequest {
   folds?: number;
   oosFraction?: number;
   anchored?: boolean;
+  /** cpcv mode: groups N (6), test groups k (2), purge bars (20), embargo fraction (0.01) */
+  groups?: number;
+  testGroups?: number;
+  purge?: number;
+  embargo?: number;
 }
 
 export class BacktestService {
@@ -320,10 +330,14 @@ export class BacktestService {
       objective: req.objective,
       minTrades: req.minTrades,
       maxDrawdown: req.maxDrawdown,
-      maxTrials: Math.min(req.maxTrials ?? 1000, 5000),
+      maxTrials: mode === 'cpcv' ? Math.min(req.maxTrials ?? 200, 500) : Math.min(req.maxTrials ?? 1000, 5000),
       folds: req.folds,
       oosFraction: req.oosFraction,
       anchored: req.anchored,
+      groups: req.groups,
+      testGroups: req.testGroups,
+      purge: req.purge,
+      embargo: req.embargo,
     };
     const range: [number, number] = [candles[0].time, candles[candles.length - 1].time];
     if (mode !== 'backtest') job.priorTrials = priorTrials([inst.symbol], tf, ...range).stats;
