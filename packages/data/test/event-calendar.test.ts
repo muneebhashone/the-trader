@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetYahooSession } from '../src/derivatives.ts';
-import { deribitExpirySeconds, deribitTenor, eventCalendar, parseBeaSchedule, parseDeribitInstruments, parseFredCalendarPage, parseFredReleaseDates, staticMacroInstants } from '../src/event-calendar.ts';
+import { deribitExpirySeconds, deribitTenor, eventCalendar, parseBeaSchedule, parseDeribitAnnouncements, parseDeribitInstruments, parseFredCalendarPage, parseFredReleaseDates, parseTokenUnlocks, staticMacroInstants } from '../src/event-calendar.ts';
 
 const t = (s: string) => Date.parse(s) / 1000;
 const ics = `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20261210T083000\r\nSUMMARY:Consumer Price Index\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20261204T133000Z\r\nSUMMARY:Employment Situation\r\nEND:VEVENT\r\nEND:VCALENDAR`;
 const bea = `<th>Year 2026</th><tr><td><div class="release-date">December 23</div><small class="text-muted">8:30 AM</small></td><td class="release-title views-field">Personal Income and Outlays, November 2026</td></tr><tr><td><div class="release-date">December 23</div><small class="text-muted">8:30 AM</small></td><td class="release-title views-field">GDP (Third Estimate), 3rd Quarter 2026</td></tr>`;
 const from = t('2026-12-01T00:00:00Z'), to = t('2026-12-31T23:59:59Z');
 const OPEC_WARN = 'OPEC fallback does not cover the entire requested period.';
+const ANN_WARN = 'Deribit announcements unavailable: HTTP 404.';
+const UNLOCK_WARN = 'Token unlocks unavailable: HTTP 404.';
+const OFFLINE_WARNINGS = [OPEC_WARN, ANN_WARN, UNLOCK_WARN];
 let fredKey: string | undefined;
 beforeEach(() => {
   fredKey = process.env.FRED_API_KEY;
@@ -49,7 +52,7 @@ describe('eventCalendar', () => {
     expect(result.coverage.find((c) => c.source.includes('get_instruments'))?.status).toBe('fallback');
     expect(result.coverage.find((c) => c.source.includes('bls.ics'))?.status).toBe('answered');
     expect((seen.find((x) => x.url.includes('bls.ics'))?.init?.headers as Record<string, string>)['User-Agent']).toContain('Mozilla/5.0');
-    expect(result.warnings).toEqual([OPEC_WARN]);
+    expect(result.warnings).toEqual(OFFLINE_WARNINGS);
   });
   it('reports outages and uses only labelled dated fallbacks', async () => {
     const f = async () => new Response('denied', { status: 403 });
@@ -85,7 +88,7 @@ describe('eventCalendar', () => {
     expect(dec.coverage.find((c) => c.source.includes('boj.or.jp'))).toMatchObject({ status: 'fallback' });
     expect(dec.coverage.find((c) => c.source.includes('ecb.europa.eu'))).toMatchObject({ status: 'fallback' });
     expect(dec.coverage.find((c) => c.source.includes('bankofengland.co.uk'))).toMatchObject({ status: 'fallback' });
-    expect(dec.warnings).toEqual([OPEC_WARN]);
+    expect(dec.warnings).toEqual(OFFLINE_WARNINGS);
 
     const july = await eventCalendar({ from: t('2026-07-01T00:00:00Z'), to: t('2026-07-31T23:59:59Z'), symbols: [] }, f);
     expect(july.events.find((e) => e.kind === 'boe')?.time).toBe(t('2026-07-30T11:00:00Z'));
@@ -275,6 +278,69 @@ describe('eventCalendar', () => {
     expect(meeting[0]).toMatchObject({ iso: '2027-10-27T00:00:00.000Z', local: '2027-10-27 00:00 UTC', estimated: false });
     expect(meeting[0].estimated).toBe(false);
     expect(meeting[0].title).toContain('no policy decision scheduled');
+  });
+
+  it('parses Deribit announcements and the NinjaTools unlock table, and lists only verified index closes', async () => {
+    const pub = Date.parse('2026-12-02T15:00:00Z');
+    const parsed = parseDeribitAnnouncements({
+      result: [
+        { title: 'New BTC option listings', body: '<p>Weekly options listed</p>', important: true, publication_timestamp: pub },
+        { title: 'Scheduled maintenance', body: 'Trading venue maintenance', important: false, publication_timestamp: pub + 86400000 },
+        { title: 'Office hours', body: '<p>Support is closed</p>', important: false, publication_timestamp: pub },
+      ],
+    });
+    expect(parsed.map((e) => e.title)).toEqual(['New BTC option listings', 'Scheduled maintenance']);
+    expect(parsed[0]).toMatchObject({ kind: 'crypto-announcement', time: pub / 1000, importance: 'high', estimated: false });
+    expect(parsed[1].importance).toBe('medium');
+    expect(() => parseDeribitAnnouncements({ error: 'nope' })).toThrow(/invalid Deribit/);
+
+    const html = `<table><tr><th>Date (UTC)</th><th>Tokens</th><th>Value</th><th>% of circulating</th><th>Category</th><th>Type</th></tr>
+      <tr><td>28 Nov 2026 WAL</td><td>1000000</td><td>$1.2M</td><td>2%</td><td>Team</td><td>Cliff</td></tr>
+      <tr><td>01 Dec 2026 ARB</td><td>500</td><td>$0.4M</td><td>0.1%</td><td>Investor</td><td>Linear</td></tr>
+      <tr><td>15 Jan 2027 OP</td><td>10</td><td>$1</td><td>1%</td><td>Ecosystem</td><td>Cliff</td></tr></table>
+      <p>data as of 28 Nov, 12:42 UTC · Source: DefiLlama emissions data</p>`;
+    const unlocks = parseTokenUnlocks(html);
+    expect(unlocks.map((e) => e.symbol)).toEqual(['WAL', 'ARB', 'OP']);
+    expect(unlocks[0]).toMatchObject({ kind: 'token-unlock', time: t('2026-11-28T00:00:00Z'), estimated: false, asOf: '28 Nov, 12:42 UTC' });
+    expect(unlocks[0].title).toContain('Cliff');
+    expect(() => parseTokenUnlocks('<p>no table</p>')).toThrow(/no table/);
+
+    const f = async (url: string) => {
+      if (url.includes('get_announcements')) return Response.json({ result: [{ title: 'ETH settlement change', body: 'settlement currency', important: true, publication_timestamp: pub }] });
+      if (url.includes('ninjatools.io')) return new Response(html);
+      return new Response('no', { status: 404 });
+    };
+    const cal = await eventCalendar({ from: t('2026-09-01T00:00:00Z'), to: t('2026-12-31T23:59:59Z'), symbols: [] }, f);
+    const ann = cal.events.find((e) => e.kind === 'crypto-announcement');
+    expect(ann).toMatchObject({ title: 'ETH settlement change', iso: '2026-12-02T15:00:00.000Z', local: '2026-12-02 15:00 UTC', estimated: false, importance: 'high' });
+    const listed = cal.events.filter((e) => e.kind === 'token-unlock').map((e) => e.symbol);
+    expect(listed).toEqual(['WAL', 'ARB']);
+    expect(cal.coverage.find((c) => c.source.includes('ninjatools.io'))?.detail).toMatch(/subset/);
+    expect(cal.coverage.find((c) => c.source.includes('ninjatools.io'))?.detail).toMatch(/402/);
+    const idx = cal.events.filter((e) => e.kind === 'index-rebalance');
+    const by = (needle: string) => idx.find((e) => e.title.startsWith(needle));
+    expect(by('MSCI')).toMatchObject({ local: '2026-11-30 16:00 America/New_York', estimated: false, asOf: '2026-11-29', importance: 'high' });
+    expect(by('MSCI')?.title).toContain('effective at the open of 2026-12-01');
+    expect(by('MSCI')?.title).toContain('announced 2026-11-11');
+    expect(by('MSCI')?.title).toContain('cash-close convention');
+    const ftse = idx.filter((e) => e.title.startsWith('FTSE'));
+    expect(ftse.map((e) => e.local)).toEqual(['2026-09-18 16:00 America/New_York', '2026-12-18 16:00 America/New_York']);
+    expect(ftse[1].title).toContain('effective at the open of 2026-12-21');
+    const sp = idx.filter((e) => e.title.startsWith('S&P'));
+    expect(sp).toHaveLength(1);
+    expect(sp[0].local).toBe('2026-09-18 16:00 America/New_York');
+    expect(sp[0].title).toContain('effective at the open of 2026-09-21');
+    expect(idx.some((e) => /Russell US reconstitution/i.test(e.title))).toBe(false);
+    expect(cal.coverage.find((c) => c.source.includes('ir_dates.csv'))).toMatchObject({ status: 'fallback' });
+    expect(cal.coverage.find((c) => c.source.includes('ftse-faq-document-geis-2026'))?.detail).toMatch(/No 2027/);
+    expect(cal.coverage.find((c) => c.source.includes('press.spglobal.com'))?.detail).toMatch(/not verified and was not added/);
+    expect(cal.warnings).not.toContain(ANN_WARN);
+    expect(cal.warnings).not.toContain(UNLOCK_WARN);
+
+    const y2027 = await eventCalendar({ from: t('2027-02-20T00:00:00Z'), to: t('2027-03-05T23:59:59Z'), symbols: [] }, async () => new Response('no', { status: 404 }));
+    const later = y2027.events.filter((e) => e.kind === 'index-rebalance');
+    expect(later.some((e) => e.title.startsWith('FTSE') || e.title.startsWith('S&P'))).toBe(false);
+    expect(later.some((e) => e.title.includes('effective at the open of 2027-03-01'))).toBe(true);
   });
 });
 

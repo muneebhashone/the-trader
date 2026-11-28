@@ -5,11 +5,20 @@ description: Options and futures desk in The Trader. Use when the user asks abou
 
 # Options desk
 
+## Folders
+
+Say both paths in the first lines of the reply.
+
+- The server scores calls from `desk_snapshot.deskDir`. Write `calls.json`, `views.json`, `lessons.md`, `macro.md` and dossiers there.
+- Reports stay in the project folder `bridge/desk/reports/`.
+- When the snapshot has no `deskDir`, resolve the folder the same way the server does: `TRADER_ROOT` if it is set, otherwise this repo when `.claude/skills/trading-coach/desk` already contains `lessons.md` or `calls.json`, otherwise `CLAUDE_PLUGIN_DATA`, otherwise `~/.the-trader`. Use that legacy desk when those files exist; otherwise use `<root>/bridge/desk`.
+- If that path and `deskDir` differ, write calls and views to `deskDir` and say so.
+
 Data: Deribit (BTC, ETH, SOL, XRP; real-time, Black-76) and Yahoo (US stocks/ETFs; delayed, IVs re-solved from mids). Equity options are American: priced with Barone-Adesi–Whaley, or a Leisen–Reimer tree when a discrete dividend falls before expiry. Say which model priced each leg, and say when a quote is delayed or stale.
 
 ## Read the market first
-1. `deriv_surface <root>`: ATM IV per expiry, 25Δ risk reversal (skew direction) and butterfly (wings), term-structure slope, expected move to each expiry.
-2. Realised vs implied: `market_bars` daily, compute 20-day realised vol; IV − RV is the variance premium you'd be selling or paying.
+1. `deriv_surface <root>`: ATM IV per expiry, 25Δ risk reversal (skew direction) and butterfly (wings), term-structure slope, expected move to each expiry. `excluded` is how many smile points were `suspect: true` and left out of those numbers. Quote the reason when you use that expiry. `deriv_chain` carries the same summary.
+2. Realised vs implied is on `deriv_surface` (and `deriv_chain`): `realized.rv10`, `rv20`, `rv60` are close-to-close and annualised, `parkinson20` is the high/low estimator, and `ivRv` is ATM 30-day IV minus RV20. Cite `realized.source`, `realized.asOf` and `realized.annualization` (365 for crypto, 252 for equities). A null window means the daily bars were short. Use `market_bars` only when `realized.unavailable` is set.
 3. `deriv_curve <root>`: basis and annualised carry. Contango vs backwardation, and whether the perp funds positive.
 
 ## Express the view

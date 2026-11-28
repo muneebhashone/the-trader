@@ -18,6 +18,8 @@ export interface BoardPrint {
   /** ISO time of the print */
   asOf?: string | null;
   unit?: string;
+  /** Feed the board priced this row from, e.g. `tradingview OANDA:XAUUSD`. */
+  feed?: string;
 }
 
 export interface DeskContradiction {
