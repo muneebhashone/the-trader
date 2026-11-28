@@ -106,9 +106,9 @@ export async function derivCommand(cmd: string, pos: string[], flags: Flags, out
       if (!s) throw new Error('no IVs for that expiry');
       return (
         out(s, () => {
-          console.log(`${c.root} smile ${ymd(exp)} (${s.days.toFixed(0)} days), forward ${num(s.forward)}: ATM ${pct(s.atmIv)}, 25Δ RR ${pct(s.rr25)}${s.rr25 !== null ? (s.rr25 < 0 ? ' (puts richer — downside fear)' : ' (calls richer — upside chase)') : ''}, 25Δ BF ${pct(s.bf25)}\n`);
+          console.log(`${c.root} smile ${ymd(exp)} (${s.days.toFixed(0)} days), forward ${num(s.forward)}: ATM ${pct(s.atmIv)}, 25Δ RR ${pct(s.rr25)}${s.rr25 !== null ? (s.rr25 < 0 ? ' (puts richer — downside fear)' : ' (calls richer — upside chase)') : ''}, 25Δ BF ${pct(s.bf25)}${s.excluded ? ` · ${s.excluded} suspect point(s) left out of ATM, 25Δ and the expected move` : ''}\n`);
           const max = Math.max(...s.points.map((p) => p.iv));
-          for (const p of s.points) console.log(`${String(p.strike).padStart(10)} ${p.type === 'call' ? 'C' : 'P'} ${pct(p.logMoneyness, 0).padStart(6)}  ${pct(p.iv).padStart(6)}  ${'█'.repeat(Math.round((p.iv / max) * 40))}`);
+          for (const p of s.points) console.log(`${String(p.strike).padStart(10)} ${p.type === 'call' ? 'C' : 'P'} ${pct(p.logMoneyness, 0).padStart(6)}  ${pct(p.iv).padStart(6)}  ${'█'.repeat(Math.round((p.iv / max) * 40))}${p.suspect ? '  suspect' : ''}`);
         }),
         true
       );
@@ -122,7 +122,7 @@ export async function derivCommand(cmd: string, pos: string[], flags: Flags, out
         out(v, () => {
           console.log(`${c.root} implied-vol surface (${c.source}); columns are ln(K/F)\n`);
           console.log('expiry       days ' + v.moneyness.map((m) => `${m > 0 ? '+' : ''}${(m * 100).toFixed(0)}%`.padStart(6)).join(''));
-          for (const r of v.rows) console.log(`${ymd(r.expiry)} ${r.days.toFixed(0).padStart(6)} ` + r.iv.map((x) => (x === null ? '     ·' : pct(x, 0).padStart(6))).join(''));
+          for (const r of v.rows) console.log(`${ymd(r.expiry)} ${r.days.toFixed(0).padStart(6)} ` + r.iv.map((x) => (x === null ? '     ·' : pct(x, 0).padStart(6))).join('') + (r.excluded ? `  excluded ${r.excluded}` : ''));
         }),
         true
       );

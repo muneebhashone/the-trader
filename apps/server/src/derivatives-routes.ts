@@ -5,7 +5,7 @@
 import type { FastifyInstance } from 'fastify';
 import { deribitSettlement, estimatedNextDividend, futuresCurve, optionChain } from '@trader/data';
 import { OptionsBook, OrderError, type OptionsState } from '@trader/engine';
-import { type FuturesQuote, type OptionContract, type OptionQuote, buildSmile, parseLegs, parseOption, payoff, termSummary, volSurface } from '@trader/shared';
+import { type FuturesQuote, type OptionContract, type OptionQuote, buildSmile, parseLegs, parseOption, payoff, realizedVol, termSummary, volSurface } from '@trader/shared';
 import { chainPageAsked, pageChainQuotes, readChainPage } from './chain-page.ts';
 import type { MarketHub } from '@trader/data';
 import type { BrokerManager } from './brokers.ts';
@@ -22,6 +22,19 @@ export interface DerivativesDeps {
 }
 
 const ymd = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
+
+/** Daily bars of the underlying. A failed read leaves the RV fields null and does not fail the chain. Crypto bars include weekends, so they annualise by 365. */
+async function realizedFor(hub: MarketHub, c: Chain, now: number) {
+  const term = termSummary(c.quotes, now, c.rate);
+  const underlying = c.quotes[0]?.contract.underlying || (c.source === 'deribit' ? `${c.root}USDT` : c.root);
+  const annualization = c.source === 'deribit' ? 365 : 252;
+  try {
+    const { candles, source } = await hub.getCandles(underlying, '1d', { limit: 90 });
+    return realizedVol({ candles, smiles: term, annualization, source });
+  } catch (e) {
+    return realizedVol({ candles: [], smiles: term, annualization, source: null, unavailable: (e as Error).message });
+  }
+}
 
 export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
   // ------------------------------------------------------------ market data caches
@@ -136,6 +149,7 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     if (want === undefined) throw new OrderError(`no expiry ${req.query.expiry ?? ''} for ${c.root}`);
     const quotes = c.quotes.filter((q) => q.contract.expiry === want);
     const smile = buildSmile(c.quotes, want, now, c.rate);
+    const realized = await realizedFor(d.hub, c, now);
     const body = {
       root: c.root,
       source: c.source,
@@ -147,6 +161,7 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
       expiries,
       term: termSummary(c.quotes, now, c.rate),
       smile,
+      realized,
       quotes,
     };
     // The panel asks for the whole expiry. deriv_chain sends pct/page/limit/fields and gets one page.
@@ -161,7 +176,8 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     const c = await chain(String(req.query.root ?? 'BTC'));
     const now = Date.now() / 1000;
     // Same term summary the chain returns, so ATM IV, 25Δ RR, 25Δ BF and the expected move agree.
-    return { root: c.root, source: c.source, spot: c.spot, term: termSummary(c.quotes, now, c.rate), ...volSurface(c.quotes, now, undefined, c.rate) };
+    const term = termSummary(c.quotes, now, c.rate);
+    return { root: c.root, source: c.source, spot: c.spot, term, realized: await realizedFor(d.hub, c, now), ...volSurface(c.quotes, now, undefined, c.rate) };
   });
   app.get('/api/futures/curve', async (req: any) => ({ root: String(req.query.root ?? 'BTC').toUpperCase(), curve: await curve(String(req.query.root ?? 'BTC')) }));
   app.post('/api/options/payoff', async (req: any) => {

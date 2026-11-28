@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { macroSnapshot, staticMacroInstants, type MarketHub } from '@trader/data';
-import { deadlineEnd, deskContradictions, scoreCall, scorecard, type BoardPrint, type CallScore, type DeskCall, type DeskContradiction, type DeskView } from '@trader/shared';
+import { MACRO_SYMBOLS, macroSnapshot, staticMacroInstants, type MarketHub } from '@trader/data';
+import { compareFeeds, deadlineEnd, describeScoringFeed, deskContradictions, resolveInstrument, scoreCall, scorecard, type BoardPrint, type CallScore, type DeskCall, type DeskContradiction, type DeskView, type FeedCompare } from '@trader/shared';
 import { DESK_DIR } from './paths.ts';
 
 export const CALLS_FILE = path.join(DESK_DIR, 'calls.json');
@@ -19,14 +19,25 @@ export const loadCalls = () => readJson<DeskCall[]>(CALLS_FILE, []);
 export const loadViews = () => readJson<DeskView[]>(VIEWS_FILE, []);
 
 export type ScoredCall = DeskCall & { score: CallScore };
+/** Scored call plus the provider id of the candles. Null when the call was not re-fetched. */
+type ScoredLive = ScoredCall & { scoringSource: string | null };
+
+/** Feed the macro board (or the instrument's TradingView symbol) uses for this name. */
+export function boardFeedFor(symbol: string): string | null {
+  const inst = resolveInstrument(symbol);
+  const macro = MACRO_SYMBOLS.find((m) => m.key.toUpperCase() === inst.symbol || m.tv === inst.sources.tradingview);
+  if (macro) return `tradingview ${macro.tv}`;
+  if (inst.sources.tradingview) return `tradingview ${inst.sources.tradingview}`;
+  return null;
+}
 
 /** Score every call against real candles. Resolved calls keep their stored result (scores never change after the fact). */
-export async function scoreAll(hub: MarketHub, calls = loadCalls()): Promise<ScoredCall[]> {
+export async function scoreAll(hub: MarketHub, calls = loadCalls()): Promise<ScoredLive[]> {
   const now = Math.floor(Date.now() / 1000);
-  const out: ScoredCall[] = [];
+  const out: ScoredLive[] = [];
   for (const call of calls) {
     if (call.status && call.status !== 'open') {
-      out.push({ ...call, score: { status: call.status, resolvedAt: call.resolvedAt, resolution: call.resolution ?? '' } });
+      out.push({ ...call, score: { status: call.status, resolvedAt: call.resolvedAt, resolution: call.resolution ?? '' }, scoringSource: null });
       continue;
     }
     const from = Math.floor(Date.parse(call.made) / 1000);
@@ -34,12 +45,13 @@ export async function scoreAll(hub: MarketHub, calls = loadCalls()): Promise<Sco
     const span = Math.max(1, Math.ceil((to - from) / 3600) + 2);
     try {
       const [hourly, daily] = await Promise.all([
-        call.kind === 'touch' ? hub.getCandles(call.symbol, '1h', { from, limit: span }).then((r) => r.candles) : Promise.resolve([]),
-        call.kind !== 'touch' ? hub.getCandles(call.symbol, '1d', { from: from - 86400, limit: Math.ceil(span / 24) + 3 }).then((r) => r.candles) : Promise.resolve([]),
+        call.kind === 'touch' ? hub.getCandles(call.symbol, '1h', { from, limit: span }) : Promise.resolve(null),
+        call.kind !== 'touch' ? hub.getCandles(call.symbol, '1d', { from: from - 86400, limit: Math.ceil(span / 24) + 3 }) : Promise.resolve(null),
       ]);
-      out.push({ ...call, score: scoreCall(call, { hourly, daily }, now) });
+      const scoringSource = (call.kind === 'touch' ? hourly?.source : daily?.source) ?? null;
+      out.push({ ...call, score: scoreCall(call, { hourly: hourly?.candles ?? [], daily: daily?.candles ?? [] }, now), scoringSource });
     } catch (e) {
-      out.push({ ...call, score: { status: 'open', resolution: `no data: ${(e as Error).message}` } });
+      out.push({ ...call, score: { status: 'open', resolution: `no data: ${(e as Error).message}` }, scoringSource: null });
     }
   }
   return out;
@@ -76,7 +88,7 @@ async function loadBoard(hub: MarketHub): Promise<BoardPrint[]> {
         for (const r of m.rows) {
           if (r.last == null || !Number.isFinite(r.last)) continue;
           const asOf = r.ageSec != null ? new Date((m.time - r.ageSec) * 1000).toISOString() : new Date(m.time * 1000).toISOString();
-          out.push({ key: r.key, last: r.last, asOf, unit: r.unit });
+          out.push({ key: r.key, last: r.last, asOf, unit: r.unit, feed: `tradingview ${r.tv}` });
         }
       }
     } catch { /* no board */ }
@@ -89,12 +101,20 @@ async function loadBoard(hub: MarketHub): Promise<BoardPrint[]> {
   return out;
 }
 
+function feedsFor(call: ScoredLive): FeedCompare {
+  const stored = !!(call.status && call.status !== 'open');
+  const scoring = stored ? null : describeScoringFeed(call.scoringSource, call.symbol);
+  const failed = !stored && call.scoringSource == null && call.score.resolution.startsWith('no data');
+  return compareFeeds(scoring, boardFeedFor(call.symbol), { resolved: stored, failed });
+}
+
 export async function deskSnapshot(hub: MarketHub) {
-  const [calls, board] = await Promise.all([scoreAll(hub), loadBoard(hub).catch(() => [] as BoardPrint[])]);
+  const [scored, board] = await Promise.all([scoreAll(hub), loadBoard(hub).catch(() => [] as BoardPrint[])]);
+  const calls = scored.map(({ scoringSource: _source, ...call }) => ({ ...call, feeds: feedsFor({ ...call, scoringSource: _source }) }));
   const views = loadViews();
   const effective = calls.map((c) => ({ ...c, status: c.score.status }));
   let contradictions: DeskContradiction[] = [];
   try { contradictions = deskContradictions({ views, calls: effective, board, events: staticMacroInstants(), zone: 'Asia/Karachi' }); }
   catch { /* a bad sentence must not take down the snapshot */ }
-  return { views, calls, scorecard: scorecard(effective), contradictions };
+  return { deskDir: DESK_DIR, views, calls, scorecard: scorecard(effective), contradictions };
 }

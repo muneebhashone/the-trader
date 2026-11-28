@@ -101,6 +101,11 @@ if (desk?.calls) {
   const due = open.filter((c) => c.deadline && Date.parse(c.deadline) - Date.now() < 2 * 86400_000);
   if (open.length) lines.push(`Desk: ${open.length} open call(s)${due.length ? `, ${due.length} due within 48h: ${due.map((c) => c.symbol ?? c.id).join(', ')}` : ''}.${desk.scorecard?.brier != null ? ` Track record: ${desk.scorecard.hits}/${desk.scorecard.resolved} hits, Brier ${desk.scorecard.brier.toFixed(3)}${desk.scorecard.resolved < 30 ? ` (only ${desk.scorecard.resolved} resolved: too few to call it skill or its absence)` : ''}.` : ''}`);
 }
+lines.push(`Desk folder the server scores calls from: ${desk?.deskDir ?? coachDesk}.`);
+if (Array.isArray(desk?.calls)) {
+  const mismatched = desk.calls.filter((c) => c.feeds?.mismatch);
+  if (mismatched.length) lines.push(`Feed mismatch: ${mismatched.map((c) => `${c.symbol} scored on ${c.feeds.scoring} vs board ${c.feeds.board}`).join('; ')}. Different venues can differ by spread or basis.`);
+}
 if (Array.isArray(desk?.contradictions) && desk.contradictions.length) {
   const bits = desk.contradictions.map((c) => {
     const where = [c.file, c.view].filter(Boolean).join(' ');

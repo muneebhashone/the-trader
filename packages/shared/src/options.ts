@@ -322,6 +322,10 @@ export interface SmilePoint {
   askIv: number | null;
   type: OptionType;
   delta: number;
+  /** Set when the point is left out of ATM, 25Δ and the expected move. The point stays on the smile. */
+  suspect?: true;
+  /** Why `suspect` was set. */
+  reason?: string;
 }
 
 export interface Smile {
@@ -335,6 +339,8 @@ export interface Smile {
   bf25: number | null;
   /** 1σ move to expiry as a fraction of the forward: ATM IV × √(days/365). Null when ATM IV is missing. */
   expectedMove: number | null;
+  /** Suspect points left out of ATM, 25Δ RR, 25Δ BF and the expected move. Zero on a clean smile. */
+  excluded: number;
   points: SmilePoint[];
 }
 
@@ -357,7 +363,77 @@ function interp(xs: number[], ys: number[], x: number): number | null {
   return ys[ys.length - 1];
 }
 
-/** Smile for one expiry from a chain (OTM options only, as dealers quote it). */
+/**
+ * Flag an interior quote that cannot sit on a local smile.
+ * Endpoints are left alone: a convex wing is not a bad print, and extrapolating through a bad middle would flag the good wing.
+ * Pass 1 uses the immediate neighbours. Pass 2 repeats against the nearest still-clean neighbours, so two adjacent bad prints both go.
+ * A point is a spike only when it sits outside the neighbour IV band and is more than max(0.15, 25% of the fit) away from the
+ * straight line in log-moneyness. A 1-vol-point bump stays. Call prices (Black-76, b = 0) must stay convex in strike.
+ */
+function markSuspectPoints(pts: SmilePoint[], forward: number, T: number, r: number): number {
+  const n = pts.length;
+  if (n < 3 || !(T > 0) || !(forward > 0)) return 0;
+  const reasons: (string | undefined)[] = new Array(n);
+  const bad = new Array<boolean>(n).fill(false);
+  const spike = (i: number, left: number, right: number): string | null => {
+    const x0 = pts[left].logMoneyness;
+    const x1 = pts[right].logMoneyness;
+    const y0 = pts[left].iv;
+    const y1 = pts[right].iv;
+    const w = x1 === x0 ? 0 : (pts[i].logMoneyness - x0) / (x1 - x0);
+    const fit = y0 + w * (y1 - y0);
+    const iv = pts[i].iv;
+    const outside = iv < Math.min(y0, y1) - 1e-9 || iv > Math.max(y0, y1) + 1e-9;
+    const abs = Math.abs(iv - fit);
+    if (!outside || !(abs > Math.max(0.15, 0.25 * Math.abs(fit)))) return null;
+    return `IV ${(iv * 100).toFixed(1)}% is ${abs.toFixed(3)} from the local fit ${(fit * 100).toFixed(1)}% (neighbours ${(y0 * 100).toFixed(1)}% and ${(y1 * 100).toFixed(1)}%)`;
+  };
+  for (let i = 1; i < n - 1; i++) {
+    const msg = spike(i, i - 1, i + 1);
+    if (msg) { bad[i] = true; reasons[i] = msg; }
+  }
+  const floor = -Math.max(1e-6, 1e-4 * forward);
+  for (let i = 1; i < n - 1; i++) {
+    // A spike next door makes a good quote look non-convex. Check the triple only when both neighbours are still clean.
+    if (bad[i - 1] || bad[i + 1]) continue;
+    const k0 = pts[i - 1].strike, k1 = pts[i].strike, k2 = pts[i + 1].strike;
+    if (!(k2 > k1 && k1 > k0)) continue;
+    const lambda = (k2 - k1) / (k2 - k0);
+    let residual: number;
+    try {
+      const price = (p: SmilePoint) => bsm({ S: forward, K: p.strike, T, r, b: 0, sigma: p.iv, type: 'call' }).price;
+      residual = lambda * price(pts[i - 1]) + (1 - lambda) * price(pts[i + 1]) - price(pts[i]);
+    } catch { continue; }
+    if (residual < floor) {
+      const msg = `call prices are not convex in strike (butterfly ${residual.toExponential(2)}, floor ${floor.toExponential(2)})`;
+      bad[i] = true;
+      reasons[i] = reasons[i] ? `${reasons[i]}; ${msg}` : msg;
+    }
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let i = 1; i < n - 1; i++) {
+      if (bad[i]) continue;
+      let left = -1, right = -1;
+      for (let j = i - 1; j >= 0; j--) if (!bad[j]) { left = j; break; }
+      for (let j = i + 1; j < n; j++) if (!bad[j]) { right = j; break; }
+      if (left < 0 || right < 0 || (left === i - 1 && right === i + 1)) continue;
+      const msg = spike(i, left, right);
+      if (msg) { bad[i] = true; reasons[i] = msg; changed = true; }
+    }
+  }
+  let excluded = 0;
+  for (let i = 0; i < n; i++) {
+    if (!bad[i]) continue;
+    pts[i].suspect = true;
+    pts[i].reason = reasons[i];
+    excluded++;
+  }
+  return excluded;
+}
+
+/** Smile for one expiry from a chain (OTM options only, as dealers quote it). Suspect points stay listed and are left out of the summary. */
 export function buildSmile(quotes: OptionQuote[], expiry: number, now: number, r = 0): Smile | null {
   const qs = quotes.filter((q) => q.contract.expiry === expiry && q.markIv !== null && q.markIv > 0);
   if (!qs.length) return null;
@@ -372,10 +448,12 @@ export function buildSmile(quotes: OptionQuote[], expiry: number, now: number, r
     pts.push({ strike: q.contract.strike, logMoneyness: Math.log(q.contract.strike / forward), iv: q.markIv!, bidIv: q.bidIv, askIv: q.askIv, type: q.contract.type, delta: g?.delta ?? 0 });
   }
   pts.sort((a, c) => a.strike - c.strike);
-  const atmIv = interp(pts.map((p) => p.logMoneyness), pts.map((p) => p.iv), 0);
-  // 25Δ wings: interpolate IV against |delta| on each side
+  const excluded = markSuspectPoints(pts, forward, T, r);
+  const clean = pts.filter((p) => !p.suspect);
+  const atmIv = interp(clean.map((p) => p.logMoneyness), clean.map((p) => p.iv), 0);
+  // 25Δ wings: interpolate IV against |delta| on each side, suspect points omitted
   const wing = (type: OptionType) => {
-    const side = pts.filter((p) => p.type === type).map((p) => ({ d: Math.abs(p.delta), iv: p.iv })).sort((a, c) => a.d - c.d);
+    const side = clean.filter((p) => p.type === type).map((p) => ({ d: Math.abs(p.delta), iv: p.iv })).sort((a, c) => a.d - c.d);
     return interp(side.map((s) => s.d), side.map((s) => s.iv), 0.25);
   };
   const c25 = wing('call');
@@ -389,6 +467,7 @@ export function buildSmile(quotes: OptionQuote[], expiry: number, now: number, r
     rr25: c25 !== null && p25 !== null ? c25 - p25 : null,
     bf25: c25 !== null && p25 !== null && atmIv !== null ? (c25 + p25) / 2 - atmIv : null,
     expectedMove: expectedMove(atmIv, days),
+    excluded,
     points: pts,
   };
 }
@@ -404,21 +483,123 @@ export function termSummary(quotes: OptionQuote[], now: number, r = 0) {
   return termStructure(quotes, now, r).map(({ points, ...s }) => s);
 }
 
-/** IV surface on a fixed log-moneyness grid × expiries (null where the chain has no strikes). */
+/** IV surface on a fixed log-moneyness grid × expiries (null where the chain has no strikes). Suspect points are not interpolated. */
 export function volSurface(quotes: OptionQuote[], now: number, grid = [-0.4, -0.3, -0.2, -0.1, -0.05, 0, 0.05, 0.1, 0.2, 0.3, 0.4], r = 0) {
   const smiles = termStructure(quotes, now, r);
   return {
     moneyness: grid,
-    rows: smiles.map((s) => ({
-      expiry: s.expiry,
-      days: s.days,
-      forward: s.forward,
-      atmIv: s.atmIv,
-      rr25: s.rr25,
-      bf25: s.bf25,
-      expectedMove: s.expectedMove,
-      iv: grid.map((x) => interp(s.points.map((p) => p.logMoneyness), s.points.map((p) => p.iv), x)),
-    })),
+    rows: smiles.map((s) => {
+      const clean = s.points.filter((p) => !p.suspect);
+      return {
+        expiry: s.expiry,
+        days: s.days,
+        forward: s.forward,
+        atmIv: s.atmIv,
+        rr25: s.rr25,
+        bf25: s.bf25,
+        expectedMove: s.expectedMove,
+        excluded: s.excluded,
+        iv: grid.map((x) => interp(clean.map((p) => p.logMoneyness), clean.map((p) => p.iv), x)),
+      };
+    }),
+  };
+}
+
+export interface RealizedVol {
+  /** Close-to-close, zero-mean, annualised. Null when there are not enough closes. */
+  rv10: number | null;
+  rv20: number | null;
+  rv60: number | null;
+  /** Parkinson (high/low) over the last 20 bars. */
+  parkinson20: number | null;
+  /** ATM IV at 30 calendar days, interpolated in total variance. Null when 30 days is more than about 7 days outside the listed expiries. */
+  atm30: number | null;
+  /** ATM 30-day IV minus RV20, both as fractions. Null when either is null. */
+  ivRv: number | null;
+  /** 365 for crypto (daily bars include weekends), 252 for equities. */
+  annualization: 365 | 252;
+  /** Provider id of the daily bars. */
+  source: string | null;
+  /** ISO time of the last bar used. */
+  asOf: string | null;
+  bars: number;
+  /** Set when the bars could not be read. The RV fields stay null. */
+  unavailable?: string;
+}
+
+/** Close-to-close RV: sqrt((annualization / N) × Σ ln(C_i / C_{i−1})²) over the last N returns. Not a sample standard deviation. */
+function closeToCloseRv(closes: number[], n: number, annualization: number): number | null {
+  if (closes.length < n + 1) return null;
+  const slice = closes.slice(-(n + 1));
+  let sum = 0;
+  for (let i = 1; i < slice.length; i++) {
+    const ret = Math.log(slice[i] / slice[i - 1]);
+    if (!Number.isFinite(ret)) return null;
+    sum += ret * ret;
+  }
+  return Math.sqrt((annualization / n) * sum);
+}
+
+function parkinsonRv(bars: { high: number; low: number }[], n: number, annualization: number): number | null {
+  if (bars.length < n) return null;
+  let sum = 0;
+  for (const b of bars.slice(-n)) {
+    if (!(b.high > 0) || !(b.low > 0) || b.high < b.low) return null;
+    const x = Math.log(b.high / b.low);
+    sum += x * x;
+  }
+  return Math.sqrt((annualization / (4 * n * Math.LN2)) * sum);
+}
+
+/** Linear total-variance interpolation. Outside the listed range, the nearest expiry is used only within 7 days. */
+function atmIvAtDays(smiles: { days: number; atmIv: number | null }[], target: number): number | null {
+  const pts = smiles.filter((s) => s.atmIv != null && s.atmIv > 0 && s.days > 0).sort((a, b) => a.days - b.days);
+  if (!pts.length || !(target > 0)) return null;
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  if (target <= first.days) return first.days - target <= 7 ? first.atmIv : null;
+  if (target >= last.days) return target - last.days <= 7 ? last.atmIv : null;
+  for (let i = 1; i < pts.length; i++) {
+    if (target > pts[i].days) continue;
+    const a = pts[i - 1];
+    const b = pts[i];
+    const w = (target - a.days) / (b.days - a.days);
+    const variance = a.atmIv! ** 2 * a.days * (1 - w) + b.atmIv! ** 2 * b.days * w;
+    return Math.sqrt(Math.max(variance, 0) / target);
+  }
+  return null;
+}
+
+/** RV10/20/60, Parkinson RV20 and IV−RV from daily bars plus the smile term. Bars are sorted by time. A short history leaves the longer windows null. */
+export function realizedVol(input: {
+  candles: { time: number; high: number; low: number; close: number }[];
+  smiles: { days: number; atmIv: number | null }[];
+  annualization?: 365 | 252;
+  source?: string | null;
+  unavailable?: string;
+}): RealizedVol {
+  const annualization = input.annualization ?? 365;
+  const byTime = new Map<number, { time: number; high: number; low: number; close: number }>();
+  for (const c of input.candles) {
+    if (!Number.isFinite(c.time) || !(c.close > 0)) continue;
+    const time = c.time > 1e12 ? c.time / 1000 : c.time;
+    byTime.set(time, { time, high: c.high, low: c.low, close: c.close });
+  }
+  const bars = [...byTime.values()].sort((a, b) => a.time - b.time);
+  const closes = bars.map((b) => b.close);
+  const rv10 = closeToCloseRv(closes, 10, annualization);
+  const rv20 = closeToCloseRv(closes, 20, annualization);
+  const rv60 = closeToCloseRv(closes, 60, annualization);
+  const parkinson20 = parkinsonRv(bars, 20, annualization);
+  const atm30 = atmIvAtDays(input.smiles, 30);
+  const ivRv = atm30 != null && rv20 != null ? atm30 - rv20 : null;
+  const last = bars[bars.length - 1];
+  return {
+    rv10, rv20, rv60, parkinson20, atm30, ivRv, annualization,
+    source: input.source ?? null,
+    asOf: last ? new Date(last.time * 1000).toISOString() : null,
+    bars: bars.length,
+    ...(input.unavailable ? { unavailable: input.unavailable } : {}),
   };
 }
 
