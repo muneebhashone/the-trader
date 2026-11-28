@@ -25,6 +25,20 @@ const T0 = Date.UTC(2025, 2, 4, 14, 0) / 1000;
 const q = (symbol: string, bid: number, ask: number, dt = 0, kind: Quote['kind'] = 'live'): Quote => ({ symbol, bid, ask, last: (bid + ask) / 2, time: T0 + dt, kind });
 
 describe('market orders & fees', () => {
+  it('settles a replay position at the exact assumed zero price and forbids live settlement', () => {
+    const { b, events } = makeBroker({ slippage: 'harsh' });
+    b.onQuote(q('SPY', 99.9, 100.1, 0, 'path'));
+    b.placeOrder({ symbol: 'SPY', side: 'buy', type: 'market', qty: 10 });
+    const entry = b.positions.get('SPY')!.avgPrice;
+    const before = b.account.balance;
+    const order = b.settleReplayPosition('SPY', 0, T0 + 60);
+    expect(order.avgFillPrice).toBe(0);
+    expect(b.positions.has('SPY')).toBe(false);
+    expect(b.account.balance).toBeCloseTo(before - entry * 10 - b.fee(resolveInstrument('SPY'), 'sell', 10, 0, 'taker'), 8);
+    expect(events.some((e) => e.type === 'trade_closed')).toBe(true);
+    const live = makeBroker({ mode: 'live' }).b;
+    expect(() => live.settleReplayPosition('SPY', 0, T0 + 60)).toThrow(/only in replay/);
+  });
   it('buys at ask, pays taker fee, realizes PnL on close at bid', () => {
     const { b } = makeBroker();
     b.onQuote(q('BTCUSDT', 50000, 50010));

@@ -502,6 +502,21 @@ export class Broker {
     return this.placeOrder({ symbol, side: pos.qty > 0 ? 'sell' : 'buy', type: 'market', qty: closeQty, reduceOnly: true, kind: 'close' });
   }
 
+  /** Replay-only settlement at an assumed exact price, including zero; normal trade fees still apply. */
+  settleReplayPosition(symbol: string, price: number, time: number): Order {
+    if (this.account.mode !== 'replay') throw new OrderError('Assumed settlement is available only in replay');
+    if (!Number.isFinite(price) || price < 0 || !Number.isFinite(time) || time < this.time) throw new OrderError('Invalid replay settlement price or time');
+    const pos = this.positions.get(symbol);
+    if (!pos) throw new OrderError('No open position');
+    for (const order of [...this.orders.values()]) if (order.symbol === symbol) this.cancelOrder(order.id, 'Replay settlement');
+    this.time = time;
+    const order: Order = { id: this.opts.idGen('o_'), accountId: this.account.id, symbol, side: pos.qty > 0 ? 'sell' : 'buy', type: 'market', qty: Math.abs(pos.qty), reduceOnly: true, kind: 'close', tif: 'GTC', status: 'open', filledQty: 0, createdAt: time, updatedAt: time, note: 'Assumed delisting settlement' };
+    this.orders.set(order.id, order);
+    this.emit({ type: 'order', order });
+    this.fill(order, price, 'taker');
+    return order;
+  }
+
   closeAll() {
     for (const p of [...this.positions.values()]) this.closePosition(p.symbol);
   }
