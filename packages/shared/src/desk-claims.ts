@@ -1,12 +1,15 @@
 import type { DeskCall, DeskView } from './desk.ts';
-import { zonedToUtc } from './time.ts';
+import { DEFAULT_TZ, zonedParts, zonedToUtc } from './time.ts';
 
 /**
  * Compare open desk views and calls with a macro board.
  * Conservative on purpose: a sentence is a current level claim only when it names a board
  * instrument and says the market is above or below a number. Targets, invalidations, stops,
- * closes, and past prints that carry their own date are not claims. Two texts contradict on
- * an event only when they name different dates and nothing says those dates are one instant.
+ * closes, and past prints that carry their own date are not claims. Two date mentions of the
+ * same event conflict only when (a) both carry explicit times and zones that resolve to
+ * different instants, (b) the dates differ by more than one calendar day, or (c) a date
+ * matches the calendar instant's local date in neither UTC, America/New_York, nor the desk
+ * zone. Date-only mentions one day apart around a US-evening event are the same decision.
  */
 
 export interface BoardPrint {
@@ -26,12 +29,24 @@ export interface DeskContradiction {
   asOf: string | null;
 }
 
+/** One scheduled instant from the macro calendar, with no network attached. */
+export interface DeskEventInstant {
+  id: string;
+  /** unix seconds */
+  time: number;
+  label?: string;
+}
+
 export interface DeskClaimInput {
   views: Pick<DeskView, 'symbol' | 'summary' | 'flip'>[];
   calls: Pick<DeskCall, 'id' | 'symbol' | 'claim' | 'reasoning' | 'status'>[];
   board: BoardPrint[];
   /** unix seconds; bare dates take their year from this instant */
   now?: number;
+  /** market_events instants. Rule (c) is skipped when this is empty. */
+  events?: DeskEventInstant[];
+  /** IANA zone for rule (c). Defaults to Asia/Karachi. */
+  zone?: string;
 }
 
 interface TextSrc {
@@ -210,22 +225,28 @@ function mentions(src: TextSrc, nowSec: number): Mention[] {
   return out;
 }
 
-function agrees(a: Mention, b: Mention): boolean {
-  if (a.instant != null && b.instant != null) {
-    const d = Math.abs(a.instant - b.instant);
-    if (d <= 6 * 3600) return true;
-    if (d > 18 * 3600) return false;
-    return true;
-  }
-  const sameDay = a.month === b.month && a.day === b.day && (a.year == null || b.year == null || a.year === b.year);
-  if (sameDay) return true;
-  const distance = a.year != null && b.year != null && a.year !== b.year ? 999 : Math.abs(a.month * 31 + a.day - (b.month * 31 + b.day));
-  // A bare date one day off a timed one can be the same instant across a timezone. Unsure: do not flag.
-  if ((a.instant == null) !== (b.instant == null) && distance <= 1) return true;
-  return false;
+function dayNumber(year: number, month: number, day: number): number {
+  return Math.floor(Date.UTC(year, month - 1, day) / 86400000);
 }
 
-function dateClashes(rows: Mention[]): DeskContradiction[] {
+/** (a) clocks must be the same instant. (b) date-only mentions agree through one calendar day. */
+function agrees(a: Mention, b: Mention, year: number): boolean {
+  if (a.instant != null && b.instant != null) return Math.abs(a.instant - b.instant) <= 60;
+  const da = dayNumber(a.year ?? year, a.month, a.day);
+  const db = dayNumber(b.year ?? year, b.month, b.day);
+  return Math.abs(da - db) <= 1;
+}
+
+function ymdIn(tSec: number, tz: string): string {
+  const p = zonedParts(tSec, tz);
+  return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+}
+
+function eventLabel(id: string, given?: string): string {
+  return given || EVENTS.find((e) => e.id === id)?.label || id;
+}
+
+function dateClashes(rows: Mention[], year: number): DeskContradiction[] {
   const byEvent = new Map<string, Mention[]>();
   for (const m of rows) {
     const list = byEvent.get(m.id) ?? [];
@@ -236,7 +257,7 @@ function dateClashes(rows: Mention[]): DeskContradiction[] {
   for (const list of byEvent.values()) {
     const parent = list.map((_, i) => i);
     const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) if (agrees(list[i], list[j])) parent[find(j)] = find(i);
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) if (agrees(list[i], list[j], year)) parent[find(j)] = find(i);
     const clusters = new Map<number, Mention[]>();
     list.forEach((m, i) => {
       const k = find(i);
@@ -258,6 +279,48 @@ function dateClashes(rows: Mention[]): DeskContradiction[] {
   return out;
 }
 
+/**
+ * (c) A mention conflicts when events of that id exist and its calendar date equals none of
+ * the nearest unmatched instant's local dates in UTC, America/New_York, and the desk zone.
+ */
+function calendarClashes(rows: Mention[], events: DeskEventInstant[], zone: string, year: number): DeskContradiction[] {
+  if (!events.length) return [];
+  const out: DeskContradiction[] = [];
+  const seen = new Set<string>();
+  const zones = ['UTC', 'America/New_York', zone].filter((z, i, all) => all.indexOf(z) === i);
+  for (const m of rows) {
+    const ofKind = events.filter((e) => e.id === m.id && Number.isFinite(e.time));
+    if (!ofKind.length) continue;
+    const ymd = `${m.year ?? year}-${String(m.month).padStart(2, '0')}-${String(m.day).padStart(2, '0')}`;
+    const anchor = m.instant ?? Date.UTC(m.year ?? year, m.month - 1, m.day, 12) / 1000;
+    let nearest = ofKind[0];
+    let best = Math.abs(nearest.time - anchor);
+    for (const e of ofKind) {
+      const d = Math.abs(e.time - anchor);
+      if (d < best) {
+        best = d;
+        nearest = e;
+      }
+    }
+    const locals = zones.map((z) => ymdIn(nearest.time, z));
+    if (locals.includes(ymd)) continue;
+    // A date that lands on any scheduled instant of this event is that instant, even if a nearer one does not match.
+    const anywhere = ofKind.some((e) => zones.some((z) => ymdIn(e.time, z) === ymd));
+    if (anywhere) continue;
+    const id = `${m.file}|${m.view}|${m.claim}|${ymd}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      claim: m.claim,
+      file: m.file,
+      view: m.view,
+      board: `${eventLabel(m.id, nearest.label)} ${zones.map((z, i) => `${locals[i]} ${z}`).join(', ')}`,
+      asOf: new Date(nearest.time * 1000).toISOString(),
+    });
+  }
+  return out;
+}
+
 function sourcesOf(views: DeskClaimInput['views'], calls: DeskClaimInput['calls']): TextSrc[] {
   const out: TextSrc[] = [];
   for (const v of views) {
@@ -272,7 +335,7 @@ function sourcesOf(views: DeskClaimInput['views'], calls: DeskClaimInput['calls'
   return out;
 }
 
-/** Level claims the board disagrees with, then event dates two desk texts do not share. */
+/** Level claims the board disagrees with, then event dates that conflict under (a), (b), or (c). */
 export function deskContradictions(input: DeskClaimInput): DeskContradiction[] {
   const now = input.now ?? Date.now() / 1000;
   const texts = sourcesOf(input.views, input.calls);
@@ -300,5 +363,11 @@ export function deskContradictions(input: DeskClaimInput): DeskContradiction[] {
       });
     }
   }
-  return [...levels, ...dateClashes(texts.flatMap((src) => mentions(src, now)))];
+  const year = new Date(now * 1000).getUTCFullYear();
+  const mentioned = texts.flatMap((src) => mentions(src, now));
+  return [
+    ...levels,
+    ...dateClashes(mentioned, year),
+    ...calendarClashes(mentioned, input.events ?? [], input.zone || DEFAULT_TZ, year),
+  ];
 }

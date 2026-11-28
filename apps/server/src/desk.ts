@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { macroSnapshot, type MarketHub } from '@trader/data';
+import { macroSnapshot, staticMacroInstants, type MarketHub } from '@trader/data';
 import { deadlineEnd, deskContradictions, scoreCall, scorecard, type BoardPrint, type CallScore, type DeskCall, type DeskContradiction, type DeskView } from '@trader/shared';
 import { DESK_DIR } from './paths.ts';
 
@@ -94,7 +94,7 @@ export async function deskSnapshot(hub: MarketHub) {
   const views = loadViews();
   const effective = calls.map((c) => ({ ...c, status: c.score.status }));
   let contradictions: DeskContradiction[] = [];
-  try { contradictions = deskContradictions({ views, calls: effective, board }); }
+  try { contradictions = deskContradictions({ views, calls: effective, board, events: staticMacroInstants(), zone: 'Asia/Karachi' }); }
   catch { /* a bad sentence must not take down the snapshot */ }
   return { views, calls, scorecard: scorecard(effective), contradictions };
 }

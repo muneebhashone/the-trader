@@ -69,6 +69,32 @@ export interface EventCalendar { from: number; to: number; events: CalendarEvent
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 const ny = (date: string, hhmm = '0830') => calendarDateTime(date.replace(/-/g, '') + 'T' + hhmm + '00', 'America/New_York')!;
 const day = (date: string) => Date.parse(date + 'T00:00:00Z') / 1000;
+
+/**
+ * Dated macro clocks with no network. Same instants eventCalendar falls back to.
+ * GDP and PCE are not in the constants, so they are omitted.
+ */
+export function staticMacroInstants(): { id: string; time: number; label: string }[] {
+  const at = (date: string, hhmm: string, tz: string) => calendarDateTime(date.replace(/-/g, '') + 'T' + hhmm + '00', tz);
+  const out: { id: string; time: number; label: string }[] = [];
+  const push = (id: string, time: number | undefined, label: string) => {
+    if (time != null && Number.isFinite(time)) out.push({ id, time, label });
+  };
+  for (const d of FOMC) {
+    if (FOMC_STRATEGY.has(d)) push('fomc', day(d), 'Fed');
+    else {
+      push('fomc', at(d, '1400', 'America/New_York'), 'Fed');
+      push('fomc', at(d, '1430', 'America/New_York'), 'Fed');
+    }
+  }
+  for (const d of BOJ_DATES) push('boj', at(d, '1200', 'Asia/Tokyo'), 'BoJ');
+  for (const d of ECB_DATES) push('ecb', at(d, '1415', 'Europe/Berlin'), 'ECB');
+  for (const d of BOE_DATES) push('boe', at(d, '1200', 'Europe/London'), 'BoE');
+  for (const m of OPEC_MEETINGS) push('opec', day(m.date), 'OPEC');
+  for (const d of FALLBACK.CPI.dates) push('cpi', ny(d), 'CPI');
+  for (const d of FALLBACK['Employment Situation'].dates) push('employment', ny(d), 'jobs');
+  return out;
+}
 const strip = (s: string) => s.replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&#039;|&#39;/g, "'").replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 const isoDay = (sec: number) => new Date(sec * 1000).toISOString().slice(0, 10);
 const names = (kinds: readonly string[]) => kinds.map((k) => FRED_SERIES.find((s) => s.kind === k)?.title ?? k).join(', ');
