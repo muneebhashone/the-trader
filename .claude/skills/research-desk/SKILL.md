@@ -26,7 +26,7 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
    - `result.headline.verdict` with every reason.
 
    `likely-overfit` kills the idea. `inconclusive` caps the memo at INCONCLUSIVE. An edge that beats cash but not holding is beta, so say so.
-6. **Robustness:** a second symbol or universe (`portfolio` modes), `perp: true` for crypto funding, `magnify` with a lower timeframe if stops/targets are tight, a ±50% cost sensitivity (slippage `harsh`).
+6. **Robustness:** a second symbol or universe (`portfolio` modes), `perp: true` for crypto funding, `magnify` with a lower timeframe if stops/targets are tight, a ±50% cost sensitivity (slippage `harsh`). For point-in-time portfolio baselines, report the `survivorship` block: CAGR, Sharpe and max drawdown for last-price, −30% and −100% exit assumptions, affected names and member-days. Explain that these are retrospective reruns using the final available bar, that data gaps need not be delistings, and that members with no price history cannot be held in any case.
 7. **Reproduce before you rely on it:** every `research_run` returns a `manifest` (run id, code commit + hash, data hash, result hash). Run `research_replay` on the run the verdict rests on; it must say MATCH. Put the run ids in the memo.
 8. **Capacity (scenario, not a promise):** the square-root impact model says cost grows with √(size/ADV); state the order size at which costs eat half the edge.
 
@@ -36,6 +36,7 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 Pre-registration: hypothesis · mechanism / counterparty · data · search space · objective · kill criteria
 Results: baseline | optimised (DSR, plateau, N trials) | walk-forward OOS (eff., churn) | CPCV (OOS SR 5/50/95, PBO, DSR, MinBTL, SPA vs cash/hold, verdict)
 Robustness: other markets · funding · magnifier · cost ×1.5
+Survivorship (PIT portfolio): last / −30% / −100% CAGR, Sharpe, max DD · affected names and member-days · unpriced members · retrospective limitations
 Verdict: KILL | INCONCLUSIVE | PAPER-TRADE   (one line why, against the kill criteria)
 If PAPER-TRADE: `npm run -s trader -- run start <strategy> <symbol> <tf> --set …`, and the drift check to watch (`run drift <id>`)
 Provenance: data sources, periods, costs model, calibration used, run ids + replay MATCH, code commit
