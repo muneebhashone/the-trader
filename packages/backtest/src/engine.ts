@@ -31,6 +31,7 @@ import {
   maxDrawdownPct,
   moments,
   monteCarloTrades,
+  nextFunding,
   probabilisticSharpe,
   resolveInstrument,
   rsi as rsiSeries,
@@ -493,6 +494,15 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   let divPtr = 0;
   while (divPtr < divs.length && divs[divPtr].exTime <= candles[0].time) divPtr++;
   let holdFactor = 1;
+  let holdFunding = 0;
+  let holdNextFunding: number | undefined;
+  let missingHoldFunding = 0;
+  const fundingAfter = (t: number) => {
+    const interval = inst.fundingIntervalSec ?? 28800;
+    const anchor = inst.nextFundingTime;
+    if (anchor === undefined) return nextFunding(t);
+    return anchor > t ? anchor - Math.floor((anchor - t - 1) / interval) * interval : anchor + (Math.floor((t - anchor) / interval) + 1) * interval;
+  };
   let divCash = 0;
   let divCount = 0;
   let ambiguous = 0;
@@ -512,6 +522,15 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     // ambiguity: both the stop and the target sit inside this bar, so the intrabar path decides the outcome
     const pv = broker.positions.size ? positionView() : null;
     const path = pathOf(c);
+    if (inst.perp && inst.financing === 'funding' && cfg.financing && bar > startBar && holdNextFunding !== undefined) {
+      for (const step of path) while (holdNextFunding <= step.time) {
+        const rate = opts.financing?.at(holdNextFunding)?.fundingRate;
+        if (rate === undefined) missingHoldFunding++;
+        const applied = rate ?? inst.fundingRate ?? 0;
+        holdFunding -= (cfg.balance / holdBase) * Math.max(0, step.price - spread / 2) * broker.usdPerQuote(inst) * applied;
+        holdNextFunding = fundingAfter(holdNextFunding);
+      }
+    }
     const fromTicks = path.length > 1 && path[1].qty !== undefined;
     if (!magnifier && !fromTicks && pv && pv.stop !== undefined && pv.target !== undefined) {
       const hitStop = pv.side === 'long' ? c.low <= pv.stop : c.high >= pv.stop;
@@ -539,6 +558,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
       }
       tick(path[k].price, path[k].time, path[k].kind, path[k]);
     }
+    if (inst.perp && inst.financing === 'funding' && cfg.financing && bar === startBar) holdNextFunding = fundingAfter(path[path.length - 1].time);
     // the bar has closed
     if (bar >= warm - 1) strategy.onBar(ctx as BarContext<any>);
     for (const [id, exp] of entryExpiry) {
@@ -551,7 +571,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
       const s = broker.summary();
       const p = broker.positions.get(inst.symbol);
       const expo = p && s.equity > 0 ? (Math.sign(p.qty) * broker.notionalUsd(inst, p.qty, c.close)) / s.equity : 0;
-      equity.push({ time: c.time, equity: s.equity, hold: cfg.balance * (c.close / holdBase) * holdFactor, exposure: expo });
+      equity.push({ time: c.time, equity: s.equity, hold: cfg.balance * (c.close / holdBase) * holdFactor + holdFunding, exposure: expo });
     }
   }
   bar = n - 1;
@@ -593,6 +613,8 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   else if (cfg.financing && inst.financing !== 'none' && !opts.financing)
     warnings.push("Financing uses today's rate for every past day (no free history for this instrument). Carry in other rate regimes may have been very different.");
   if (opts.financing?.note) warnings.push(`Financing: ${opts.financing.note}.`);
+  if (inst.perp && inst.financing === 'funding' && cfg.financing) warnings.push('Perpetual benchmark holds fixed units and pays funding from cash, without reinvestment or liquidation.');
+  if (inst.perp && inst.financing === 'funding' && cfg.financing && (!opts.financing || missingHoldFunding)) warnings.push(`Perpetual hold funding history unavailable for ${missingHoldFunding} settlement(s); the benchmark uses the instrument's fallback rate (zero if absent).`);
   if (divs.length) warnings.push(`Total return: ${divCount} dividend payment(s) ${divCash >= 0 ? 'credited' : 'charged'} (${divCash >= 0 ? '+' : ''}$${divCash.toFixed(2)}, before tax); the buy-and-hold benchmark reinvests them.`);
   else if (inst.market === 'stock' && opts.config?.dividends !== false) warnings.push('Price-only data: dividends are not included, which understates holding stocks (≈1–2%/yr for broad US indices).');
   if (cfg.impact && IMPACT.has(inst.market) && !liquidity(candles[n - 1].time)) warnings.push('No volume in this data: market impact could not be modelled (fills assume unlimited liquidity).');

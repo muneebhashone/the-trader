@@ -9,11 +9,11 @@
  * the code changed since.
  */
 import { createHash } from 'node:crypto';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { DATA_DIR, ROOT } from './paths.ts';
+import { CODE_ROOT, DATA_DIR } from './paths.ts';
 
 export const RUNS_DIR = path.join(DATA_DIR, 'runs');
 const KEEP = 300;
@@ -31,6 +31,7 @@ export interface RunManifest {
   range: [number, number] | null;
   request: unknown;
   code: { commit: string | null; dirty: boolean; hash: string };
+  strategyFile?: { path: string; hash: string };
   dataHash: string;
   resultHash: string;
   sources?: unknown;
@@ -56,7 +57,7 @@ export const sha = (s: string | Buffer) => createHash('sha256').update(s).digest
 
 function filesUnder(dir: string): string[] {
   const out: string[] = [];
-  const abs = path.join(ROOT, dir);
+  const abs = path.join(CODE_ROOT, dir);
   if (!fs.existsSync(abs)) return out;
   for (const e of fs.readdirSync(abs, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
@@ -68,17 +69,20 @@ function filesUnder(dir: string): string[] {
 }
 
 /** What code would run a backtest right now. */
-export function codeFingerprint(): RunManifest['code'] {
+export function codeFingerprint(strategyPath?: string): RunManifest['code'] {
   const h = createHash('sha256');
-  for (const f of CODE_DIRS.flatMap(filesUnder).sort()) {
+  const excluded = strategyPath ? path.resolve(strategyPath) : undefined;
+  for (const f of CODE_DIRS.flatMap(filesUnder).sort().filter(f => path.resolve(CODE_ROOT, f) !== excluded)) {
     h.update(f.replace(/\\/g, '/'));
-    h.update(fs.readFileSync(path.join(ROOT, f)).toString('utf8').replace(/\r\n/g, '\n'));
+    h.update(fs.readFileSync(path.join(CODE_ROOT, f)).toString('utf8').replace(/\r\n/g, '\n'));
   }
   let commit: string | null = null;
   let dirty = false;
   try {
-    commit = execSync('git rev-parse --short HEAD', { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
-    dirty = execSync(`git status --porcelain -- ${CODE_DIRS.join(' ')}`, { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim().length > 0;
+    commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: CODE_ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    const relative = excluded ? path.relative(CODE_ROOT, excluded).replace(/\\/g, '/') : '';
+    const exclusions = relative && !relative.startsWith('../') && !path.isAbsolute(relative) ? [`:(exclude)${relative}`] : [];
+    dirty = execFileSync('git', ['status', '--porcelain', '--', ...CODE_DIRS, ...exclusions], { cwd: CODE_ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim().length > 0;
   } catch {
     /* not a git checkout */
   }
@@ -122,7 +126,8 @@ export function recordRun(id: string, request: unknown, job: any, out: any, extr
     tf: job.tf,
     range: (bars as any[])?.length ? [(bars as any[])[0].time, (bars as any[]).at(-1).time] : null,
     request,
-    code: codeFingerprint(),
+    code: codeFingerprint(job.strategyPath),
+    ...(job.strategyPath ? { strategyFile: { path: path.resolve(job.strategyPath), hash: sha(fs.readFileSync(job.strategyPath)) } } : {}),
     dataHash: sha(canonical(data)),
     resultHash: resultHash(out),
     sources: extra.sources,
@@ -173,10 +178,14 @@ export interface ReplayReport {
 }
 
 export function compareReplay(manifest: RunManifest, out: any): ReplayReport {
-  const now = codeFingerprint();
+  const now = codeFingerprint(manifest.strategyFile?.path);
   const h = resultHash(out);
   const match = h === manifest.resultHash;
-  const changed = now.hash !== manifest.code.hash;
+  let strategyChanged = false;
+  if (manifest.strategyFile) {
+    try { strategyChanged = sha(fs.readFileSync(manifest.strategyFile.path)) !== manifest.strategyFile.hash; } catch { strategyChanged = true; }
+  }
+  const changed = now.hash !== manifest.code.hash || strategyChanged;
   const hl = headline(out);
   const diffs = Object.keys(hl)
     .filter((k) => canonical(hl[k]) !== canonical(manifest.headline[k]))

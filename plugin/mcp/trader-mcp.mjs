@@ -41535,6 +41535,12 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
       perp: external_exports.boolean().optional().describe("crypto as the perpetual swap with real funding history"),
       magnify: external_exports.string().optional().describe("lower timeframe for the bar magnifier, e.g. 5m"),
       maxTrials: external_exports.number().int().optional(),
+      minTrades: external_exports.number().int().min(0).optional(),
+      maxDrawdown: external_exports.number().min(0).optional().describe("Maximum drawdown fraction, e.g. 0.2 = 20%."),
+      oosFraction: external_exports.number().min(0).max(1).optional(),
+      anchored: external_exports.boolean().optional(),
+      purge: external_exports.number().int().min(0).optional(),
+      embargo: external_exports.number().min(0).max(1).optional(),
       includeTrades: external_exports.boolean().default(false)
     },
     { readOnlyHint: false, openWorldHint: true, idempotentHint: true },
@@ -41553,6 +41559,25 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     RO,
     async ({ limit }) => text(envelope("GET /api/lab-runs", await api.get("lab-runs", { limit })))
   );
+  tool("research_walkforward", "Walk-forward optimisation with optional trade-count and drawdown filters.", {
+    strategy: external_exports.string(),
+    symbol: external_exports.string().optional(),
+    universe: external_exports.string().optional(),
+    tf: external_exports.string().default("1d"),
+    from: external_exports.string().optional(),
+    to: external_exports.string().optional(),
+    params: external_exports.record(external_exports.string(), external_exports.number()).optional(),
+    optimize: external_exports.array(external_exports.string()).optional(),
+    objective: external_exports.enum(["sharpe", "sortino", "return", "calmar", "expectancy", "profit_factor"]).optional(),
+    folds: external_exports.number().int().optional(),
+    oosFraction: external_exports.number().min(0).max(1).optional(),
+    anchored: external_exports.boolean().optional(),
+    minTrades: external_exports.number().int().min(0).optional(),
+    maxDrawdown: external_exports.number().min(0).optional(),
+    maxTrials: external_exports.number().int().optional(),
+    perp: external_exports.boolean().optional(),
+    calibrated: external_exports.boolean().optional()
+  }, { readOnlyHint: false, openWorldHint: true, idempotentHint: true }, async ({ from, to, ...args }) => text(envelope("POST /api/backtest (walkforward)", await api.post("backtest", { ...args, mode: args.universe ? "portfolio-walkforward" : "walkforward", from: toUnix(from), to: toUnix(to) }, 6e5), { drop: ["candles", "plots", "trades"], max: 60 })));
   tool(
     "research_replay",
     "Re-run a recorded Lab run from its stored data snapshot and check the result matches bit for bit; if not, says whether the code changed since. Use it to prove a result before relying on it.",

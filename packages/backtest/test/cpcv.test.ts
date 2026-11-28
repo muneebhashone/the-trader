@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_STRATEGIES, cpcv, cpcvPortfolio } from '../src/index.ts';
+import { BUILTIN_STRATEGIES, cpcv, cpcvPortfolio, runBacktest, runPortfolioBacktest, tradedInstrument, equalWeight } from '../src/index.ts';
 
 function walk(n: number, seed: number, drift = 0) {
   let s = seed;
@@ -39,6 +39,39 @@ describe('cpcv', () => {
     expect(r.purge).toBe(Math.floor(r.bars / 32));
     expect(r.headline.verdict).toBe('inconclusive');
     expect(r.headline.reasons.join(' ')).toMatch(/purge capped/);
+    expect(r.purgeCapped).toBe(true);
+    expect(r.fallbackBootstrap?.label).toMatch(/does not correct for selection/);
+    expect(r.fallbackBootstrap!.blockLengthDays).toBeGreaterThanOrEqual(r.fallbackBootstrap!.medianHoldingDays);
+    expect(r.fallbackBootstrap!.sharpeCI.low).toBeLessThanOrEqual(r.fallbackBootstrap!.sharpeCI.high);
+    expect(r.fallbackBootstrap!.probabilitySharpePositive).toBeGreaterThanOrEqual(0);
+    expect(r.fallbackBootstrap!.probabilitySharpePositive).toBeLessThanOrEqual(1);
+  });
+
+  it('charges positive perpetual funding to the benchmark used by CPCV', () => {
+    const data = walk(250, 22, 0.0005);
+    const inst = tradedInstrument('BTCUSDT', { perp: true });
+    const funding = { source: 'test', at: () => ({ fundingRate: 0.001 }) };
+    const opts = { symbol: 'BTCUSDT', tf: '1d', inst, config: { fast: true, financing: true }, financing: funding };
+    const withFunding = runBacktest(data, donchian, opts);
+    const noFunding = runBacktest(data, donchian, { ...opts, config: { ...opts.config, financing: false } });
+    expect(withFunding.equity.at(-1)!.hold).toBeLessThan(noFunding.equity.at(-1)!.hold);
+    const base = { ...opts, minTrades: 0, space: {}, groups: 4, testGroups: 1 };
+    const a = cpcv(data, donchian, base);
+    const b = cpcv(data, donchian, { ...base, config: { ...base.config, financing: false } });
+    expect(a.vsHold!.holdSharpe).toBeLessThan(b.vsHold!.holdSharpe);
+    const missing = cpcv(data, donchian, { ...base, financing: undefined });
+    expect(missing.warnings.join(' ')).toMatch(/funding history unavailable/i);
+  });
+  it('charges perpetual funding to portfolio hold benchmarks too', () => {
+    const data = { BTCUSDT: walk(160, 4), ETHUSDT: walk(160, 5) };
+    const funding = { source: 'test', at: () => ({ fundingRate: 0.001 }) };
+    const opts = { tf: '1d', config: { financing: true, fast: true }, instruments: { BTCUSDT: tradedInstrument('BTCUSDT', { perp: true }), ETHUSDT: tradedInstrument('ETHUSDT', { perp: true }) }, financing: { BTCUSDT: funding, ETHUSDT: funding } };
+    const funded = runPortfolioBacktest(data, equalWeight, opts);
+    const unfunded = runPortfolioBacktest(data, equalWeight, { ...opts, config: { ...opts.config, financing: false } });
+    expect(funded.equity.at(-1)!.hold).toBeLessThan(unfunded.equity.at(-1)!.hold);
+    const a = cpcvPortfolio(data, equalWeight, { ...opts, space: {}, minTrades: 0, groups: 4, testGroups: 1 });
+    const b = cpcvPortfolio(data, equalWeight, { ...opts, config: { ...opts.config, financing: false }, space: {}, minTrades: 0, groups: 4, testGroups: 1 });
+    expect(a.vsHold!.holdSharpe).toBeLessThan(b.vsHold!.holdSharpe);
   });
 
   it('is deterministic and counts its trials for the ledger', () => {

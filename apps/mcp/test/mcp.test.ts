@@ -109,6 +109,18 @@ const PREVIEW_OK = (body: any) => ({
 });
 
 describe('trader-mcp tools', () => {
+  it('forwards research optimisation filters without changing omitted defaults', async () => {
+    const bodies: any[] = [];
+    const { f } = fakeServer({ 'POST /api/backtest': body => { bodies.push(body); return { result: {} }; } });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    expect((await call('research_run', { mode: 'walkforward', strategy: 'slow', symbol: 'SPY', minTrades: 0, maxDrawdown: 0.3, oosFraction: 0.2, anchored: true, purge: 10, embargo: 0.05 })).error).toBe(false);
+    expect(bodies[0]).toMatchObject({ minTrades: 0, maxDrawdown: 0.3, oosFraction: 0.2, anchored: true, purge: 10, embargo: 0.05 });
+    expect((await call('research_walkforward', { strategy: 'slow', symbol: 'SPY', minTrades: 1, maxDrawdown: 0.2 })).error).toBe(false);
+    expect(bodies[1]).toMatchObject({ mode: 'walkforward', minTrades: 1, maxDrawdown: 0.2 });
+    expect((await call('research_run', { mode: 'optimize', strategy: 'slow', symbol: 'SPY' })).error).toBe(false);
+    expect(bodies[2].minTrades).toBeUndefined();
+    await client.close();
+  });
   it('returns modelled scenario results with provenance and forwards custom shocks', async () => {
     const { f } = fakeServer({
       'POST /api/risk/scenarios': (body) => {
