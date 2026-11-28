@@ -97,10 +97,15 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 
 A type is **ultra-high** only when every free requirement relevant to it is ✅.
 
-| Type | Relevant sections | Ultra-high when |
+| Type | Relevant sections | Status (2026-11-28) |
 |---|---|---|
-| Beginner | E1–E4, R1, A1 | ✅ today |
-| Discretionary | E1–E6, A1–A3, O8 | E6, A2, A3 met |
-| PSX | E2, A4 (PSX), R1–R3 | ✅ today, except PSX point-in-time index membership (no free machine-readable history) |
-| Algo / quant | E1–E9, R1–R8 | every R and E line met |
-| Pro | all of sections 1, 3, 4, 5, 6 | every non-💰 line met |
+| Beginner | E1–E4, R1, A1 | ✅ ultra-high |
+| Discretionary | E1–E6, A1–A3, O8 | 🟡 one line short: E6 is measured on Alpaca crypto only. FX (OANDA) and US stocks are wired and need market hours plus ≥ 20 samples |
+| PSX | E2, A4 (PSX), R1–R3 | ✅ ultra-high, except PSX point-in-time index membership (no free machine-readable history) |
+| Algo / quant | E1–E9, R1–R8 | 🟡 E6 as above; E9 stays partial because queue depth is inferred from prints (true depth needs L2 history, 💰) |
+| Pro | all of sections 1, 3, 4, 5, 6 | 🟡 E6, E9, G2. Sections 3 (OMS), 4 (analytics) and 5 (derivatives) are fully met |
+
+What would still make each 🟡 a ✅:
+- **E6:** run shadow mode through a week of FX and US-stock sessions until every venue × market has ≥ 20 mirrored fills, then `trader calibrate`.
+- **E9:** nothing free closes it; the factor stays a user assumption and the report says so.
+- **G2:** a review rule, not a feature: it is met PR by PR, never once and for all.
