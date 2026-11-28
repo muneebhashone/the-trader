@@ -7,7 +7,9 @@
  * Yahoo quotes in USD per share; its own impliedVolatility field is unreliable (deep in-the-money it shows 200%+),
  * so IVs are re-solved here from the bid/ask/mid with Black–Scholes at the given risk-free rate.
  */
-import { type FuturesQuote, type OptionQuote, futuresCarry, impliedVol, parseDeribit, parseOcc, yearsTo } from '@trader/shared';
+import { type FuturesQuote, type OptionQuote, futuresCarry, impliedVol, impliedVolAmerican, parseDeribit, parseOcc, yearsTo } from '@trader/shared';
+
+import { yahooDividends } from './yahoo.ts';
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
@@ -27,6 +29,60 @@ const pos = (v: unknown) => {
 };
 
 export const DERIBIT_CURRENCIES = ['BTC', 'ETH', 'SOL', 'XRP'] as const;
+
+
+const deliveryCache = new Map<string, { at: number; value?: number }>();
+const dividendCache = new Map<string, { at: number; value?: { time: number; amount: number; estimated: true } }>();
+
+/** Published Deribit delivery price for this expiry. Missing prices are retried on refresh. */
+export async function deribitSettlement(root: string, expiry: number, f: Fetch = fetch): Promise<number | undefined> {
+  const index = ({ BTC: 'btc_usd', ETH: 'eth_usd', SOL: 'sol_usdc', XRP: 'xrp_usdc' } as Record<string, string>)[root.toUpperCase()];
+  if (!index || Date.now() / 1000 < expiry) return undefined;
+  const key = `${index}:${expiry}`;
+  const hit = deliveryCache.get(key);
+  if (hit && Date.now() - hit.at < (hit.value === undefined ? 15_000 : 12 * 3600_000)) return hit.value;
+  let value: number | undefined;
+  try {
+    const r = await json<{ result: { data: { date: string; delivery_price: number }[] } }>(f, `${DERIBIT}/get_delivery_prices?index_name=${index}&count=100&start_timestamp=${expiry * 1000}&end_timestamp=${expiry * 1000}`);
+    value = r.result?.data?.find((x) => x.date === new Date(expiry * 1000).toISOString().slice(0, 10))?.delivery_price;
+    if (!(value && Number.isFinite(value) && value > 0)) value = undefined;
+  } catch { /* retain labelled spot fallback */ }
+  if (value === undefined) {
+    try {
+      const start = (expiry - 1800) * 1000;
+      const end = expiry * 1000;
+      const chart = await json<{ result: [number, number][] }>(f, `${DERIBIT}/get_index_chart_data?index_name=${index}&range=1d`);
+      // Require all 30 one-minute observations; partial history is not a 30-minute TWAP.
+      const prices = (chart.result ?? []).map(([t, p]) => ({ t, p })).filter((x) => x.t >= start && x.t < end && Number.isFinite(x.p) && x.p > 0);
+      if (prices.length === 30 && new Set(prices.map((x) => x.t)).size === 30 && prices.every((x) => (x.t - start) % 60000 === 0)) value = prices.reduce((sum, x) => sum + x.p, 0) / 30;
+    } catch { /* index history unavailable */ }
+  }
+  deliveryCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
+/** Project a regular monthly or quarterly dividend from recent Yahoo ex-dates. */
+export async function estimatedNextDividend(root: string, f: Fetch = fetch, now = Date.now() / 1000): Promise<{ time: number; amount: number; estimated: true } | undefined> {
+  const key = root.toUpperCase();
+  const hit = dividendCache.get(key);
+  if (hit && Date.now() - hit.at < 12 * 3600_000) return hit.value;
+  let value: { time: number; amount: number; estimated: true } | undefined;
+  try {
+    const rows = await yahooDividends(key, now - 3 * 365 * 86400, now, f);
+    const recent = rows.slice(-5);
+    const gaps = recent.slice(1).map((d, i) => Math.round((d.exTime - recent[i].exTime) / 86400)).sort((a, b) => a - b);
+    if (gaps.length >= 2) {
+      const gap = gaps[Math.floor(gaps.length / 2)];
+      if ((gap >= 25 && gap <= 35) || (gap >= 75 && gap <= 105)) {
+        let time = recent.at(-1)!.exTime + gap * 86400;
+        while (time <= now) time += gap * 86400;
+        value = { time, amount: recent.at(-1)!.amount, estimated: true };
+      }
+    }
+  } catch { /* no estimate */ }
+  dividendCache.set(key, { at: Date.now(), value });
+  return value;
+}
 
 interface DeribitSummary {
   instrument_name: string;
@@ -215,7 +271,7 @@ export async function yahooOptionChain(symbol: string, o: { expiries?: number; e
           const last = pos(x.lastPrice);
           const mark = bid !== null && ask !== null ? (bid + ask) / 2 : last;
           const T = yearsTo(c.expiry, now);
-          const iv = (px: number | null) => (px === null || T <= 0 ? null : impliedVol(px, { S: spot, K: c.strike, T, r: rate, b, type: c.type }));
+          const iv = (px: number | null) => (px === null || T <= 0 ? null : impliedVolAmerican(px, c, { S: spot, T, r: rate, b }));
           quotes.push({
             contract: c,
             bid,

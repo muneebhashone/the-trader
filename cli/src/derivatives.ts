@@ -3,7 +3,7 @@
  * options trading on the app's account (through the running server).
  */
 import { futuresCurve, optionChain, YAHOO_FUTURES } from '@trader/data';
-import { type OptionQuote, type Smile, buildSmile, bsm, parseLegs, payoff, termStructure, volSurface, yearsTo } from '@trader/shared';
+import { type OptionQuote, type Smile, americanPrice, buildSmile, bsm, parseLegs, payoff, termStructure, volSurface, yearsTo } from '@trader/shared';
 
 type Flags = Record<string, string | boolean>;
 type Out = (obj: unknown, human?: () => void) => void;
@@ -76,15 +76,15 @@ export async function derivCommand(cmd: string, pos: string[], flags: Flags, out
       const shown = strikes.slice(Math.max(0, atm - half), atm + half + 1);
       const T = yearsTo(exp, now);
       const b = c.source === 'deribit' ? 0 : c.rate - c.dividendYield;
-      const delta = (q?: OptionQuote) => (q?.markIv && T > 0 ? bsm({ S: F, K: q.contract.strike, T, r: c.rate, b, sigma: q.markIv, type: q.contract.type }).delta : null);
+      const delta = (q?: OptionQuote) => q?.markIv && T > 0 ? (q.contract.style === 'equity' ? americanPrice(q.contract, { S: c.spot, T, r: c.rate, b, sigma: q.markIv }) : bsm({ S: F, K: q.contract.strike, T, r: c.rate, b, sigma: q.markIv, type: q.contract.type })).delta : null;
       const chain = shown.map((k) => {
         const call = rows.find((q) => q.contract.strike === k && q.contract.type === 'call');
         const put = rows.find((q) => q.contract.strike === k && q.contract.type === 'put');
         return { strike: k, call, put, callDelta: delta(call), putDelta: delta(put) };
       });
       return (
-        out({ root: c.root, source: c.source, spot: c.spot, rate: c.rate, expiry: exp, forward: F, term: smiles.map(({ points, ...s }) => s), chain }, () => {
-          console.log(`${c.root} options · ${c.source} · spot ${num(c.spot)}${c.source === 'yahoo' ? ` · IVs solved at r=${pct(c.rate, 2)}, dividend yield ${pct(c.dividendYield, 2)}` : ' · premiums in USD (coin price × forward)'}\n`);
+        out({ root: c.root, model: c.source === 'deribit' ? 'european (Black-76)' : 'american (BAW)', source: c.source, spot: c.spot, rate: c.rate, expiry: exp, forward: F, term: smiles.map(({ points, ...s }) => s), chain }, () => {
+          console.log(`${c.root} options - model: ${c.source === 'deribit' ? 'european (Black-76)' : 'american (BAW)'} · ${c.source} · spot ${num(c.spot)}${c.source === 'yahoo' ? ` · IVs solved at r=${pct(c.rate, 2)}, dividend yield ${pct(c.dividendYield, 2)}` : ' · premiums in USD (coin price × forward)'}\n`);
           termTable(smiles);
           console.log(`\n${ymd(exp)} chain (forward ${num(F)}, ${(T * 365).toFixed(1)} days). Prices USD per ${c.source === 'deribit' ? 'coin' : 'share (×100 per contract)'}.\n`);
           console.log('   bid      ask     mark    IV    Δ   │   STRIKE   │   bid      ask     mark    IV     Δ');
@@ -170,9 +170,9 @@ export async function derivCommand(cmd: string, pos: string[], flags: Flags, out
       const days = flagNum(flags, 'days');
       const r = payoff(legs, { spot, now, at: days ? now + days * 86400 : undefined, r: rate, b: source === 'deribit' ? 0 : rate - divYield, iv: flagNum(flags, 'iv') ?? 0.5, range: flagNum(flags, 'range') ?? 0.4, steps: 16 });
       return (
-        out(r, () => {
+        out({ ...r, legs: legs.map((l) => l.kind === 'option' ? { ...l, model: l.contract.style === 'crypto' ? 'european (Black-76)' : 'american (BAW)' } : l) }, () => {
           console.log(`${legs.length} legs · spot ${num(spot)} · net premium ${usd(r.netPremium)} (${r.netPremium >= 0 ? 'debit' : 'credit'})`);
-          for (const l of legs) console.log(`  ${l.qty > 0 ? 'long ' : 'short'} ${Math.abs(l.qty)} ${l.kind === 'option' ? `${l.contract.symbol} @ ${num(l.price)}${l.iv ? ` (IV ${pct(l.iv, 0)})` : ''}` : `underlying @ ${num(l.price)}`}`);
+          for (const l of legs) console.log(`  ${l.qty > 0 ? 'long ' : 'short'} ${Math.abs(l.qty)} ${l.kind === 'option' ? `${l.contract.symbol} @ ${num(l.price)} - model: ${l.contract.style === 'crypto' ? 'european (Black-76)' : 'american (BAW)'}${l.iv ? ` (IV ${pct(l.iv, 0)})` : ''}` : `underlying @ ${num(l.price)}`}`);
           console.log(`\nMax profit ${r.maxProfit === null ? 'unlimited' : usd(r.maxProfit)} · max loss ${r.maxLoss === null ? 'unlimited' : usd(r.maxLoss)} · breakevens ${r.breakevens.map((x) => num(x)).join(', ') || 'none'}`);
           console.log(`Greeks now: Δ ${num(r.greeks.delta, 3)}  Γ ${num(r.greeks.gamma, 5)}  vega ${usd(r.greeks.vega)}/vol pt  theta ${usd(r.greeks.theta)}/day`);
           console.log(`\n   price      at expiry   ${days ? `in ${days}d` : 'today'}`.padEnd(40));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { americanPrice, baw, binomialAmerican, bsm, earlyExerciseOptimal, impliedVolAmerican } from '../src/index.ts';
+import { americanPrice, baw, binomialAmerican, bsm, earlyExerciseOptimal, impliedVolAmerican, payoff, parseOcc, yearsTo } from '../src/index.ts';
 
 describe('American options', () => {
   const base = { S: 100, K: 100, T: 0.25, r: 0.08, b: -0.04, sigma: 0.2, type: 'call' as const };
@@ -35,4 +35,13 @@ describe('American options', () => {
     expect(impliedVolAmerican(price, contract, inputs)).toBeCloseTo(0.3, 5);
     expect(impliedVolAmerican(4, contract, inputs)).toBeNull();
   });
+});
+
+
+it('prices equity payoff legs with the American model', () => {
+  const c = parseOcc('SPY261218P00650000')!;
+  const now = Date.UTC(2026, 10, 28) / 1000;
+  const result = payoff([{ kind: 'option', contract: c, qty: 1, price: 0, iv: 0.4 }], { spot: 600, now, r: 0.04, b: 0.04 });
+  const expected = americanPrice(c, { S: 600, T: yearsTo(c.expiry, now), r: 0.04, b: 0.04, sigma: 0.4 });
+  expect(result.greeks.value).toBeCloseTo(expected.price * 100, 6);
 });

@@ -1,3 +1,4 @@
+import { americanPrice } from './american.ts';
 /**
  * Options: pricing, greeks, implied volatility, contract parsing, smiles / term structure / surface, and a
  * multi-leg payoff builder. Pure functions, no I/O.
@@ -463,7 +464,8 @@ export function payoff(legs: Leg[], o: PayoffOptions): PayoffResult {
   const legValue = (l: Leg, S: number, t: number): number => {
     if (l.kind === 'underlying') return l.qty * (S - l.price);
     const T = yearsTo(l.contract.expiry, t);
-    const v = T > 0 ? bsm({ S, K: l.contract.strike, T, r, b, sigma: l.iv ?? sigma, type: l.contract.type }).price : intrinsic(l.contract.type, S, l.contract.strike);
+    const inputs = { S: Math.max(S, 1e-9), T, r, b, sigma: l.iv ?? sigma };
+    const v = T > 0 ? (l.contract.style === 'equity' ? americanPrice(l.contract, inputs).price : bsm({ ...inputs, K: l.contract.strike, type: l.contract.type }).price) : intrinsic(l.contract.type, S, l.contract.strike);
     return units(l) * (v - l.price);
   };
   const total = (S: number, t: number) => legs.reduce((a, l) => a + legValue(l, S, t), 0);
@@ -504,7 +506,8 @@ export function payoff(legs: Leg[], o: PayoffOptions): PayoffResult {
       continue;
     }
     const T = yearsTo(l.contract.expiry, at);
-    const g = bsm({ S: o.spot, K: l.contract.strike, T, r, b, sigma: l.iv ?? sigma, type: l.contract.type });
+    const inputs = { S: o.spot, T, r, b, sigma: l.iv ?? sigma };
+    const g = l.contract.style === 'equity' ? americanPrice(l.contract, inputs) : bsm({ ...inputs, K: l.contract.strike, type: l.contract.type });
     const u = units(l);
     greeks.delta += u * g.delta;
     greeks.gamma += u * g.gamma;
