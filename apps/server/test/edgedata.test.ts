@@ -333,3 +333,13 @@ describe('spot ETF flow table', () => {
     expect(parseEtfFlows('<html>Access denied</html>').rows).toEqual([]);
   });
 });
+
+describe('positioning reading', async () => {
+  const { positionReading } = await import('../src/edgedata.ts');
+  it('says "least short" for a net-short group at the top of its range, never "crowded long"', () => {
+    expect(positionReading(-1211, 1, 170)).toBe('net short, but the least short in 170 weeks (top decile of net)');
+    expect(positionReading(2285, 0.02, 170)).toBe('net long, but the least long in 170 weeks (bottom decile of net)');
+    expect(positionReading(5000, 0.95, 52)).toMatch(/near its longest/);
+    expect(positionReading(100, 0.5)).toBeNull();
+  });
+});
