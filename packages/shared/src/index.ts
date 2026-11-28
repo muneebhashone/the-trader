@@ -21,3 +21,4 @@ export * from './factors.ts';
 export * from './taxlots.ts';
 export * from './stress.ts';
 export * from './ticks.ts';
+export * from './options.ts';

@@ -131,6 +131,13 @@ export function TopBar({ onSearch }: { onSearch: (initial?: string) => void }) {
         </svg>
         <span className="hidden text-[12px] 2xl:inline">Lab</span>
       </button>
+      <button className="icon-btn" onClick={() => S().set({ optionsOpen: true })} title="Options & futures — chains, IV smile and surface, futures curves, payoff builder, paper options">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 20c4 0 6-14 9-14s5 14 9 14" />
+          <path d="M3 12h18" strokeDasharray="2 3" />
+        </svg>
+        <span className="hidden text-[12px] 2xl:inline">Options</span>
+      </button>
       <div className="seg ml-1" title="Chart layout">
         {([1, 2, 4] as const).map((n) => (
           <button

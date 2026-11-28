@@ -1,0 +1,461 @@
+/**
+ * Paper options book that shares an account with a Broker.
+ *
+ * Accounting is futures-style, like the linear book: opening a position moves no cash except the fee; the
+ * position's value change is unrealised P&L in equity, and the difference is realised into the balance when it is
+ * closed, expires or is exercised. Margin carries the rest:
+ *   long option   — fully paid: requirement = its mark value (it ties up buying power exactly like paying cash)
+ *   short option  — naked: CBOE/FINRA formula (equity) or Deribit-style (crypto), see nakedMargin()
+ *   combinations  — per underlying and expiry, capped at the worst loss to expiry (spreads, condors, covered calls)
+ * The broker sees the book through `broker.overlay`, so buying power, new-order margin checks and the margin level
+ * all include it; if the margin level falls below the stop-out level, options are closed worst-first.
+ *
+ * Expiry: crypto (Deribit) is European and cash-settled at the index; US equity is physically settled — an
+ * in-the-money option (≥ $0.01) is exercised or assigned into the stock through `broker.deliver`, at the strike.
+ * Early exercise of American options is not modelled.
+ */
+import { type OptionContract, type OptionQuote, type Side, bsm, nakedMargin, parseOption, yearsTo } from '@trader/shared';
+import type { Broker } from './broker.ts';
+import { OrderError } from './broker.ts';
+
+export interface OptionPosition {
+  symbol: string;
+  contract: OptionContract;
+  /** signed contracts */
+  qty: number;
+  /** average premium per unit of underlying (USD) */
+  avgPrice: number;
+  openedAt: number;
+  realized: number;
+  fees: number;
+}
+
+export interface OptionOrder {
+  id: string;
+  symbol: string;
+  side: Side;
+  qty: number;
+  type: 'market' | 'limit';
+  limitPrice?: number;
+  status: 'open' | 'filled' | 'cancelled' | 'rejected';
+  createdAt: number;
+  updatedAt: number;
+  fillPrice?: number;
+  reason?: string;
+}
+
+export interface OptionFill {
+  id: string;
+  symbol: string;
+  side: Side;
+  qty: number;
+  /** premium per unit of underlying */
+  price: number;
+  fee: number;
+  realized: number;
+  time: number;
+  kind: 'trade' | 'expiry' | 'exercise' | 'assignment' | 'liquidation';
+  note?: string;
+}
+
+export interface OptionsState {
+  positions: OptionPosition[];
+  orders: OptionOrder[];
+  fills: OptionFill[];
+}
+
+export type OptionsEvent =
+  | { type: 'option_fill'; fill: OptionFill }
+  | { type: 'option_order'; order: OptionOrder }
+  | { type: 'option_position'; symbol: string; position: OptionPosition | null }
+  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string };
+
+export interface OptionsMarket {
+  /** latest quote for a contract (bid/ask/mark in USD per unit, IVs) */
+  quote(symbol: string): OptionQuote | undefined;
+  /** spot price of the underlying (for marks without a quote and for settlement) */
+  spot(underlying: string): number | undefined;
+  /** settlement price at expiry (Deribit: delivery index); defaults to spot */
+  settlement?(contract: OptionContract): number | undefined;
+}
+
+export interface OptionsBookOptions {
+  /** USD per equity contract (US retail brokers: $0–0.65; default 0.65) */
+  equityFeePerContract?: number;
+  /** Deribit-style crypto fee: min(rate × underlying, cap × premium) per coin (default 0.0003 / 12.5%) */
+  cryptoFeeRate?: number;
+  cryptoFeeCap?: number;
+  /** vol for model marks when the quote has no IV (default 0.5) */
+  fallbackVol?: number;
+  /** risk-free rate for equity model marks (default 0.04) */
+  rate?: number;
+  idGen?: (prefix: string) => string;
+}
+
+const EPS = 1e-9;
+
+export class OptionsBook {
+  positions = new Map<string, OptionPosition>();
+  orders = new Map<string, OptionOrder>();
+  fills: OptionFill[] = [];
+  private listeners: ((e: OptionsEvent) => void)[] = [];
+  private o: Required<Omit<OptionsBookOptions, 'idGen'>> & { idGen: (p: string) => string };
+  private seq = 0;
+
+  constructor(
+    private broker: Broker,
+    private market: OptionsMarket,
+    state: Partial<OptionsState> = {},
+    opts: OptionsBookOptions = {},
+  ) {
+    this.o = {
+      equityFeePerContract: opts.equityFeePerContract ?? 0.65,
+      cryptoFeeRate: opts.cryptoFeeRate ?? 0.0003,
+      cryptoFeeCap: opts.cryptoFeeCap ?? 0.125,
+      fallbackVol: opts.fallbackVol ?? 0.5,
+      rate: opts.rate ?? 0.04,
+      idGen: opts.idGen ?? ((p) => `${p}${Date.now().toString(36)}${(this.seq++).toString(36)}`),
+    };
+    for (const p of state.positions ?? []) this.positions.set(p.symbol, p);
+    for (const x of state.orders ?? []) if (x.status === 'open') this.orders.set(x.id, x);
+    this.fills = state.fills ?? [];
+    broker.overlay = () => ({ unrealized: this.unrealized(), margin: this.margin() });
+    broker.onReset = () => this.clear();
+  }
+
+  /** Drop every position and order without booking P&L (the account is being reset). */
+  clear() {
+    for (const o of this.orders.values()) {
+      o.status = 'cancelled';
+      o.reason = 'account reset';
+      this.emit({ type: 'option_order', order: o });
+    }
+    this.orders.clear();
+    for (const sym of [...this.positions.keys()]) {
+      this.positions.delete(sym);
+      this.emit({ type: 'option_position', symbol: sym, position: null });
+    }
+  }
+
+  on(fn: (e: OptionsEvent) => void) {
+    this.listeners.push(fn);
+    return () => (this.listeners = this.listeners.filter((x) => x !== fn));
+  }
+  private emit(e: OptionsEvent) {
+    for (const l of this.listeners) l(e);
+  }
+  private notice(level: 'info' | 'warn' | 'error', message: string) {
+    this.emit({ type: 'notice', level, message });
+  }
+
+  /** Detach from the broker (account deleted / tests). */
+  detach() {
+    this.broker.overlay = undefined;
+    this.broker.onReset = undefined;
+  }
+
+  // ---------------------------------------------------------------- valuation
+
+  private spotOf(c: OptionContract): number | undefined {
+    return this.market.spot(c.underlying) ?? this.market.quote(c.symbol)?.indexPrice;
+  }
+
+  /** Mark per unit: the venue mark, else mid, else the model at the quote's IV (or the fallback vol). */
+  mark(c: OptionContract): number {
+    const q = this.market.quote(c.symbol);
+    if (q?.mark != null && q.mark >= 0) return q.mark;
+    if (q?.bid != null && q?.ask != null) return (q.bid + q.ask) / 2;
+    const S = q?.underlyingPrice ?? this.spotOf(c);
+    if (!S) return this.positions.get(c.symbol)?.avgPrice ?? 0;
+    const T = yearsTo(c.expiry, this.broker.now());
+    const crypto = c.style === 'crypto';
+    return bsm({ S, K: c.strike, T, r: crypto ? 0 : this.o.rate, b: crypto ? 0 : this.o.rate, sigma: q?.markIv ?? this.o.fallbackVol, type: c.type }).price;
+  }
+
+  unrealized(): number {
+    let u = 0;
+    for (const p of this.positions.values()) u += p.qty * p.contract.multiplier * (this.mark(p.contract) - p.avgPrice);
+    return u;
+  }
+
+  /** Margin for the whole book (see the file header). */
+  margin(positions: OptionPosition[] = [...this.positions.values()]): number {
+    const groups = new Map<string, OptionPosition[]>();
+    for (const p of positions) {
+      if (Math.abs(p.qty) < EPS) continue;
+      const k = p.contract.underlying;
+      groups.set(k, [...(groups.get(k) ?? []), p]);
+    }
+    let total = 0;
+    for (const [underlying, ps] of groups) total += this.groupMargin(underlying, ps);
+    return total;
+  }
+
+  private groupMargin(underlying: string, ps: OptionPosition[]): number {
+    const S = this.spotOf(ps[0].contract) ?? 0;
+    // covered calls: long underlying in the linear book covers short calls unit for unit
+    let cover = Math.max(0, this.broker.positions.get(underlying)?.qty ?? 0);
+    const covered = new Map<string, number>();
+    for (const p of [...ps].filter((x) => x.qty < 0 && x.contract.type === 'call').sort((a, b) => a.contract.strike - b.contract.strike)) {
+      const units = Math.min(cover, -p.qty * p.contract.multiplier);
+      if (units > 0) covered.set(p.symbol, units);
+      cover -= units;
+    }
+    let naive = 0;
+    for (const p of ps) {
+      const m = this.mark(p.contract);
+      const units = Math.abs(p.qty) * p.contract.multiplier;
+      if (p.qty > 0) naive += m * units;
+      else {
+        const naked = units - (covered.get(p.symbol) ?? 0);
+        naive += naked * nakedMargin(p.contract, S || p.contract.strike, m);
+      }
+    }
+    // a defined-risk combination (one expiry, net calls not short) never needs more than its worst loss to expiry
+    const expiries = new Set(ps.map((p) => p.contract.expiry));
+    if (expiries.size !== 1 || covered.size) return naive;
+    const units = (p: OptionPosition) => p.qty * p.contract.multiplier;
+    const callUnits = ps.reduce((a, p) => a + (p.contract.type === 'call' ? units(p) : 0), 0);
+    if (callUnits < -EPS) return naive;
+    const value = (x: number) => ps.reduce((a, p) => a + units(p) * Math.max(0, p.contract.type === 'call' ? x - p.contract.strike : p.contract.strike - x), 0);
+    const minAtExpiry = Math.min(...[0, ...ps.map((p) => p.contract.strike)].map(value));
+    const markValue = ps.reduce((a, p) => a + units(p) * this.mark(p.contract), 0);
+    return Math.max(0, Math.min(naive, markValue - minAtExpiry));
+  }
+
+  /** Book greeks per underlying (delta/gamma in units of underlying, vega per vol point, theta per day, USD). */
+  greeks() {
+    const now = this.broker.now();
+    const out = new Map<string, { underlying: string; delta: number; gamma: number; vega: number; theta: number; value: number }>();
+    for (const p of this.positions.values()) {
+      const c = p.contract;
+      const q = this.market.quote(c.symbol);
+      const S = q?.underlyingPrice ?? this.spotOf(c);
+      if (!S) continue;
+      const crypto = c.style === 'crypto';
+      const r = crypto ? 0 : this.o.rate;
+      const g = bsm({ S, K: c.strike, T: yearsTo(c.expiry, now), r, b: r, sigma: q?.markIv ?? this.o.fallbackVol, type: c.type });
+      const u = p.qty * c.multiplier;
+      const row = out.get(c.underlying) ?? { underlying: c.underlying, delta: 0, gamma: 0, vega: 0, theta: 0, value: 0 };
+      row.delta += u * g.delta;
+      row.gamma += u * g.gamma;
+      row.vega += (u * g.vega) / 100;
+      row.theta += (u * g.theta) / 365;
+      row.value += u * this.mark(c);
+      out.set(c.underlying, row);
+    }
+    return [...out.values()];
+  }
+
+  // ---------------------------------------------------------------- trading
+
+  fee(c: OptionContract, qty: number, price: number): number {
+    if (c.style === 'equity') return this.o.equityFeePerContract * qty;
+    const S = this.spotOf(c) ?? c.strike;
+    return Math.min(this.o.cryptoFeeRate * S, this.o.cryptoFeeCap * price) * qty * c.multiplier;
+  }
+
+  placeOrder(req: { symbol: string; side: Side; qty: number; type?: 'market' | 'limit'; limitPrice?: number }): OptionOrder {
+    const c = parseOption(req.symbol);
+    if (!c) throw new OrderError(`${req.symbol} is not an option symbol (Deribit BTC-27DEC26-100000-C or OCC SPY261218C00600000)`);
+    const now = this.broker.now();
+    if (c.expiry <= now) throw new OrderError(`${c.symbol} has expired`);
+    if (!(req.qty > 0) || !Number.isFinite(req.qty)) throw new OrderError('Quantity must be greater than 0');
+    const step = c.style === 'equity' ? 1 : 0.1; // equity whole contracts; Deribit 0.1 coin minimum
+    const qty = Math.round(req.qty / step) * step;
+    if (qty < step - EPS) throw new OrderError(`Minimum is ${step} contract${step === 1 ? '' : 's'}`);
+    const type = req.type ?? 'market';
+    if (type === 'limit' && !(req.limitPrice! > 0)) throw new OrderError('Limit price required');
+    const o: OptionOrder = { id: this.o.idGen('oo_'), symbol: c.symbol, side: req.side, qty: Number(qty.toFixed(8)), type, limitPrice: req.limitPrice, status: 'open', createdAt: now, updatedAt: now };
+    const q = this.market.quote(c.symbol);
+    const touch = req.side === 'buy' ? q?.ask : q?.bid;
+    if (type === 'market') {
+      if (touch == null || !(touch > 0)) throw new OrderError(`${c.symbol}: no ${req.side === 'buy' ? 'offer' : 'bid'} to trade against right now`);
+      this.execute(o, c, touch, 'trade', true);
+      return o;
+    }
+    // a marketable limit fills now at the touch; otherwise it rests
+    if (touch != null && touch > 0 && (req.side === 'buy' ? touch <= o.limitPrice! : touch >= o.limitPrice!)) {
+      this.execute(o, c, touch, 'trade', true);
+      return o;
+    }
+    this.checkMargin(c, o.side, o.qty, o.limitPrice!); // refuse now rather than at fill
+    this.orders.set(o.id, o);
+    this.emit({ type: 'option_order', order: o });
+    return o;
+  }
+
+  cancelOrder(id: string): OptionOrder {
+    const o = this.orders.get(id);
+    if (!o) throw new OrderError('No such open option order');
+    o.status = 'cancelled';
+    o.updatedAt = this.broker.now();
+    this.orders.delete(id);
+    this.emit({ type: 'option_order', order: o });
+    return o;
+  }
+
+  closePosition(symbol: string): OptionOrder {
+    const p = this.positions.get(symbol);
+    if (!p) throw new OrderError(`No ${symbol} position`);
+    return this.placeOrder({ symbol, side: p.qty > 0 ? 'sell' : 'buy', qty: Math.abs(p.qty) });
+  }
+
+  /** Throws when the trade would take free margin below zero. */
+  private checkMargin(c: OptionContract, side: Side, qty: number, price: number) {
+    const before = this.margin();
+    const after = this.margin(this.simulate(c, side, qty, price));
+    const fee = this.fee(c, qty, price);
+    const need = after - before + fee;
+    const free = this.broker.summary().freeMargin;
+    if (need > EPS && need > free + 1e-6) throw new OrderError(`Insufficient margin: need ${need.toFixed(2)} USD, free ${free.toFixed(2)} USD`);
+  }
+
+  private simulate(c: OptionContract, side: Side, qty: number, price: number): OptionPosition[] {
+    const all = [...this.positions.values()].map((p) => ({ ...p }));
+    const signed = side === 'buy' ? qty : -qty;
+    const p = all.find((x) => x.symbol === c.symbol);
+    if (p) p.qty += signed;
+    else all.push({ symbol: c.symbol, contract: c, qty: signed, avgPrice: price, openedAt: 0, realized: 0, fees: 0 });
+    return all;
+  }
+
+  private execute(o: OptionOrder, c: OptionContract, price: number, kind: OptionFill['kind'], sync = false) {
+    const now = this.broker.now();
+    try {
+      if (kind === 'trade') this.checkMargin(c, o.side, o.qty, price);
+    } catch (e) {
+      o.status = 'rejected';
+      o.reason = (e as Error).message;
+      o.updatedAt = now;
+      this.orders.delete(o.id);
+      this.emit({ type: 'option_order', order: o });
+      if (sync) throw e;
+      this.notice('error', `${c.symbol}: option order rejected — ${o.reason}`);
+      return;
+    }
+    const fee = kind === 'trade' || kind === 'liquidation' ? this.fee(c, o.qty, price) : 0;
+    const realized = this.apply(c, o.side === 'buy' ? o.qty : -o.qty, price, fee);
+    o.status = 'filled';
+    o.fillPrice = price;
+    o.updatedAt = now;
+    this.orders.delete(o.id);
+    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side: o.side, qty: o.qty, price, fee, realized, time: now, kind });
+    this.emit({ type: 'option_order', order: o });
+  }
+
+  /** Move a position by `signed` contracts at `price`; returns realised P&L (already booked to the broker). */
+  private apply(c: OptionContract, signed: number, price: number, fee: number): number {
+    const now = this.broker.now();
+    let p = this.positions.get(c.symbol);
+    let realized = 0;
+    if (!p) {
+      p = { symbol: c.symbol, contract: c, qty: signed, avgPrice: price, openedAt: now, realized: 0, fees: 0 };
+      this.positions.set(c.symbol, p);
+    } else if (Math.sign(p.qty) === Math.sign(signed)) {
+      p.avgPrice = (Math.abs(p.qty) * p.avgPrice + Math.abs(signed) * price) / (Math.abs(p.qty) + Math.abs(signed));
+      p.qty += signed;
+    } else {
+      const closing = Math.min(Math.abs(p.qty), Math.abs(signed));
+      realized = Math.sign(p.qty) * closing * c.multiplier * (price - p.avgPrice);
+      const rest = Math.abs(signed) - closing;
+      p.qty += Math.sign(signed) * closing;
+      if (rest > EPS) {
+        p.qty = Math.sign(signed) * rest;
+        p.avgPrice = price;
+        p.openedAt = now;
+      }
+    }
+    p.qty = Number(p.qty.toFixed(8));
+    p.realized += realized;
+    p.fees += fee;
+    if (realized) this.broker.adjustBalance(realized, 'option_pnl', c.symbol);
+    if (fee) this.broker.adjustBalance(-fee, 'option_fee', c.symbol);
+    if (Math.abs(p.qty) < EPS) {
+      this.positions.delete(c.symbol);
+      this.emit({ type: 'option_position', symbol: c.symbol, position: null });
+    } else this.emit({ type: 'option_position', symbol: c.symbol, position: p });
+    return realized;
+  }
+
+  private record(f: OptionFill) {
+    this.fills.push(f);
+    if (this.fills.length > 500) this.fills.splice(0, this.fills.length - 500);
+    this.emit({ type: 'option_fill', fill: f });
+  }
+
+  // ---------------------------------------------------------------- the clock
+
+  /** Call on every quote refresh: fills resting limits, settles expiries, enforces the stop-out. */
+  update() {
+    const now = this.broker.now();
+    for (const o of [...this.orders.values()]) {
+      const c = parseOption(o.symbol)!;
+      if (c.expiry <= now) {
+        o.status = 'cancelled';
+        o.reason = 'expired';
+        o.updatedAt = now;
+        this.orders.delete(o.id);
+        this.emit({ type: 'option_order', order: o });
+        continue;
+      }
+      const q = this.market.quote(o.symbol);
+      const touch = o.side === 'buy' ? q?.ask : q?.bid;
+      // a resting limit fills at its own price once the other side trades through it
+      if (touch != null && touch > 0 && (o.side === 'buy' ? touch < o.limitPrice! : touch > o.limitPrice!)) this.execute(o, c, o.limitPrice!, 'trade');
+    }
+    for (const p of [...this.positions.values()]) if (p.contract.expiry <= now) this.settle(p);
+    this.enforceStopOut();
+  }
+
+  private settle(p: OptionPosition) {
+    const c = p.contract;
+    const S = this.market.settlement?.(c) ?? this.spotOf(c);
+    if (S === undefined) return; // wait for a price
+    const now = this.broker.now();
+    const intrinsic = Math.max(0, c.type === 'call' ? S - c.strike : c.strike - S);
+    const long = p.qty > 0; // read before apply() moves the position to zero
+    const signedQty = p.qty;
+    const side: Side = long ? 'sell' : 'buy';
+    const qty = Math.abs(p.qty);
+    if (c.settlement === 'physical' && intrinsic >= 0.01) {
+      // exercise (long) or assignment (short): the premium is spent/kept, the stock moves at the strike
+      const units = qty * c.multiplier;
+      const stockSide: Side = (c.type === 'call') === long ? 'buy' : 'sell';
+      const realized = this.apply(c, -signedQty, 0, 0);
+      const ok = this.broker.deliver(c.underlying, stockSide, units, c.strike);
+      if (ok) {
+        this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side, qty, price: 0, fee: 0, realized, time: now, kind: long ? 'exercise' : 'assignment', note: `${stockSide} ${units} ${c.underlying} at ${c.strike} (settlement ${S.toFixed(2)})` });
+        this.notice('info', `${c.symbol} ${long ? 'exercised' : 'assigned'}: ${stockSide} ${units} ${c.underlying} at ${c.strike}.`);
+      } else {
+        // not enough margin to take delivery: the broker would close it out; settle the intrinsic in cash
+        const cash = Math.sign(signedQty) * units * intrinsic;
+        this.broker.adjustBalance(cash, 'option_pnl', c.symbol);
+        this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side, qty, price: intrinsic, fee: 0, realized: realized + cash, time: now, kind: 'expiry', note: 'delivery refused for margin — settled in cash' });
+        this.notice('warn', `${c.symbol}: not enough margin to take delivery of ${units} ${c.underlying}; settled in cash.`);
+      }
+      return;
+    }
+    const realized = this.apply(c, -signedQty, intrinsic, 0);
+    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side, qty, price: intrinsic, fee: 0, realized, time: now, kind: 'expiry', note: `settled at ${S.toFixed(2)}` });
+  }
+
+  private enforceStopOut() {
+    const stopOut = this.broker.account.settings.stopOutLevel;
+    for (let guard = 0; guard < 50; guard++) {
+      const s = this.broker.summary();
+      if (s.marginLevel === null || s.marginLevel >= stopOut || !this.positions.size) return;
+      const worst = [...this.positions.values()].sort((a, b) => a.qty * a.contract.multiplier * (this.mark(a.contract) - a.avgPrice) - b.qty * b.contract.multiplier * (this.mark(b.contract) - b.avgPrice))[0];
+      const q = this.market.quote(worst.symbol);
+      const price = worst.qty > 0 ? q?.bid : q?.ask;
+      if (price == null || !(price > 0)) return; // no market to close into
+      const o: OptionOrder = { id: this.o.idGen('oo_'), symbol: worst.symbol, side: worst.qty > 0 ? 'sell' : 'buy', qty: Math.abs(worst.qty), type: 'market', status: 'open', createdAt: this.broker.now(), updatedAt: this.broker.now() };
+      this.execute(o, worst.contract, price, 'liquidation');
+      this.notice('error', `Stop-out: ${worst.symbol} option position closed at margin level ${(s.marginLevel * 100).toFixed(0)}%.`);
+    }
+  }
+
+  serialize(): OptionsState {
+    return { positions: [...this.positions.values()], orders: [...this.orders.values()], fills: this.fills.slice(-500) };
+  }
+}
