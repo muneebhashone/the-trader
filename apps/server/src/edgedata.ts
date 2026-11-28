@@ -68,6 +68,8 @@ export interface CotRow {
   percentile: number | null;
   weeks: number;
   crowded: 'long' | 'short' | null;
+  /** plain reading of `crowded` with the sign of the net position */
+  reading?: string | null;
 }
 
 export type CotFreshnessStatus = 'current' | 'delayed-by-holiday' | 'stale';
@@ -96,6 +98,8 @@ export interface TffSide {
   changeNet: number | null;
   percentile: number | null;
   crowded: 'long' | 'short' | null;
+  /** plain reading of `crowded` with the sign of the net position */
+  reading?: string | null;
 }
 
 export interface TffRow {
@@ -804,7 +808,20 @@ function tffSide(rows: { long: number; short: number }[], oi: number): TffSide {
     changeNet: prev ? net - (prev.long - prev.short) : null,
     percentile: pct,
     crowded: pct === null ? null : pct >= 0.9 ? 'long' : pct <= 0.1 ? 'short' : null,
+    reading: positionReading(net, pct, rows.length),
   };
+}
+
+/**
+ * Plain reading of a net position against its own history: "crowded long" on a group that is net short only means
+ * it is the least short it has been, so say that instead of leaving the label to be misread.
+ */
+export function positionReading(net: number, pct: number | null, weeks?: number): string | null {
+  if (pct === null) return null;
+  const span = weeks ? ` in ${weeks} weeks` : ' in its history';
+  if (pct >= 0.9) return net >= 0 ? `net long, near its longest${span} (top decile)` : `net short, but the least short${span} (top decile of net)`;
+  if (pct <= 0.1) return net <= 0 ? `net short, near its shortest${span} (bottom decile)` : `net long, but the least long${span} (bottom decile of net)`;
+  return null;
 }
 
 async function buildCot(): Promise<EdgeData['cot']> {
@@ -847,6 +864,7 @@ async function buildCot(): Promise<EdgeData['cot']> {
       percentile: pct,
       weeks: parsed.length,
       crowded: pct === null ? null : pct >= 0.9 ? 'long' : pct <= 0.1 ? 'short' : null,
+      reading: positionReading(net, pct, parsed.length),
     });
   }
 
