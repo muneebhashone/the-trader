@@ -1,13 +1,14 @@
 /**
  * Options in the book's VaR by full revaluation, not by delta.
  *
- * Each historical day k gives the underlying a return r_k over a calendar gap g_k (1 day for crypto, 3 over a
- * weekend for a stock). Every option leg is repriced at S·(1+r_k), g_k days closer to expiry, at today's implied
- * vol (sticky strike), and the change in value is that scenario's P&L. This is frozen-IV spot-and-time VaR:
- *   - delta-only VaR is reported beside it, and the time-only P&L (theta over one day) separately, so the gap
- *     between full and delta-only is not all gamma;
- *   - implied vol does not move with spot in the scenarios (no free history of IV surfaces for most of the book),
- *     so a crash comes without its vol spike. Vega is shown as a separate stress (±5 / ±10 vol points);
+ * Each historical step k gives the underlying a return r_k over a calendar gap g_k (1 day for crypto, 3 over a
+ * weekend for a stock). Every option leg is repriced at S·(1+r_k), g_k days closer to expiry, and the change in value
+ * is that scenario's P&L (sticky strike). Implied vol in the scenario:
+ *   - BTC / ETH: today's IV × that step's ratio in Deribit's 30-day DVOL index (β = 1, the same multiplier on every
+ *     strike and expiry: no smile or term-structure dynamics);
+ *   - equity, and any day without index data: frozen at today's (no free IV history), so a crash there comes
+ *     without its vol spike. The ±5 / ±10-point vega stress is an add-on there and a separate what-if elsewhere;
+ *   - delta-only VaR and theta are reported beside it, so the full-minus-delta gap reads as convexity net of decay;
  *   - equity legs carry the same projected dividend schedule the chain solved their IV with (escrowed in the
  *     tree, same step count), and S is spot, not the forward; crypto legs are priced on the forward
  *     with b = 0, r = 0, the same as the book's own marks.
