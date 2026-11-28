@@ -28,6 +28,8 @@ const GROUPS: { tool: Tool; icon: IconName; label: string; key?: string }[][] = 
   [
     { tool: 'text', icon: 'text', label: 'Text note', key: 'Alt+X' },
     { tool: 'measure', icon: 'measure', label: 'Measure (price, %, bars)', key: 'Alt+M' },
+    { tool: 'volumeProfile', icon: 'measure', label: 'Fixed-range volume profile (drag a range)' },
+    { tool: 'anchoredVwap', icon: 'trend', label: 'Anchored VWAP (click a bar)' },
     { tool: 'eraser', icon: 'eraser', label: 'Eraser (click a drawing)' },
   ],
 ];

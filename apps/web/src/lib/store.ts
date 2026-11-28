@@ -22,6 +22,7 @@ export interface ChartConfig {
   tf: string;
   chartType: ChartType;
   indicators: IndicatorConfig[];
+  visibleProfile?: boolean;
 }
 
 export type Tool = 'cursor' | DrawingType | 'eraser';

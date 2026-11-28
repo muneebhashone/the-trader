@@ -105,6 +105,19 @@ const PREVIEW_OK = (body: any) => ({
 });
 
 describe('trader-mcp tools', () => {
+  it('sets, lists and deletes price alerts without an order confirmation token', async () => {
+    const { f, calls } = fakeServer({
+      'GET /api/price-alerts': () => ({ alerts: [] }),
+      'POST /api/price-alerts': body => ({ alert: { id: 'a1', ...body } }),
+      'DELETE /api/price-alerts/a1': () => ({ deleted: true }),
+    });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    expect((await call('alerts_list')).error).toBe(false);
+    expect((await call('alerts_set', { symbol: 'AAPL', price: 100, direction: 'up' })).error).toBe(false);
+    expect((await call('alerts_delete', { id: 'a1' })).error).toBe(false);
+    expect(calls.map(c => c.method)).toEqual(['GET', 'POST', 'DELETE']);
+    await client.close();
+  });
   it('exposes the desk toolset, and nothing that sends an order to a real broker', async () => {
     const { client } = await connect(new TraderApi('http://t', fakeServer({}).f));
     const names = (await client.listTools()).tools.map((t) => t.name);
