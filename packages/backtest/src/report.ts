@@ -73,7 +73,9 @@ export function formatOptimize(o: OptimizeResult, top = 10): string {
 
 export function formatWalkForward(w: WalkForwardResult): string {
   const L: string[] = [];
-  L.push(`Walk-forward, ${w.folds.length} folds, optimising ${w.objective} in-sample and trading the next unseen window.`);
+  L.push(`Walk-forward: ${w.setup.folds} ${w.setup.window} folds, OOS fraction ${w.setup.oosFraction}, grid ${w.setup.gridSize}, max trials ${w.setup.maxTrials}, objective ${w.objective}.`);
+  L.push(`Train/test bars by fold: ${w.setup.windows.map(f => `${f.trainBars}/${f.testBars} (warmup ${f.warmupBars}, min ${f.selectionRule.minTrades})`).join(', ')}.`);
+  L.push(w.setup.selectionRule);
   L.push('');
   const prm = (f: (typeof w.folds)[number]) => (f.params ? Object.entries(f.params).map(([k, v]) => `${k}=${v}`).join(' ') : 'no valid set');
   const pw = Math.max(8, ...w.folds.map((f) => prm(f).length)) + 2;

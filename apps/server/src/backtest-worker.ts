@@ -36,6 +36,19 @@ function addWalkForwardHeadline(result: ReturnType<typeof cpcv>, w: ReturnType<t
 }
 
 
+function walkForwardComparison(w: ReturnType<typeof walkForward>, defaultMaxTrials: number) {
+  const s = w.setup;
+  const differences: string[] = [];
+  if (s.folds !== 5) differences.push(`folds ${s.folds} vs 5`);
+  if (s.anchored) differences.push('anchored vs rolling');
+  if (s.oosFraction !== 0.25) differences.push(`OOS fraction ${s.oosFraction} vs 0.25`);
+  if (s.maxTrials !== defaultMaxTrials) differences.push(`maxTrials ${s.maxTrials} vs ${defaultMaxTrials}`);
+  if (s.objective !== 'sharpe') differences.push(`objective ${s.objective} vs sharpe`);
+  if (job.minTrades !== undefined) differences.push(`minTrades ${job.minTrades} vs duration-scaled default`);
+  if (job.maxDrawdown !== undefined) differences.push(`maxDrawdown ${job.maxDrawdown} vs no maximum`);
+  return { differs: differences.length > 0, differences, basis: 'Compared with a default server walk-forward on the same data and parameter grid; default activity and drawdown filters.' };
+}
+
 async function portfolio() {
   const strategy = await findPortfolioStrategy(job.strategyPath ?? job.strategy, job.strategyDir);
   const progress = (d: number, t: number) => parentPort?.postMessage({ progress: { done: d, total: t } });
@@ -57,15 +70,16 @@ async function portfolio() {
   const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, priorTrials: job.priorTrials, onProgress: progress };
   if (job.mode === 'cpcv') {
     const bars = Math.max(...Object.values(data).map(c => c.length));
-    const cheap = bars * Math.min(job.maxTrials ?? 200, Object.values(job.space ?? {}).reduce((n, x) => n * x.length, 1)) * Object.keys(data).length <= 300000;
+    const cheap = bars * Math.min(job.walkForwardMaxTrials ?? job.maxTrials ?? 200, Object.values(job.space ?? {}).reduce((n, x) => n * x.length, 1)) * Object.keys(data).length <= 300000;
     let w: ReturnType<typeof walkForwardPortfolio> | null = null;
     let walkError: string | undefined;
-    if (cheap) try { w = walkForwardPortfolio(data, strategy, { ...opt, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
+    if (cheap) try { w = walkForwardPortfolio(data, strategy, { ...opt, maxTrials: job.walkForwardMaxTrials ?? job.maxTrials, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
     const result = cpcvPortfolio(data, strategy, { ...opt, priorTrials: w?.trialStats ? mergeStats(job.priorTrials ?? { n: 0, sum: 0, sumSq: 0 }, w.trialStats) : job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
-    result.walkForward = w ? { oosSharpe: w.oosSharpe, efficiency: w.efficiency, oosTrades: w.oosTrades, anyValid: w.anyValid } : null;
+    result.walkForward = w ? { oosSharpe: w.oosSharpe, efficiency: w.efficiency, oosTrades: w.oosTrades, anyValid: w.anyValid, setup: w.setup, comparisonToDefault: walkForwardComparison(w, 300) } : null;
     if (!result.best) result.cumulativeTrials = job.priorTrials?.n ?? 0;
     if (result.best && w?.trialStats) result.trialStats = mergeStats(result.trialStats, w.trialStats);
     addWalkForwardHeadline(result, w);
+    if (result.walkForward) result.headline.reasons.push(result.walkForward.comparisonToDefault.differs ? `Embedded walk-forward differs from default: ${result.walkForward.comparisonToDefault.differences.join('; ')}.` : 'Embedded walk-forward uses the default fold setup for this grid and filters.');
     if (!w) result.warnings.push(`Default walk-forward unavailable: ${walkError ?? 'estimated work exceeds the cheap-run limit'}; run research_walkforward separately.`);
     return { kind: 'cpcv', result };
   }
@@ -93,15 +107,16 @@ async function main() {
     return { kind: 'optimize', result: { ...o, trials: o.trials.slice(0, 200), bestResult: o.bestResult ? { ...o.bestResult, signals: undefined } : null } };
   }
   if (job.mode === 'cpcv') {
-    const cheap = job.candles.length * Math.min(job.maxTrials ?? 200, Object.values(job.space ?? {}).reduce((n, x) => n * x.length, 1)) <= 300000;
+    const cheap = job.candles.length * Math.min(job.walkForwardMaxTrials ?? job.maxTrials ?? 200, Object.values(job.space ?? {}).reduce((n, x) => n * x.length, 1)) <= 300000;
     let w: ReturnType<typeof walkForward> | null = null;
     let walkError: string | undefined;
-    if (cheap) try { w = walkForward(job.candles, strategy, { ...opt, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
+    if (cheap) try { w = walkForward(job.candles, strategy, { ...opt, maxTrials: job.walkForwardMaxTrials ?? job.maxTrials, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
     const r = cpcv(job.candles, strategy, { ...opt, priorTrials: w?.trialStats ? mergeStats(job.priorTrials ?? { n: 0, sum: 0, sumSq: 0 }, w.trialStats) : job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
-    r.walkForward = w ? { oosSharpe: w.oosSharpe, efficiency: w.efficiency, oosTrades: w.oosTrades, anyValid: w.anyValid } : null;
+    r.walkForward = w ? { oosSharpe: w.oosSharpe, efficiency: w.efficiency, oosTrades: w.oosTrades, anyValid: w.anyValid, setup: w.setup, comparisonToDefault: walkForwardComparison(w, 1000) } : null;
     if (!r.best) r.cumulativeTrials = job.priorTrials?.n ?? 0;
     if (r.best && w?.trialStats) r.trialStats = mergeStats(r.trialStats, w.trialStats);
     addWalkForwardHeadline(r, w);
+    if (r.walkForward) r.headline.reasons.push(r.walkForward.comparisonToDefault.differs ? `Embedded walk-forward differs from default: ${r.walkForward.comparisonToDefault.differences.join('; ')}.` : 'Embedded walk-forward uses the default fold setup for this grid and filters.');
     if (!w) r.warnings.push(`Default walk-forward unavailable: ${walkError ?? 'estimated work exceeds the cheap-run limit'}; run research_walkforward separately.`);
     return { kind: 'cpcv', result: r };
   }

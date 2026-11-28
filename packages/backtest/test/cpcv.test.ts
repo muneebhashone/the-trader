@@ -42,6 +42,8 @@ describe('cpcv', () => {
     expect(r.headline.reasons.join(' ')).toMatch(/purge capped/);
     expect(r.purgeCapped).toBe(true);
     expect(r.fallbackBootstrap?.label).toMatch(/does not correct for selection/);
+    expect(r.purgeSensitivity?.rows).toHaveLength(3);
+    expect(new Set(r.purgeSensitivity!.rows.map(row => row.pbo)).size).toBe(1);
     expect(r.fallbackBootstrap!.blockLengthDays).toBeGreaterThanOrEqual(r.fallbackBootstrap!.medianHoldingDays);
     expect(r.fallbackBootstrap!.sharpeCI.low).toBeLessThanOrEqual(r.fallbackBootstrap!.sharpeCI.high);
     expect(r.fallbackBootstrap!.probabilitySharpePositive).toBeGreaterThanOrEqual(0);
@@ -66,6 +68,16 @@ describe('cpcv', () => {
     expect(r.headline.oosSharpeStatistic!.value).toBeCloseTo((r.pathSharpes[0] + r.pathSharpes[1]) / 2);
     expect(r.headline.reasons.join(' ')).toMatch(/every 2–10 group layout.*caps/);
     expect(r.headline.verdict).toBe('inconclusive');
+    expect(r.fallbackBootstrap?.label).toMatch(/does not correct for selection/);
+    expect(r.fallbackBootstrap!.blockLengthDays).toBeGreaterThanOrEqual(r.fallbackBootstrap!.medianHoldingDays);
+    expect(r.purgeSensitivity?.label).toMatch(/PBO.*does not change with purge/);
+    expect(r.purgeSensitivity!.rows.map(row => row.multiple)).toEqual([0.5, 1, 1.5]);
+    for (const row of r.purgeSensitivity!.rows) {
+      expect(row.requestedPurge).toBe(Math.ceil(r.purgeSensitivity!.measuredHoldingBars * row.multiple));
+      expect(row.paths).not.toBeNull();
+      expect(row).toHaveProperty('medianOosSharpe');
+      expect(row).toHaveProperty('pbo');
+    }
   });
   it('admits exactly 20 trades against the default minimum of 21 only for the requested configuration', () => {
     const strategy: import('../src/types.ts').Strategy<{ period: number }> = {

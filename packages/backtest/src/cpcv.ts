@@ -50,7 +50,7 @@ export interface CpcvResult {
   selectionRule: SelectionRule;
   requestedConfig: RequestedConfig;
   groupsTried: { groups: number; testGroups: number; paths: number; minTrainBars: number; cap: number; required: number; capped: boolean; reason: string }[];
-  walkForward?: { oosSharpe: number; efficiency: number | null; oosTrades: number; anyValid: boolean | undefined } | null;
+  walkForward?: { oosSharpe: number; efficiency: number | null; oosTrades: number; anyValid: boolean | undefined; setup: import('./optimize.ts').WalkForwardResult['setup']; comparisonToDefault: { differs: boolean; differences: string[]; basis: string } } | null;
   configs: number;
   gridSize: number;
   bars: number;
@@ -89,6 +89,7 @@ export interface CpcvResult {
   purgeCapped: boolean;
   fallbackBootstrap: { label: string; blockLengthDays: number; medianHoldingDays: number; observations: number; samples: number; sharpeCI: { low: number; high: number }; probabilitySharpePositive: number } | null;
   warnings: string[];
+  purgeSensitivity: { label: string; measuredHoldingBars: number; rows: { multiple: number; requestedPurge: number; effectivePurge: number | null; purgeCapped: boolean | null; groups: number | null; testGroups: number | null; paths: number | null; medianOosSharpe: number | null; oosStatistic: { label: string; value: number } | null; pbo: number | null; unmatchedTrainSplits: number | null; error?: string }[] } | null;
   spa: { pValue: number; pLower: number; pUpper: number } | null;
   /**
    * The same questions against buy-and-hold instead of cash: beating cash on a rising market can be beta. A long
@@ -152,7 +153,7 @@ export function cpcvPortfolio(data: Record<string, Candle[]>, strategy: Portfoli
   }, sourceWarnings, 'orders');
 }
 
-function calculateCpcv(times: number[], strategy: { params: Strategy<any>['params'] }, opts: Omit<CpcvOptions, 'symbol' | 'tf' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'>, run: (p: Params) => { equity: {time: number; equity: number}[]; metrics: import('./types.ts').BacktestMetrics; holds: number[]; holdDays: number[]; activityIntervals: [number, number][]; activity?: number }, block: (p: Params, a: number, b: number) => {time: number; equity: number}[], holdSeries: () => number[], sourceWarnings: string[] = [], activity: 'closed trades' | 'orders' = 'closed trades'): CpcvResult {
+function calculateCpcv(times: number[], strategy: { params: Strategy<any>['params'] }, opts: Omit<CpcvOptions, 'symbol' | 'tf' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'>, run: (p: Params) => { equity: {time: number; equity: number}[]; metrics: import('./types.ts').BacktestMetrics; holds: number[]; holdDays: number[]; activityIntervals: [number, number][]; activity?: number }, block: (p: Params, a: number, b: number) => {time: number; equity: number}[], holdSeries: () => number[], sourceWarnings: string[] = [], activity: 'closed trades' | 'orders' = 'closed trades', sensitivityMode = false): CpcvResult {
   const start = opts.config?.tradeFrom ?? 0;
   const sampleTimes = activity === 'closed trades' ? times.slice(Math.max(0, start)) : times.filter(t => t >= start);
   const selectionRule = selectionRuleFor(sampleTimes, opts.minTrades, opts.maxDrawdown, activity);
@@ -216,13 +217,14 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
 
   const empty = (why: string): CpcvResult => ({
     selectionRule, requestedConfig, groupsTried, configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, details: { oosSharpeBand: null }, chosen: [], unmatchedTrainSplits: 0, trainingActivity: [], pbo: null, best: null, effectiveConfigs: cols.length, configEffectiveN: 0, ledgerEffectiveTrials: null, oosBandIsDistribution: false, purge: 0,
-    deflatedSharpe: null, deflatedSharpeRawTrials: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: null, oosSharpeStatistic: null, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
+    deflatedSharpe: null, deflatedSharpeRawTrials: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, purgeSensitivity: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: null, oosSharpeStatistic: null, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
   });
   if (!cols.length) return empty(`no configuration met the ${selectionRule.minTrades}-${activity} minimum${opts.maxDrawdown === undefined ? '' : ` and ${(opts.maxDrawdown * 100).toFixed(1)}% maximum drawdown`}; no trials added to the ledger. Lower minTrades or loosen maxDrawdown, or use a longer sample.`);
 
   // ---- CPCV paths
   const allHolds = cols.flatMap((c) => c.holds);
-  const wantPurge = opts.purge ?? Math.max(5, Math.ceil(q(allHolds, 0.95)));
+  const measuredHoldingBars = allHolds.length ? Math.ceil(q(allHolds, 0.95)) : null;
+  const wantPurge = opts.purge ?? Math.max(5, measuredHoldingBars ?? 0);
   // Seek six paths without truncating the holding-period purge, while retaining at least 20 training bars in every split.
   // Prefer the requested layout when it already qualifies, then modest layouts with 2–3 test groups.
   const candidates: { groups: number; testGroups: number }[] = [];
@@ -323,7 +325,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   }
   const bestCol = cols.reduce((a, c) => (c.sharpe > a.sharpe ? c : a), cols[0]);
   let fallbackBootstrap: CpcvResult['fallbackBootstrap'] = null;
-  if (purgeCapped) {
+  if (!sensitivityMode && (purgeCapped || paths.length < 6)) {
     const daily = new Map<number, number>();
     for (let i = 1; i < times.length; i++) { const day = Math.floor(times[i] / 86400); daily.set(day, (daily.get(day) ?? 1) * (1 + bestCol.rets[i])); }
     const days = [...daily.keys()].sort((a,b) => a-b);
@@ -341,6 +343,23 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
       samples.push(sharpeOf(draw) * annual);
     }
     fallbackBootstrap = { label: 'stationary block bootstrap fallback; does not correct for selection', blockLengthDays, medianHoldingDays, observations: returns.length, samples: samples.length, sharpeCI: { low: q(samples, 0.025), high: q(samples, 0.975) }, probabilitySharpePositive: samples.length ? samples.filter(x => x > 0).length / samples.length : 0 };
+  }
+  let purgeSensitivity: CpcvResult['purgeSensitivity'] = null;
+  if (!sensitivityMode && (purgeCapped || paths.length < 6)) {
+    if (measuredHoldingBars === null) sourceWarnings.push('Purge sensitivity unavailable: no completed or open holding periods were observed.');
+    else {
+      const rows: NonNullable<CpcvResult['purgeSensitivity']>['rows'] = [];
+      for (const multiple of [0.5, 1, 1.5]) {
+        const requestedPurge = Math.ceil(measuredHoldingBars * multiple);
+        try {
+          const r = calculateCpcv(times, strategy, { ...opts, purge: requestedPurge, onProgress: undefined }, run, block, holdSeries, [], activity, true);
+          rows.push({ multiple, requestedPurge, effectivePurge: r.purge, purgeCapped: r.purgeCapped, groups: r.groups, testGroups: r.testGroups, paths: r.pathSharpes.length, medianOosSharpe: r.headline.oosSharpeMedian, oosStatistic: r.headline.oosSharpeStatistic, pbo: r.pbo?.pbo ?? null, unmatchedTrainSplits: r.unmatchedTrainSplits });
+        } catch (e) {
+          rows.push({ multiple, requestedPurge, effectivePurge: null, purgeCapped: null, groups: null, testGroups: null, paths: null, medianOosSharpe: null, oosStatistic: null, pbo: null, unmatchedTrainSplits: null, error: (e as Error).message });
+        }
+      }
+      purgeSensitivity = { label: 'Exploratory sensitivity to 0.5x, 1x and 1.5x the observed 95th-percentile holding period in bars. A shorter purge may leak across blocks; CSCV PBO uses the full return matrix and does not change with purge. This comparison does not correct for selection.', measuredHoldingBars, rows };
+    }
   }
   const srVar = statsVariance(prior ? mergeStats(prior, trialStats) : trialStats) ?? moments(cols.map((c) => c.srBar)).std ** 2;
   const haveYears = barsPerYear > 0 ? T / barsPerYear : 0;
@@ -372,7 +391,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   const minYears = minBacktestLength(nEff, bestCol.sharpe);
   const minBtl = bestCol.sharpe > 0 ? { years: minYears, haveYears, ok: haveYears >= minYears, effectiveTrials: nEff } : null;
   let spa: CpcvResult['spa'] = null;
-  try {
+  if (!sensitivityMode) try {
     const r = hansenSpa(matrix, { B: 500, seed: opts.seed ?? 7 });
     spa = { pValue: r.pValue, pLower: r.pLower, pUpper: r.pUpper };
   } catch {
@@ -381,7 +400,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
 
   // ---- vs buy-and-hold: alpha (returns minus β × the asset), judged by SPA
   // buy-and-hold pays one round trip too: 10 bp in on the first bar, 10 bp out on the last
-  const hold = holdSeries();
+  const hold = sensitivityMode ? [] : holdSeries();
   if (hold.length > 2) {
     hold[1] -= 0.001;
     hold[hold.length - 1] -= 0.001;
@@ -392,7 +411,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   const betas = cols.map((c) => (hv > 0 ? c.rets.reduce((a, x, t) => a + x * (hold[t] - hm), 0) / hv : 0));
   const bestIdx = cols.indexOf(bestCol);
   let vsHold: CpcvResult['vsHold'] = null;
-  try {
+  if (!sensitivityMode) try {
     // OLS alpha with β re-fitted on every bootstrap draw. The hurdle applies to books that are net long the asset;
     // a flat or short-biased book can't be "just holding it", so cash SPA governs there.
     const r = hansenSpa(matrix, { B: 500, seed: (opts.seed ?? 7) + 1, regressor: hold });
@@ -465,6 +484,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     groupsTried,
     purgeCapped,
     fallbackBootstrap,
+    purgeSensitivity,
     warnings: [...sourceWarnings],
     trialStats,
     cumulativeTrials: Ntr,
