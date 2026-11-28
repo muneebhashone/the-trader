@@ -109,6 +109,21 @@ const PREVIEW_OK = (body: any) => ({
 });
 
 describe('trader-mcp tools', () => {
+  it('returns calendar sources and outages through the provenance envelope', async () => {
+    const { f } = fakeServer({
+      'GET /api/events': (_body, url) => {
+        expect(url.searchParams.get('symbols')).toBe('AAPL,BTCUSDT');
+        expect(url.searchParams.get('to')).toBe('2026-12-31');
+        return { events: [{ source: 'BLS', kind: 'cpi' }], warnings: ['Yahoo unavailable'] };
+      },
+    });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const result = await call('market_events', { symbols: ['AAPL', 'BTCUSDT'], to: '2026-12-31' });
+    expect(result.error).toBe(false);
+    expect(result.json.provenance.sources).toContain('BLS');
+    expect(result.json.provenance.warnings).toContain('Yahoo unavailable');
+    await client.close();
+  });
   it('sets, lists and deletes price alerts without an order confirmation token', async () => {
     const { f, calls } = fakeServer({
       'GET /api/price-alerts': () => ({ alerts: [] }),

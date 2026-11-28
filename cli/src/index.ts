@@ -99,8 +99,8 @@ function resolveAccount(): repo.AccountRow {
 
 const num = (v: unknown, d: number) => (v === undefined || v === true ? d : Number(v));
 
-async function http<T>(method: string, p: string, body?: unknown): Promise<T> {
-  const r = await fetch(API + p, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
+async function http<T>(method: string, p: string, body?: unknown, timeoutMs = 15000): Promise<T> {
+  const r = await fetch(API + p, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs) });
   const j = (await r.json()) as any;
   if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
   return j as T;
@@ -173,6 +173,8 @@ const HELP = `the-trader CLI (coach tools)
   alerts [test]                 Alert channels (webhook / ntfy / Telegram) and the recent alert log.
   resets [--account A]          Reset log (blow-ups are never hidden)
   quote <SYMBOL>                Latest bid/ask (needs the app server running)
+  events [--from DATE] [--to DATE] [--symbols AAPL,SPY,BTCUSDT] [--account ID]
+                                Scheduled event risk (default: active holdings, next 14 days).
   candles <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--csv]
   indicators <SYMBOL> <tf> <list> [--limit N]   e.g. rsi,ema:50,sma:200,macd,atr,bb
   structure <SYMBOL> <tf> [--limit N]           Swing highs/lows, trend, ATR, key levels
@@ -220,6 +222,17 @@ async function main() {
   try { (process as any).loadEnvFile?.(path.join(ROOT, '.env')); } catch { /* no .env */ }
   if (cmd !== 'help' && cmd !== '--help' && cmd !== 'paths') await loadInfisicalSecrets((m) => process.stderr.write(m + '\n'));
   switch (cmd) {
+    case 'events': {
+      const query = new URLSearchParams();
+      for (const [flag, key] of [['from', 'from'], ['to', 'to'], ['symbols', 'symbols'], ['account', 'accountId']]) if (typeof flags[flag] === 'string') query.set(key, flags[flag] as string);
+      const result = await http<any>('GET', `/events?${query}`, undefined, 60000);
+      out(result, () => {
+        table(result.events.map((e: any) => ({ time: new Date(e.time * 1000).toISOString(), kind: e.kind, symbol: e.symbol ?? '', title: e.title, source: e.source, estimated: e.estimated })));
+        for (const warning of result.warnings) console.log(`Warning: ${warning}`);
+        console.log(`Coverage: ${result.coverage.map((c: any) => `${c.source}: ${c.status}${c.detail ? ` (${c.detail})` : ''}`).join('; ')}`);
+      });
+      break;
+    }
     case 'help':
     case '--help':
       console.log(HELP);
