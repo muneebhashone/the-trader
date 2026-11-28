@@ -82,7 +82,7 @@ export function spaceSize(space: SearchSpace): number {
   return Object.values(space).reduce((a, v) => a * v.length, 1);
 }
 
-function* product(space: SearchSpace): Generator<Params> {
+export function* product(space: SearchSpace): Generator<Params> {
   const keys = Object.keys(space);
   const ix = keys.map(() => 0);
   if (keys.some((k) => space[k].length === 0)) return;
