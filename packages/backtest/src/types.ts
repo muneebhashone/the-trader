@@ -119,6 +119,7 @@ export interface Indicators {
 export interface Strategy<P extends Params = Params> {
   name: string;
   description: string;
+  source?: string;
   params: { [K in keyof P]: ParamSpec };
   /** Additional symbols to load at the same timeframe. */
   assets?: string[];

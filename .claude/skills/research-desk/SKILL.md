@@ -16,6 +16,7 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 
 ## Pipeline
 1. `research_strategies`: pick or confirm the strategy (or write `strategies/<name>.ts`; see `strategies/example-breakout.ts` for the API). Check `audit: true` passes for custom code (lookahead/repaint).
+   External strategies can live in `TRADER_STRATEGIES`, or by default in `<TRADER_ROOT>/strategies` (otherwise `~/.the-trader/strategies`). They may override a repo strategy of the same name. Cite the manifest's strategy file path and hash; changes to that external file do not make the repository dirty.
 2. **Baseline:** `research_run` mode `backtest` with default params over the full period. Note trades, CAGR, Sharpe, max DD, PSR, exposure, `vsHold`, and every warning.
 3. **Search:** mode `optimize` with `optimize: [...]` over the pre-registered ranges. Record the DSR, the plateau score (is the winner a lone spike?) and N trials.
 4. **Out of sample:** mode `walkforward` (anchored or rolling, ≥5 folds). Report OOS Sharpe/return, walk-forward efficiency and parameter churn. This is where most ideas die; say so if it dies.
@@ -23,7 +24,7 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
    - `result.oosSharpe` 5/50/95%;
    - PBO, the Deflated Sharpe and MinBTL;
    - SPA against cash and against hold (`result.vsHold`);
-   - `result.headline.verdict` with every reason.
+   - `result.headline.verdict` with every reason. When `purgeCapped`, include `fallbackBootstrap` Sharpe CI and P(Sharpe > 0), block length and the warning that this fallback does not correct for selection; the verdict remains inconclusive.
 
    `likely-overfit` kills the idea. `inconclusive` caps the memo at INCONCLUSIVE. An edge that beats cash but not holding is beta, so say so.
 6. **Robustness:** a second symbol or universe (`portfolio` modes), `perp: true` for crypto funding, `magnify` with a lower timeframe if stops/targets are tight, a ±50% cost sensitivity (slippage `harsh`). For point-in-time portfolio baselines, report the `survivorship` block: CAGR, Sharpe and max drawdown for last-price, −30% and −100% exit assumptions, affected names and member-days. Explain that these are retrospective reruns using the final available bar, that data gaps need not be delistings, and that members with no price history cannot be held in any case.
@@ -34,7 +35,7 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 ```
 # <Idea> — research memo (<date>)
 Pre-registration: hypothesis · mechanism / counterparty · data · search space · objective · kill criteria
-Results: baseline | optimised (DSR, plateau, N trials) | walk-forward OOS (eff., churn) | CPCV (OOS SR 5/50/95, PBO, DSR, MinBTL, SPA vs cash/hold, verdict)
+Results: baseline | optimised (DSR, plateau, N trials) | walk-forward OOS (eff., churn) | CPCV (OOS SR 5/50/95, PBO, DSR, MinBTL, SPA vs cash/hold, verdict) | if purge capped: stationary bootstrap Sharpe CI, P(SR>0), block days; no selection correction
 Robustness: other markets · funding · magnifier · cost ×1.5
 Survivorship (PIT portfolio): last / −30% / −100% CAGR, Sharpe, max DD · affected names and member-days · unpriced members · retrospective limitations
 Verdict: KILL | INCONCLUSIVE | PAPER-TRADE   (one line why, against the kill criteria)

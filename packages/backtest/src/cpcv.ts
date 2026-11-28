@@ -20,12 +20,12 @@
  */
 import { type Candle, cpcvPaths, cpcvSplits, deflatedSharpe, expectedMaxSharpe, hansenSpa, minBacktestLength, moments, pbo, sharpeOf } from '@trader/shared';
 import { runPortfolioBacktest, type PortfolioOptions, type PortfolioStrategy } from './portfolio.ts';
-import { runBacktest, warmupBars } from './engine.ts';
+import { runBacktest, warmupBars, type RunOptions } from './engine.ts';
 import { type OptimizeOptions, type SearchSpace, gridFromSpecs, product, spaceSize } from './optimize.ts';
 import { mergeStats, statsOf, statsVariance, type TrialStats } from './trials.ts';
 import type { Params, Strategy } from './types.ts';
 
-export interface CpcvOptions extends Pick<OptimizeOptions, 'symbol' | 'tf' | 'config' | 'params' | 'priorTrials' | 'seed'> {
+export interface CpcvOptions extends Pick<OptimizeOptions, 'symbol' | 'tf' | 'config' | 'params' | 'priorTrials' | 'seed'>, Pick<RunOptions, 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'> {
   space?: SearchSpace;
   /** N groups (default 6) */
   groups?: number;
@@ -37,6 +37,8 @@ export interface CpcvOptions extends Pick<OptimizeOptions, 'symbol' | 'tf' | 'co
   embargo?: number;
   /** configs with fewer trades than this over the whole sample are left out (default 10) */
   minTrades?: number;
+  /** Maximum allowed drawdown fraction for a configuration. */
+  maxDrawdown?: number;
   /** cap on configs; a bigger grid is sampled (seeded). Default 200 */
   maxTrials?: number;
   onProgress?: (done: number, total: number) => void;
@@ -71,6 +73,9 @@ export interface CpcvResult {
   effectiveConfigs: number;
   /** bars purged / embargoed around each test block */
   purge: number;
+  purgeCapped: boolean;
+  fallbackBootstrap: { label: string; blockLengthDays: number; medianHoldingDays: number; observations: number; samples: number; sharpeCI: { low: number; high: number }; probabilitySharpePositive: number } | null;
+  warnings: string[];
   spa: { pValue: number; pLower: number; pUpper: number } | null;
   /**
    * The same questions against buy-and-hold instead of cash: beating cash on a rising market can be beta. A long
@@ -94,28 +99,32 @@ const q = (xs: number[], p: number) => {
   return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (i - lo);
 };
 
-export interface CpcvPortfolioOptions extends PortfolioOptions, Omit<CpcvOptions, 'symbol' | 'tf' | 'config' | 'params'> {}
+export interface CpcvPortfolioOptions extends PortfolioOptions, Omit<CpcvOptions, 'symbol' | 'tf' | 'config' | 'params' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'> {}
 
-type Column = { params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number; holds: number[] };
+type Column = { params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number; holds: number[]; holdDays: number[] };
 
 export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptions): CpcvResult {
+  let benchmark: { time: number; hold: number }[] = [];
+  const sourceWarnings: string[] = [];
   return calculateCpcv(candles.map(c => c.time), strategy, opts, (p) => {
     const r = runBacktest(candles, strategy, { ...opts, params: p, config: { ...opts.config, fast: true } } as any);
-    return { ...r, holds: r.trades.map(t => (t.exitBar ?? candles.length - 1) - t.entryBar).filter(x => x >= 0) };
+    if (!benchmark.length) { benchmark = r.equity; sourceWarnings.push(...r.warnings.filter(w => /funding history|perpetual benchmark/i.test(w))); }
+    return { ...r, holds: r.trades.map(t => (t.exitBar ?? candles.length - 1) - t.entryBar).filter(x => x >= 0), holdDays: r.trades.map(t => Math.max(0, ((t.closedAt ?? candles.at(-1)!.time) - t.openedAt) / 86400)) };
   }, (p, a, b) => {
     const warm = Math.min(a, warmupBars(strategy, p) + 1);
     return runBacktest(candles.slice(a - warm, b), strategy, { ...opts, params: p, config: { ...opts.config, fast: true, tradeFrom: warm } } as any).equity;
-  }, () => candles.map((c, i) => i > 0 && candles[i - 1].close > 0 ? c.close / candles[i - 1].close - 1 : 0));
+  }, () => { const byTime = new Map(benchmark.map(e => [e.time, e.hold])); return candles.map((c, i) => i > 0 && (byTime.get(candles[i - 1].time) ?? 0) > 0 ? (byTime.get(c.time) ?? byTime.get(candles[i - 1].time)!) / byTime.get(candles[i - 1].time)! - 1 : 0); }, sourceWarnings);
 }
 
 export function cpcvPortfolio(data: Record<string, Candle[]>, strategy: PortfolioStrategy<any>, opts: CpcvPortfolioOptions): CpcvResult {
   const times = [...new Set(Object.values(data).flatMap(cs => cs.map(c => c.time)))].sort((a, b) => a - b);
   const indexAt = (time: number) => { let lo = 0, hi = times.length; while (lo < hi) { const mid = (lo + hi) >>> 1; if (times[mid] < time) lo = mid + 1; else hi = mid; } return lo; };
   let benchmark: { time: number; hold: number }[] = [];
+  const sourceWarnings: string[] = [];
   const run = (p: Params) => {
     const r = runPortfolioBacktest(data, strategy, { ...opts, params: p, config: { ...opts.config, fast: true } });
-    if (!benchmark.length) benchmark = r.equity;
-    return { ...r, holds: r.trades.map(t => Math.max(0, indexAt(t.closedAt ?? times.at(-1)!) - indexAt(t.openedAt))) };
+    if (!benchmark.length) { benchmark = r.equity; sourceWarnings.push(...r.warnings.filter(w => /funding/i.test(w))); }
+    return { ...r, holds: r.trades.map(t => Math.max(0, indexAt(t.closedAt ?? times.at(-1)!) - indexAt(t.openedAt))), holdDays: r.trades.map(t => Math.max(0, ((t.closedAt ?? times.at(-1)!) - t.openedAt) / 86400)) };
   };
   return calculateCpcv(times, strategy, opts, run, (p, a, b) => {
     const warm = Math.max(1, Math.ceil(strategy.warmup?.({ ...Object.fromEntries(Object.entries(strategy.params).map(([k, v]) => [k, v.default])), ...p }) ?? 1)) + 1;
@@ -127,10 +136,10 @@ export function cpcvPortfolio(data: Record<string, Candle[]>, strategy: Portfoli
     let previous: number | undefined;
     for (const e of benchmark) { const i = indexAt(e.time); if (previous && previous > 0) hold[i] = e.hold / previous - 1; previous = e.hold; }
     return hold;
-  });
+  }, sourceWarnings);
 }
 
-function calculateCpcv(times: number[], strategy: { params: Strategy<any>['params'] }, opts: Omit<CpcvOptions, 'symbol' | 'tf'>, run: (p: Params) => { equity: {time: number; equity: number}[]; metrics: { barsPerYear: number; trades: number; sharpe: number }; holds: number[] }, block: (p: Params, a: number, b: number) => {time: number; equity: number}[], holdSeries: () => number[]): CpcvResult {
+function calculateCpcv(times: number[], strategy: { params: Strategy<any>['params'] }, opts: Omit<CpcvOptions, 'symbol' | 'tf' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'>, run: (p: Params) => { equity: {time: number; equity: number}[]; metrics: { barsPerYear: number; trades: number; sharpe: number; maxDrawdown: number }; holds: number[]; holdDays: number[] }, block: (p: Params, a: number, b: number) => {time: number; equity: number}[], holdSeries: () => number[], sourceWarnings: string[] = []): CpcvResult {
   const N = opts.groups ?? 6;
   const k = opts.testGroups ?? 2;
   const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
@@ -166,7 +175,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
       prev = e.equity;
     }
     const holds = r.holds;
-    if (r.metrics.trades >= (opts.minTrades ?? 10)) cols.push({ params: p, rets, trades: r.metrics.trades, sharpe: r.metrics.sharpe, srBar: r.metrics.barsPerYear > 0 ? r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) : 0, holds });
+    if (r.metrics.trades >= (opts.minTrades ?? 10) && (opts.maxDrawdown === undefined || r.metrics.maxDrawdown <= opts.maxDrawdown)) cols.push({ params: p, rets, trades: r.metrics.trades, sharpe: r.metrics.sharpe, srBar: r.metrics.barsPerYear > 0 ? r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) : 0, holds, holdDays: r.holdDays });
     opts.onProgress?.(n + 1, sets.length);
   });
   const ann = Math.sqrt(barsPerYear || 252);
@@ -177,9 +186,9 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
 
   const empty = (why: string): CpcvResult => ({
     configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, chosen: [], pbo: null, best: null, effectiveConfigs: cols.length, purge: 0,
-    deflatedSharpe: null, deflatedSharpeRawTrials: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: 0, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
+    deflatedSharpe: null, deflatedSharpeRawTrials: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, warnings: [...sourceWarnings], trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: 0, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
   });
-  if (!cols.length) return empty(`no configuration made ${opts.minTrades ?? 10}+ trades`);
+  if (!cols.length) return empty(`no configuration met the ${opts.minTrades ?? 10}-trade minimum${opts.maxDrawdown === undefined ? '' : ` and ${(opts.maxDrawdown * 100).toFixed(1)}% maximum drawdown`}`);
 
   // ---- CPCV paths
   const allHolds = cols.flatMap((c) => c.holds);
@@ -234,6 +243,26 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     pboOut = { pbo: r.pbo, degradationSlope: r.degradationSlope, probLoss: r.probLoss, combinations: r.combinations };
   }
   const bestCol = cols.reduce((a, c) => (c.sharpe > a.sharpe ? c : a), cols[0]);
+  let fallbackBootstrap: CpcvResult['fallbackBootstrap'] = null;
+  if (purgeCapped) {
+    const daily = new Map<number, number>();
+    for (let i = 1; i < times.length; i++) { const day = Math.floor(times[i] / 86400); daily.set(day, (daily.get(day) ?? 1) * (1 + bestCol.rets[i])); }
+    const days = [...daily.keys()].sort((a,b) => a-b);
+    const returns = days.map(d => daily.get(d)! - 1);
+    const medianHoldingDays = q(bestCol.holdDays, 0.5);
+    const blockLengthDays = Math.max(1, Math.ceil(medianHoldingDays));
+    const annual = days.length > 1 ? Math.sqrt((days.length - 1) / ((days.at(-1)! - days[0]) / 365.25)) : Math.sqrt(252);
+    let state = (opts.seed ?? 7) >>> 0;
+    const rnd = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296);
+    const samples: number[] = [];
+    if (returns.length) for (let b = 0; b < 1000; b++) {
+      let index = Math.floor(rnd() * returns.length);
+      const draw: number[] = [];
+      for (let i = 0; i < returns.length; i++) { if (i && rnd() < 1 / blockLengthDays) index = Math.floor(rnd() * returns.length); draw.push(returns[index]); index = (index + 1) % returns.length; }
+      samples.push(sharpeOf(draw) * annual);
+    }
+    fallbackBootstrap = { label: 'stationary block bootstrap fallback; does not correct for selection', blockLengthDays, medianHoldingDays, observations: returns.length, samples: samples.length, sharpeCI: { low: q(samples, 0.025), high: q(samples, 0.975) }, probabilitySharpePositive: samples.length ? samples.filter(x => x > 0).length / samples.length : 0 };
+  }
   const srVar = (prior ? statsVariance(mergeStats(prior, trialStats)) : null) ?? moments(cols.map((c) => c.srBar)).std ** 2;
   const haveYears = barsPerYear > 0 ? T / barsPerYear : 0;
   // effective number of independent configs: participation ratio of the correlation matrix, M² / Σ ρ²
@@ -335,6 +364,9 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     vsHold,
     effectiveConfigs,
     purge,
+    purgeCapped,
+    fallbackBootstrap,
+    warnings: [...sourceWarnings],
     trialStats,
     cumulativeTrials: Ntr,
     headline: { oosSharpeMedian: med, dsr, pbo: P, verdict, reasons },
