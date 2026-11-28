@@ -197,8 +197,27 @@ export interface Trade {
   exitReason?: 'manual' | 'signal' | 'sl' | 'tp' | 'liquidation' | 'reversal' | 'order' | 'replay_end' | 'reset';
 }
 
+/**
+ * Self-imposed guardrails, enforced by the broker the way a prop firm enforces its rules.
+ * Each limit is off at 0. They block new exposure only; they never close what you already hold.
+ */
+export interface TradingRules {
+  enabled: boolean;
+  /** every new position must carry a stop loss */
+  requireStop: boolean;
+  /** max loss at the stop, as a fraction of equity (0.01 = 1%) */
+  maxRiskPct: number;
+  /** stop opening trades for the rest of the (UTC) day once the day's drawdown reaches this fraction */
+  maxDailyLossPct: number;
+  maxTradesPerDay: number;
+  /** after this many losing trades in a row, wait `cooldownMinutes` before the next entry */
+  cooldownAfterLosses: number;
+  cooldownMinutes: number;
+}
+
 export interface AccountSettings {
   slippage: SlippageMode;
+  rules?: TradingRules;
   stopOutLevel: number; // margin level fraction, e.g. 0.5
   marginCallLevel: number; // e.g. 1.0
   defaultLeverage: Record<Market, number>;

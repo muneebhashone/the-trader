@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Broker, type BrokerOptions, DEFAULT_SETTINGS, OrderError, sizeForRisk, riskReward, liquidationPrice } from '../src/index.ts';
+import { Broker, type BrokerOptions, DEFAULT_RULES, DEFAULT_SETTINGS, OrderError, sizeForRisk, riskReward, liquidationPrice } from '../src/index.ts';
 import { resolveInstrument, type Account, type BrokerEvent, type Instrument, type Quote, zonedToUtc } from '@trader/shared';
 
 let n = 0;
@@ -465,5 +465,93 @@ describe('PSX PKR conversion', () => {
     const { b } = makeBroker();
     b.onQuote(q('USDPKR', 200, 200)); // clean number so an inverted rate is obvious
     expect(b.notionalUsd(resolveInstrument('OGDC'), 1, 200)).toBeCloseTo(1, 6);
+  });
+});
+
+describe('PSX rules', () => {
+  const pk = { usdRate: undefined };
+  void pk;
+  const psxQ = (bid: number, ask: number, prevClose = 250): Quote => ({ symbol: 'OGDC', bid, ask, last: (bid + ask) / 2, time: T0, kind: 'live', prevClose });
+  const usdpkr: Quote = { symbol: 'USDPKR', bid: 280, ask: 280, last: 280, time: T0, kind: 'live' };
+
+  it('charges real PSX costs in PKR, converted to USD', () => {
+    const { b } = makeBroker({ mode: 'replay' });
+    b.onQuote(usdpkr);
+    b.onQuote(psxQ(250, 250.1));
+    const o = b.placeOrder({ symbol: 'OGDC', side: 'buy', type: 'market', qty: 1000 });
+    expect(o.status).toBe('filled');
+    const pkr = (Math.max(250.1 * 1000 * 0.0015, 30) + 250.1 * 1000 * 0.0000415) * 1.15;
+    expect(10000 - b.account.balance).toBeCloseTo(pkr / 280, 4);
+  });
+
+  it('refuses blank short selling', () => {
+    const { b } = makeBroker({ mode: 'replay' });
+    b.onQuote(usdpkr);
+    b.onQuote(psxQ(250, 250.1));
+    expect(() => b.placeOrder({ symbol: 'OGDC', side: 'sell', type: 'market', qty: 10 })).toThrow(/blank short/);
+    b.placeOrder({ symbol: 'OGDC', side: 'buy', type: 'market', qty: 10 });
+    expect(() => b.placeOrder({ symbol: 'OGDC', side: 'sell', type: 'market', qty: 11 })).toThrow(/at most the 10/);
+    expect(b.placeOrder({ symbol: 'OGDC', side: 'sell', type: 'market', qty: 10 }).status).toBe('filled');
+  });
+
+  it('rejects limit prices outside the daily band', () => {
+    const { b } = makeBroker({ mode: 'replay' });
+    b.onQuote(usdpkr);
+    b.onQuote(psxQ(250, 250.1, 250));
+    expect(() => b.placeOrder({ symbol: 'OGDC', side: 'buy', type: 'limit', price: 220, qty: 10 })).toThrow(/price band 225–275/);
+    expect(b.placeOrder({ symbol: 'OGDC', side: 'buy', type: 'limit', price: 226, qty: 10 }).status).toBe('open');
+  });
+});
+
+describe('trading rules', () => {
+  const withRules = (rules: Partial<import('@trader/shared').TradingRules>) => {
+    const { b } = makeBroker({ balance: 10000, slippage: 'off' });
+    b.account.settings.rules = { ...DEFAULT_RULES, enabled: true, ...rules };
+    return b;
+  };
+
+  it('does nothing while disabled', () => {
+    const { b } = makeBroker();
+    b.onQuote(q('BTCUSDT', 50000, 50000));
+    expect(b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1 }).status).toBe('filled');
+  });
+
+  it('requires a stop and caps the risk at the stop', () => {
+    const b = withRules({ maxRiskPct: 0.01 });
+    b.onQuote(q('BTCUSDT', 50000, 50000));
+    expect(() => b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1 })).toThrow(/needs a stop loss/);
+    // 0.1 BTC with a $2 000 stop risks $200 = 2% > 1%
+    expect(() => b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1, stopLoss: 48000 })).toThrow(/risks 2.00%/);
+    expect(b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.05, stopLoss: 48000 }).status).toBe('filled');
+  });
+
+  it('stops new trades after the daily loss limit, and resumes the next day', () => {
+    const b = withRules({ maxDailyLossPct: 0.03, maxRiskPct: 0, requireStop: false, cooldownAfterLosses: 0 });
+    b.onQuote(q('BTCUSDT', 50000, 50000));
+    b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1 });
+    b.onQuote(q('BTCUSDT', 46000, 46000, 60)); // -$400 = -4%
+    b.closePosition('BTCUSDT');
+    expect(() => b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.01 })).toThrow(/daily loss limit/);
+    b.onQuote(q('BTCUSDT', 46000, 46000, 86400));
+    expect(b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.01 }).status).toBe('filled');
+  });
+
+  it('cools off after a losing streak and caps trades per day', () => {
+    const b = withRules({ requireStop: false, maxRiskPct: 0, maxDailyLossPct: 0, cooldownAfterLosses: 2, cooldownMinutes: 30, maxTradesPerDay: 10 });
+    let t = 0;
+    for (let i = 0; i < 2; i++) {
+      b.onQuote(q('BTCUSDT', 50000, 50000, (t += 10)));
+      b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.01 });
+      b.onQuote(q('BTCUSDT', 49900, 49900, (t += 10)));
+      b.closePosition('BTCUSDT');
+    }
+    expect(() => b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.01 })).toThrow(/2 losses in a row/);
+    b.onQuote(q('BTCUSDT', 49900, 49900, t + 31 * 60));
+    expect(b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.01 }).status).toBe('filled');
+    const c = withRules({ requireStop: false, maxRiskPct: 0, maxDailyLossPct: 0, cooldownAfterLosses: 0, maxTradesPerDay: 1 });
+    c.onQuote(q('BTCUSDT', 50000, 50000));
+    c.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.01 });
+    c.closePosition('BTCUSDT'); // closing is always allowed
+    expect(() => c.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.01 })).toThrow(/limit is 1/);
   });
 });

@@ -11,6 +11,7 @@ import {
   type OrderRequest,
   CATALOG,
   DEFAULT_WATCHLIST,
+  computeReadiness,
   computeStats,
   isValidTf,
   resolveInstrument,
@@ -273,7 +274,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const since = req.query.days ? Date.now() / 1000 - Number(req.query.days) * 86400 : undefined;
     const trades = repo.queryTrades({ accountId, run, since, mode: req.query.mode });
     const notes = repo.allNotes();
-    return { accountId, run, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup) };
+    return { accountId, run, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance) };
   });
 
   // drawings

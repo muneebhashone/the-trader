@@ -11,6 +11,7 @@ import {
   INDICATORS,
   atr,
   computeIndicator,
+  computeReadiness,
   computeStats,
   ema,
   rsi,
@@ -139,6 +140,9 @@ const HELP = `the-trader CLI (coach tools)
   trades [--last N] [--symbol S] [--open] [--mode live|replay] [--all-runs] [--account A]
   trade <id>                    Full trade: fills, flags, notes, coach feedback, snapshot paths
   stats [--days N] [--mode M] [--all-runs] [--account A]
+  readiness [--mode M] [--all-runs] [--min-trades 100] [--account A]
+                                Live-money readiness: sample size, edge CI > 0, expectancy, drawdown, stops,
+                                sizing, tilt, stop-outs, consistency — with the next thing to fix
   resets [--account A]          Reset log (blow-ups are never hidden)
   quote <SYMBOL>                Latest bid/ask (needs the app server running)
   candles <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--csv]
@@ -283,6 +287,19 @@ async function main() {
         table(s.bySymbol.map((g) => ({ symbol: g.key, trades: g.trades, win: fmtPct(g.winRate, 0), net: fmtUsd(g.netPnl, true), avgR: g.avgR?.toFixed(2) ?? '' })));
         console.log('\nBy setup:');
         table(s.bySetup.map((g) => ({ setup: g.key, trades: g.trades, win: fmtPct(g.winRate, 0), net: fmtUsd(g.netPnl, true), avgR: g.avgR?.toFixed(2) ?? '' })));
+      });
+    }
+
+    case 'readiness': {
+      const a = resolveAccount();
+      const trades = repo.queryTrades({ accountId: a.id, run: flags['all-runs'] ? undefined : a.run, mode: flags.mode as any, limit: 100000 });
+      const r = computeReadiness(trades, a.startingBalance, { minTrades: flags['min-trades'] ? Number(flags['min-trades']) : undefined });
+      return out(r, () => {
+        console.log(`Live-money readiness — ${a.name} run ${a.run}: ${r.passed}/${r.total} checks pass${r.ready ? ' — READY' : ''}
+`);
+        for (const c of r.checks) console.log(`  ${c.pass ? 'PASS' : 'fail'}  ${c.label.padEnd(36)} ${c.value}  (target ${c.target})`);
+        console.log(`
+${r.next}`);
       });
     }
 

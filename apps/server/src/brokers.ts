@@ -99,6 +99,7 @@ export class BrokerManager {
         lastClosed: meta.lastClosed,
         nextRollover: meta.nextRollover ?? {},
         time: meta.time ?? 0,
+        discipline: meta.discipline,
       },
       {
         instrument: (sym) => this.instrument(sym),
@@ -205,7 +206,7 @@ export class BrokerManager {
         const b = this.brokers.get(accountId);
         if (!b) return;
         const s = b.serialize();
-        repo.kvSet(`broker:${accountId}`, { lastClosed: s.lastClosed, nextRollover: s.nextRollover, time: s.time });
+        repo.kvSet(`broker:${accountId}`, { lastClosed: s.lastClosed, nextRollover: s.nextRollover, time: s.time, discipline: s.discipline });
       }, 500),
     );
   }
