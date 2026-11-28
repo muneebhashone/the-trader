@@ -10,6 +10,8 @@ import {
   gridFromSpecs,
   liquidityModel,
   loadCsv,
+  findPython,
+  loadPythonStrategy,
   lookaheadAudit,
   optimize,
   runBacktest,
@@ -22,6 +24,29 @@ import {
 
 const DAY = 86400;
 const T0 = Date.UTC(2020, 0, 1) / 1000;
+
+const python = findPython();
+it.skipIf(!python)(`Python SMA cross matches TypeScript trades${python ? '' : ' (Python not found)'}`, () => {
+  const candles = walk(300, { seed: 14 });
+  const params = { fast: 5, slow: 20, atrStop: 3, shorts: 1 };
+  const opts = { symbol: 'AAPL', tf: '1d', params, config: { fast: true } };
+  const py = loadPythonStrategy(path.resolve('strategies/sma_cross.py'));
+  const actual = runBacktest(candles, py, opts);
+  const expected = runBacktest(candles, smaCross, opts);
+  expect(expected.trades.length).toBeGreaterThan(0);
+  expect(actual.trades).toEqual(expected.trades);
+  expect(lookaheadAudit(candles, py, opts, [0.5]).ok).toBe(true);
+});
+
+it.skipIf(!python)('stops a Python strategy that does not respond', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-python-'));
+  const file = path.join(dir, 'hang.py');
+  try {
+    fs.writeFileSync(file, 'import sys, json, time\nif "--describe" in sys.argv:\n print(json.dumps({"name":"hang","params":{}}))\nelse:\n time.sleep(60)\n');
+    const strategy = loadPythonStrategy(file);
+    expect(() => runBacktest(walk(4), strategy, { symbol: 'AAPL', tf: '1d', pythonTimeoutMs: 300, config: { fast: true } })).toThrow(/timed out after 300ms/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 
 it('reports CSV quality and refuses duplicate or unsorted timestamps', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-csv-'));

@@ -46,6 +46,7 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
            [--risk 0.01] [--balance 10000] [--leverage L] [--spread X] [--slippage off|realistic|harsh]
            [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--no-impact] [--no-dividends] [--perp] [--calibrated]
            [--ticks [DAYS]] [--queue F|off] [--trades N] [--audit] [--csv file] [--data file.csv]
+  backtest <STRATEGY> <tf> --symbol SYMBOL --data file.csv  (alternative for user data)
                                 Full report: return, CAGR, Sharpe/Sortino/Calmar, drawdown, PSR, bootstrap CI of
                                 expectancy, Monte Carlo of drawdown and ruin, buy-and-hold benchmark, warnings.
                                 --magnify walks each bar with real lower-timeframe bars (resolves stop-vs-target).
@@ -119,6 +120,13 @@ function parseTime(s: string | boolean | undefined): number | undefined {
   return Math.floor(t / 1000);
 }
 
+function strategyArgs(pos: string[], flags: Flags): [string | undefined, string | undefined, string] {
+  const [name, second, third] = pos;
+  if (flags.symbol === true) throw new Error('--symbol requires a catalog symbol');
+  if (typeof flags.symbol === 'string') return [name, flags.symbol, third ?? second ?? '1d'];
+  return [name, second, third ?? '1d'];
+}
+
 function queueOf(flags: Flags): number | false | undefined {
   if (flags.queue === undefined || flags.queue === true) return undefined;
   if (flags.queue === 'off') return false;
@@ -164,11 +172,12 @@ async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Fla
   const from = parseTime(flags.from);
   const to = parseTime(flags.to);
   const limit = num(flags, 'limit') ?? (from === undefined ? 5000 : undefined);
+  if (flags.data === true) throw new Error('--data requires a CSV file path');
   const own = typeof flags.data === 'string' ? loadCsv(flags.data, tf) : undefined;
   const loaded = own ? { candles: own.candles.filter(c => (from === undefined || c.time >= from) && (to === undefined || c.time <= to)), sources: [own.source] } : await loadHistory(fetch, symbol, tf, { from, to, limit });
   const { candles, sources } = loaded;
   const warnings = own?.warnings ?? [];
-  if (candles.length < 50) throw new Error(`only ${candles.length} ${tf} bars of ${symbol} available — try a longer range or a higher timeframe`);
+  if (candles.length < (own ? 2 : 50)) throw new Error(`only ${candles.length} ${tf} bars of ${symbol} available — try a longer range or a higher timeframe`);
   let magnifier: Candle[] | undefined;
   if (flags.magnify && flags.magnify !== true) {
     const mtf = String(flags.magnify);
@@ -220,7 +229,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
     }
 
     case 'backtest': {
-      const [name, symbol, tf = '1d'] = pos;
+      const [name, symbol, tf] = strategyArgs(pos, flags);
       if (!name || !symbol) throw new Error('usage: backtest <STRATEGY> <SYMBOL> <tf>  (see `strategies`)');
       const strategy = await findStrategy(name, STRATEGY_DIR);
       const { candles, sources, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
@@ -260,7 +269,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
 
     case 'optimize':
     case 'walkforward': {
-      const [name, symbol, tf = '1d'] = pos;
+      const [name, symbol, tf] = strategyArgs(pos, flags);
       if (!name || !symbol) throw new Error(`usage: ${cmd} <STRATEGY> <SYMBOL> <tf>`);
       const strategy = await findStrategy(name, STRATEGY_DIR);
       const { candles, sources, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
@@ -303,7 +312,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
         recordTrials([inst.symbol], tf, strategy.name, 'optimize', ...range, o.trialStats);
         process.stderr.write('\n');
         return (
-          out({ ...o, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, signals: undefined } : null, trials: o.trials.slice(0, num(flags, 'top') ?? 50) }, () => {
+          out({ ...o, source: sources.length === 1 ? sources[0] : undefined, sources, warnings, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, signals: undefined } : null, trials: o.trials.slice(0, num(flags, 'top') ?? 50) }, () => {
             console.log(formatOptimize(o, num(flags, 'top') ?? 10));
             if (o.bestResult) console.log('\nBest set, full report:\n' + formatBacktest(o.bestResult));
           }),
@@ -313,7 +322,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const w = walkForward(candles, strategy, { ...opts, folds: num(flags, 'folds') ?? 5, oosFraction: num(flags, 'oos') ?? 0.25, anchored: !!flags.anchored });
       recordTrials([inst.symbol], tf, strategy.name, 'walkforward', ...range, w.trialStats);
       process.stderr.write('\n');
-      return (out(w, () => console.log(formatWalkForward(w))), true);
+      return (out({ ...w, source: sources.length === 1 ? sources[0] : undefined, sources, warnings }, () => console.log(formatWalkForward(w))), true);
     }
   }
   return false;
@@ -321,7 +330,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
 
 /** Run one backtest from CLI-style arguments (used by `attribution --backtest`). */
 export async function backtestFromArgs(pos: string[], flags: Flags, fetch: CandleFetcher): Promise<BacktestResult> {
-  const [name, symbol, tf = '1d'] = pos;
+  const [name, symbol, tf] = strategyArgs(pos, flags);
   if (!name || !symbol) throw new Error('usage: --backtest <STRATEGY> <SYMBOL> [tf]');
   const strategy = await findStrategy(name, STRATEGY_DIR);
   const { candles, warnings } = await data(fetch, symbol, tf, flags);

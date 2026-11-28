@@ -261,7 +261,7 @@ export class BacktestService {
     const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
     const own = req.data ? loadCsv(req.data.path, tf) : undefined;
     const { candles, sources } = own ? { candles: own.candles.filter(c => (req.from === undefined || c.time >= req.from) && (req.to === undefined || c.time <= req.to)), sources: [own.source] } : await loadHistory(fetch, inst.symbol, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 5000 : undefined });
-    if (candles.length < 50) throw new Error(`only ${candles.length} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
+    if (candles.length < (own ? 2 : 50)) throw new Error(`only ${candles.length} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
     const strategy = await findStrategy(req.strategy, STRATEGY_DIR);
     const assets = await loadStrategyAssets(fetch, strategy, tf, candles);
     let magnifier: Candle[] | undefined;
