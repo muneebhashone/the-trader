@@ -360,13 +360,13 @@ export function formatCpcv(r: CpcvResult): string {
   const h = r.headline;
   const pct = (x: number | null | undefined) => (x === null || x === undefined ? 'n/a' : `${(x * 100).toFixed(0)}%`);
   const lines = [
-    `CPCV  ${r.configs} configs traded (of ${r.gridSize} in the grid) · ${r.bars} bars · N=${r.groups}, k=${r.testGroups}: ${r.splits} splits, ${r.pathSharpes.length} OOS paths`,
+    `CPCV  ${r.configs} configs traded (of ${r.gridSize} in the grid) · ${r.bars} bars · N=${r.groups}, k=${r.testGroups}: ${r.splits} splits, ${r.pathSharpes.length} OOS paths · purge/embargo ${r.purge} bars`,
     `  OOS Sharpe (ann.)  median ${r.oosSharpe.p50.toFixed(2)}   5% ${r.oosSharpe.p5.toFixed(2)}   95% ${r.oosSharpe.p95.toFixed(2)}   paths: ${r.pathSharpes.map((x) => x.toFixed(2)).join(' ')}`,
     `  PBO                ${pct(r.pbo?.pbo)}${r.pbo ? `   degradation slope ${r.pbo.degradationSlope.toFixed(2)}   P(OOS loss) ${pct(r.pbo.probLoss)}   (${r.pbo.combinations} CSCV splits)` : ''}`,
     `  Deflated Sharpe    ${pct(r.deflatedSharpe)}   best full-sample SR ${r.best?.sharpe.toFixed(2) ?? 'n/a'} vs luck ${r.luckSharpe.toFixed(2)} over ${r.cumulativeTrials} trials`,
-    r.minBtl ? `  MinBTL             ${r.minBtl.years.toFixed(1)} years needed, ${r.minBtl.haveYears.toFixed(1)} available ${r.minBtl.ok ? '✓' : '✗'}` : '  MinBTL             n/a (best Sharpe ≤ 0)',
+    r.minBtl ? `  MinBTL             ${r.minBtl.years.toFixed(1)} years needed for ${r.minBtl.effectiveTrials} effective trials (${r.effectiveConfigs.toFixed(1)} independent of ${r.configs} configs), ${r.minBtl.haveYears.toFixed(1)} available ${r.minBtl.ok ? '✓' : '✗'}` : '  MinBTL             n/a (best Sharpe ≤ 0)',
     r.spa ? `  Hansen SPA         p = ${r.spa.pValue.toFixed(3)} (bounds ${r.spa.pLower.toFixed(3)}…${r.spa.pUpper.toFixed(3)}) for "some config beats cash"` : '',
-    r.vsHold ? `  vs buy & hold      hold Sharpe ${r.vsHold.holdSharpe.toFixed(2)}${r.vsHold.spaPValue !== null ? `   SPA vs hold p = ${r.vsHold.spaPValue.toFixed(3)}` : ''}   ${r.vsHold.beats ? 'beats holding ✓' : 'does not beat holding ✗'}` : '',
+    r.vsHold ? `  vs buy & hold      hold Sharpe ${r.vsHold.holdSharpe.toFixed(2)}   best β ${r.vsHold.beta.toFixed(2)}${r.vsHold.alphaSpaPValue !== null ? `   SPA on alpha p = ${r.vsHold.alphaSpaPValue.toFixed(3)}` : ''}   ${r.vsHold.beats ? 'significant alpha ✓' : 'no significant alpha ✗'}` : '',
     `  Most chosen        ${r.chosen.slice(0, 3).map((c) => `${JSON.stringify(c.params)} ×${c.times}`).join('  ')}`,
     '',
     `VERDICT: ${h.verdict.toUpperCase()}`,

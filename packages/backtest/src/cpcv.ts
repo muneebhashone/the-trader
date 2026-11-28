@@ -12,12 +12,14 @@
  *   - MinBTL: is the sample even long enough for this many trials?
  *   - Hansen's SPA: does any config beat cash, after the search?
  *
- * One simplification, stated: positions are simulated over the whole sample, so a trade can open in a train
- * block and close in a test block. The purge (default: the strategy's longest lookback, capped) keeps that from
- * leaking into the selection; the per-bar returns of the test blocks are what they would have been live.
+ * Selection uses each config's full-sample per-bar returns on the train bars, purged before and embargoed after
+ * every test block by the strategy's holding horizon (95th percentile of trade length), so a trade that touches a
+ * test block can't inform the choice. Scoring does not reuse the full-sample run: the chosen config is re-run on
+ * each test block from flat, with warm-up history before it and entries allowed only inside the block, the way
+ * walk-forward scores its folds. PBO and SPA work on the full-sample matrix (CSCV is defined that way).
  */
 import { type Candle, cpcvPaths, cpcvSplits, deflatedSharpe, expectedMaxSharpe, hansenSpa, minBacktestLength, moments, pbo, sharpeOf } from '@trader/shared';
-import { runBacktest } from './engine.ts';
+import { runBacktest, warmupBars } from './engine.ts';
 import { type OptimizeOptions, type SearchSpace, gridFromSpecs, product, spaceSize } from './optimize.ts';
 import { mergeStats, statsOf, statsVariance, type TrialStats } from './trials.ts';
 import type { Params, Strategy } from './types.ts';
@@ -28,9 +30,9 @@ export interface CpcvOptions extends Pick<OptimizeOptions, 'symbol' | 'tf' | 'co
   groups?: number;
   /** k test groups per split (default 2) */
   testGroups?: number;
-  /** bars dropped before each test block (default 20) */
+  /** bars dropped before AND after each test block; default: the 95th percentile holding period (min 5) */
   purge?: number;
-  /** fraction of all bars dropped after each test block (default 0.01) */
+  /** extra fraction of all bars dropped after each test block (default 0.01) */
   embargo?: number;
   /** configs with fewer trades than this over the whole sample are left out (default 10) */
   minTrades?: number;
@@ -59,14 +61,21 @@ export interface CpcvResult {
   deflatedSharpe: number | null;
   /** annualised Sharpe the best of N worthless configs reaches by luck */
   luckSharpe: number;
-  minBtl: { years: number; haveYears: number; ok: boolean } | null;
+  /** MinBTL uses the effective number of independent trials: correlated configs are not separate tries */
+  minBtl: { years: number; haveYears: number; ok: boolean; effectiveTrials: number } | null;
+  /** participation ratio of the configs' return correlations, M² / Σρ² */
+  effectiveConfigs: number;
+  /** bars purged / embargoed around each test block */
+  purge: number;
   spa: { pValue: number; pLower: number; pUpper: number } | null;
   /**
    * The same questions against buy-and-hold instead of cash: beating cash on a rising market can be beta. A long
-   * strategy that doesn't beat holding has not shown skill, whatever its Sharpe. `beats`: more return than holding
-   * (SPA vs hold, p < 0.1), or a better Sharpe than holding on every CPCV path (the 5% path).
+   * strategy that doesn't beat holding has not shown skill, whatever its Sharpe. Skill = alpha: SPA on each config's
+   * returns minus β × the asset's (β by OLS per config), so a smaller, smoother long book and a short in a bull
+   * market are both judged on what they add beyond their market exposure. `beats` = alpha SPA p < 0.05.
+   * Buy-and-hold here is costless; the configs are costed, which favours holding.
    */
-  vsHold: { holdSharpe: number; spaPValue: number | null; beats: boolean } | null;
+  vsHold: { holdSharpe: number; beta: number; alphaSpaPValue: number | null; beats: boolean } | null;
   trialStats: TrialStats;
   cumulativeTrials: number;
   headline: { oosSharpeMedian: number; dsr: number | null; pbo: number | null; verdict: CpcvVerdict; reasons: string[] };
@@ -98,7 +107,7 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
   }
   const T = candles.length;
   const at = new Map(candles.map((c, i) => [c.time, i]));
-  const cols: { params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number }[] = [];
+  const cols: { params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number; holds: number[] }[] = [];
   let barsPerYear = 0;
   sets.forEach((p, n) => {
     let r;
@@ -115,7 +124,8 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
       if (i !== undefined && prev !== null && prev > 0) rets[i] = e.equity / prev - 1;
       prev = e.equity;
     }
-    if (r.metrics.trades >= (opts.minTrades ?? 10)) cols.push({ params: p, rets, trades: r.metrics.trades, sharpe: r.metrics.sharpe, srBar: r.metrics.barsPerYear > 0 ? r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) : 0 });
+    const holds = r.trades.map((t) => (t.exitBar ?? T - 1) - t.entryBar).filter((x) => x >= 0);
+    if (r.metrics.trades >= (opts.minTrades ?? 10)) cols.push({ params: p, rets, trades: r.metrics.trades, sharpe: r.metrics.sharpe, srBar: r.metrics.barsPerYear > 0 ? r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) : 0, holds });
     opts.onProgress?.(n + 1, sets.length);
   });
   const ann = Math.sqrt(barsPerYear || 252);
@@ -125,13 +135,15 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
   const reasons: string[] = [];
 
   const empty = (why: string): CpcvResult => ({
-    configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, chosen: [], pbo: null, best: null,
+    configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, chosen: [], pbo: null, best: null, effectiveConfigs: cols.length, purge: 0,
     deflatedSharpe: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: 0, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
   });
   if (!cols.length) return empty(`no configuration made ${opts.minTrades ?? 10}+ trades`);
 
   // ---- CPCV paths
-  const { splits, bounds } = cpcvSplits(T, { groups: N, testGroups: k, purge: opts.purge ?? 20, embargo: opts.embargo ?? 0.01 });
+  const allHolds = cols.flatMap((c) => c.holds);
+  const purge = Math.min(Math.floor(T / (4 * N)), opts.purge ?? Math.max(5, Math.ceil(q(allHolds, 0.95))));
+  const { splits, bounds } = cpcvSplits(T, { groups: N, testGroups: k, purge, embargo: (opts.embargo ?? 0.01) + purge / T });
   const sliceRets = (c: (typeof cols)[number], ranges: [number, number][]) => ranges.flatMap(([a, b]) => Array.from(c.rets.subarray(a, b)));
   const pick = splits.map((s) => {
     let best = 0;
@@ -142,8 +154,31 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
     });
     return best;
   });
+  // score: the chosen config re-run on each test block from flat (warm-up before it, entries only inside it)
+  const blockCache = new Map<string, number[]>();
+  const blockRets = (j: number, g: number): number[] => {
+    const key = `${j}:${g}`;
+    const hit = blockCache.get(key);
+    if (hit) return hit;
+    const [a, b] = bounds[g];
+    const warm = Math.min(a, warmupBars(strategy, cols[j].params) + 1);
+    const out = new Array<number>(b - a).fill(0);
+    try {
+      const r = runBacktest(candles.slice(a - warm, b), strategy, { ...opts, params: cols[j].params, config: { ...opts.config, fast: true, tradeFrom: warm } } as any);
+      let prev: number | null = null;
+      for (const e of r.equity) {
+        const i = at.get(e.time);
+        if (i !== undefined && i >= a && i < b && prev !== null && prev > 0) out[i - a] = e.equity / prev - 1;
+        prev = e.equity;
+      }
+    } catch {
+      /* a block too short to trade scores flat */
+    }
+    blockCache.set(key, out);
+    return out;
+  };
   const paths = cpcvPaths(splits, N);
-  const pathSharpes = paths.map((use) => sharpeOf(use.flatMap((split, g) => Array.from(cols[pick[split]].rets.subarray(bounds[g][0], bounds[g][1])))) * ann);
+  const pathSharpes = paths.map((use) => sharpeOf(use.flatMap((split, g) => blockRets(pick[split], g))) * ann);
   const tally = new Map<number, number>();
   for (const j of pick) tally.set(j, (tally.get(j) ?? 0) + 1);
   const chosen = [...tally].sort((a, b) => b[1] - a[1]).map(([j, times]) => ({ params: cols[j].params, times }));
@@ -160,7 +195,24 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
   const dsr = deflatedSharpe(Array.from(bestCol.rets.subarray(1)), Ntr, srVar);
   const luckSharpe = expectedMaxSharpe(Ntr, srVar) * ann;
   const haveYears = barsPerYear > 0 ? T / barsPerYear : 0;
-  const minBtl = bestCol.sharpe > 0 ? { years: minBacktestLength(Ntr, bestCol.sharpe), haveYears, ok: haveYears >= minBacktestLength(Ntr, bestCol.sharpe) } : null;
+  // effective number of independent configs: participation ratio of the correlation matrix, M² / Σ ρ²
+  const z = cols.map((c) => {
+    const m = c.rets.reduce((a, x) => a + x, 0) / T;
+    const v = Math.sqrt(c.rets.reduce((a, x) => a + (x - m) ** 2, 0)) || 1;
+    return Array.from(c.rets, (x) => (x - m) / v);
+  });
+  let rho2 = 0;
+  for (let i = 0; i < z.length; i++)
+    for (let j = 0; j < z.length; j++) {
+      let d = 0;
+      for (let t = 0; t < T; t++) d += z[i][t] * z[j][t];
+      rho2 += d * d;
+    }
+  const effectiveConfigs = rho2 > 0 ? (cols.length * cols.length) / rho2 : cols.length;
+  // prior ledger trials are scaled by the same redundancy (they searched the same kind of grid)
+  const nEff = Math.max(1, Math.round(effectiveConfigs + (prior?.n ?? 0) * (effectiveConfigs / Math.max(1, cols.length))));
+  const minYears = minBacktestLength(nEff, bestCol.sharpe);
+  const minBtl = bestCol.sharpe > 0 ? { years: minYears, haveYears, ok: haveYears >= minYears, effectiveTrials: nEff } : null;
   let spa: CpcvResult['spa'] = null;
   try {
     const r = hansenSpa(matrix, { B: 500, seed: opts.seed ?? 7 });
@@ -169,15 +221,19 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
     /* too short */
   }
 
-  // ---- vs buy-and-hold
+  // ---- vs buy-and-hold: alpha (returns minus β × the asset), judged by SPA
   const hold = candles.map((c, i) => (i > 0 && candles[i - 1].close > 0 ? c.close / candles[i - 1].close - 1 : 0));
   const holdSharpe = sharpeOf(hold.slice(1)) * ann;
+  const hm = hold.reduce((a, x) => a + x, 0) / T;
+  const hv = hold.reduce((a, x) => a + (x - hm) ** 2, 0);
+  const betas = cols.map((c) => (hv > 0 ? c.rets.reduce((a, x, t) => a + x * (hold[t] - hm), 0) / hv : 0));
+  const bestIdx = cols.indexOf(bestCol);
   let vsHold: CpcvResult['vsHold'] = null;
   try {
-    const r = hansenSpa(matrix.map((row, t) => row.map((x) => x - hold[t])), { B: 500, seed: (opts.seed ?? 7) + 1 });
-    vsHold = { holdSharpe, spaPValue: r.pValue, beats: r.pValue < 0.1 || q(pathSharpes, 0.05) > holdSharpe };
+    const r = hansenSpa(matrix.map((row, t) => row.map((x, j) => x - betas[j] * hold[t])), { B: 500, seed: (opts.seed ?? 7) + 1 });
+    vsHold = { holdSharpe, beta: betas[bestIdx], alphaSpaPValue: r.pValue, beats: r.pValue < 0.05 };
   } catch {
-    vsHold = { holdSharpe, spaPValue: null, beats: q(pathSharpes, 0.05) > holdSharpe };
+    vsHold = { holdSharpe, beta: betas[bestIdx], alphaSpaPValue: null, beats: false };
   }
 
   // ---- headline
@@ -188,10 +244,15 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
   reasons.push(`CPCV: median OOS Sharpe ${med.toFixed(2)} over ${paths.length} paths (5–95%: ${q(pathSharpes, 0.05).toFixed(2)} to ${q(pathSharpes, 0.95).toFixed(2)})`);
   if (minBtl && !minBtl.ok) reasons.push(`MinBTL: ${Ntr} trials need ${minBtl.years.toFixed(1)} years of data for SR ${bestCol.sharpe.toFixed(2)} to mean anything; this sample has ${haveYears.toFixed(1)}`);
   if (spa) reasons.push(`Hansen SPA p = ${spa.pValue.toFixed(2)} for "some config beats cash"`);
-  if (vsHold) reasons.push(`buy & hold Sharpe ${holdSharpe.toFixed(2)} on the same bars${vsHold.spaPValue !== null ? `; SPA vs hold p = ${vsHold.spaPValue.toFixed(2)}` : ''}${vsHold.beats ? '' : `: neither more return than holding nor a better Sharpe on every path (worst-5% path ${q(pathSharpes, 0.05).toFixed(2)}), so this may be beta`}`);
+  if (vsHold) reasons.push(`buy & hold Sharpe ${holdSharpe.toFixed(2)}; best config β ${vsHold.beta.toFixed(2)}${vsHold.alphaSpaPValue !== null ? `; SPA on alpha (returns − β·asset) p = ${vsHold.alphaSpaPValue.toFixed(2)}` : ''}${vsHold.beats ? '' : ': no significant alpha over the asset, so the result may be market exposure, not skill'}`);
+  // Verdict. Overfit needs evidence of it: OOS paths that lose, or a selection that fails out of sample (PBO > ½)
+  // together with a winner no better than luck. PBO alone doesn't convict a positive OOS distribution.
+  // likely-real needs every test to agree, including SPA rejecting against cash and an alpha over holding.
   let verdict: CpcvVerdict = 'inconclusive';
-  if ((P !== null && P > 0.5) || (dsr !== null && dsr < 0.5) || med <= 0) verdict = 'likely-overfit';
-  else if (P !== null && P < 0.2 && dsr !== null && dsr > 0.95 && med > 0 && (minBtl?.ok ?? false) && (vsHold?.beats ?? true)) verdict = 'likely-real';
+  const spaOk = spa !== null && spa.pValue < 0.05;
+  if (med <= 0 || (P !== null && P > 0.5 && (dsr === null || dsr < 0.5))) verdict = 'likely-overfit';
+  else if (P !== null && P < 0.2 && dsr !== null && dsr > 0.95 && med > 0 && (minBtl?.ok ?? false) && spaOk && (vsHold?.beats ?? false)) verdict = 'likely-real';
+  if (P !== null && P > 0.5 && verdict !== 'likely-overfit') reasons.push('PBO above ½ blocks likely-real: the in-sample winner is not reliably the out-of-sample winner');
   if (cols.length < 2) reasons.push('only one configuration traded: PBO needs a search to judge');
 
   return {
@@ -212,6 +273,8 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
     minBtl,
     spa,
     vsHold,
+    effectiveConfigs,
+    purge,
     trialStats,
     cumulativeTrials: Ntr,
     headline: { oosSharpeMedian: med, dsr, pbo: P, verdict, reasons },
