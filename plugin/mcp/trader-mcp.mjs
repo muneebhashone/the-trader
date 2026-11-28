@@ -42088,7 +42088,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   tool("alerts_list", "List persistent price alerts and their status.", {}, RO, async () => text(envelope("GET /api/price-alerts", await api.get("price-alerts"))));
   tool("alerts_set", "Set a one-shot price crossing alert.", { symbol: external_exports.string(), price: external_exports.number().positive(), direction: external_exports.enum(["up", "down"]) }, { readOnlyHint: false }, async (a) => text(envelope("POST /api/price-alerts", await api.post("price-alerts", a))));
   tool("alerts_delete", "Delete a price alert.", { id: external_exports.string() }, { readOnlyHint: false }, async ({ id }) => text(envelope("DELETE /api/price-alerts", await api.del(`price-alerts/${encodeURIComponent(id)}`))));
-  tool("market_events", "Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends and Deribit crypto expiries; defaults to the active book and next 14 days. Each event has iso (UTC), local (wall clock in its own timezone, e.g. 2026-12-09 14:00 America/New_York) and inDays. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Check coverage, asOf, estimated and warnings.", { from: external_exports.string().optional().describe("YYYY-MM-DD or unix seconds"), to: external_exports.string().optional(), symbols: external_exports.array(external_exports.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
+  tool("market_events", "Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends, Deribit crypto expiries, Deribit public announcements (listing, delisting, maintenance, settlement), NinjaTools token unlocks (a DefiLlama subset; no key) and dated index rebalances (MSCI, FTSE Russell GEIS 2026, and the one verified S&P date). Defaults to the active book and next 14 days. Each event has iso (UTC), local (wall clock in its own timezone, e.g. 2026-12-09 14:00 America/New_York) and inDays. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Index rebalances are stamped 16:00 America/New_York as a cash-close convention. Check coverage, asOf, estimated and warnings.", { from: external_exports.string().optional().describe("YYYY-MM-DD or unix seconds"), to: external_exports.string().optional(), symbols: external_exports.array(external_exports.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
     const result = await api.get("events", { from, to, symbols: symbols ? symbols.join(",") || "," : void 0, accountId });
     return text(envelope("GET /api/events", result));
   });
@@ -42236,7 +42236,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   );
   tool(
     "deriv_chain",
-    'Option chain for one expiry. Defaults to strikes within \xB125% of spot, compact fields (strike, type, bid, ask, mark, markIv, delta, oi), and one page with total. Set fields to "full" for every quote field, pct to 0 for every strike. Deribit for BTC/ETH/SOL/XRP; Yahoo (delayed) for US stocks/ETFs.',
+    'Option chain for one expiry. Defaults to strikes within \xB125% of spot, compact fields (strike, type, bid, ask, mark, markIv, delta, oi), and one page with total. Set fields to "full" for every quote field, pct to 0 for every strike. Deribit for BTC/ETH/SOL/XRP; Yahoo (delayed) for US stocks/ETFs. Smile points with suspect: true (and a reason) are left out of ATM, 25\u0394 RR/BF and the expected move; smile.excluded counts them. realized carries RV10/RV20/RV60, Parkinson RV20, ATM 30d IV and IV\u2212RV, with the daily bars source, as-of and annualization (365 crypto, 252 equity).',
     {
       root: external_exports.string().describe("BTC, ETH, SPY, AAPL\u2026"),
       expiry: external_exports.string().optional().describe("YYYY-MM-DD; default the first expiry > 7 days"),
@@ -42250,7 +42250,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   );
   tool(
     "deriv_surface",
-    "Smile per expiry (ATM IV, 25\u0394 risk reversal and butterfly, expected move), term structure and the vol surface.",
+    "Smile per expiry (ATM IV, 25\u0394 risk reversal and butterfly, expected move), term structure and the vol surface. Each expiry has excluded: suspect smile points left out of those numbers. realized is RV10/RV20/RV60 (close-to-close), Parkinson RV20, ATM 30-day IV and IV\u2212RV (atm30 minus rv20), with the daily bars source, as-of and annualization.",
     { root: external_exports.string() },
     RO,
     async ({ root }) => text(envelope("GET /api/options/surface", await api.get("options/surface", { root }), { max: 80 }))
@@ -42657,7 +42657,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   );
   tool(
     "desk_snapshot",
-    "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).",
+    "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. deskDir is the folder those calls are read from; write calls and views there. Each call's feeds names the feed that scored it and the board's feed for the same instrument, and mismatch is true when the venues differ (they can differ by spread or basis). contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).",
     { fresh: external_exports.boolean().default(false) },
     RO,
     async ({ fresh }) => text(envelope("GET /api/desk", await api.get("desk", { fresh: fresh ? 1 : void 0 }, 12e4)))

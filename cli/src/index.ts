@@ -834,6 +834,7 @@ ${r.next}`);
       const snap = await deskSnapshot(hub());
       const changed = flags.save ? saveResolutions(snap.calls) : [];
       return out({ ...snap, saved: changed }, () => {
+        console.log(`Desk folder: ${snap.deskDir}`);
         table(
           snap.calls.map((c) => ({
             '#': c.id,
@@ -853,6 +854,8 @@ ${r.next}`);
         console.log(`Brier ${s.brier !== null ? s.brier.toFixed(3) : 'n/a'} (coin flip 0.250, lower is better) · ${s.buckets.map((b) => `${b.label}: ${b.hits}/${b.n}`).join(' · ')}`);
         if (changed.length) console.log(`Saved new results for calls ${changed.join(', ')} — write the lessons in desk/lessons.md.`);
         else if (snap.calls.some((c) => c.score.status !== 'open' && (!c.status || c.status === 'open'))) console.log('Some calls resolved. Run with --save to record them.');
+        const mismatched = snap.calls.filter((c) => c.feeds?.mismatch);
+        if (mismatched.length) console.log(mismatched.map((c) => `${c.symbol}: scored on ${c.feeds.scoring}; board ${c.feeds.board}. Different venues can differ by spread or basis.`).join('\n'));
       });
     }
 

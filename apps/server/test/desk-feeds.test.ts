@@ -1,0 +1,45 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { MarketHub } from '@trader/data';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-desk-feeds-'));
+process.env.TRADER_ROOT = root;
+process.env.TRADER_DB = path.join(root, 'test.db');
+const desk = path.join(root, '.claude', 'skills', 'trading-coach', 'desk');
+fs.mkdirSync(desk, { recursive: true });
+fs.writeFileSync(path.join(desk, 'lessons.md'), '# Lessons\n');
+fs.writeFileSync(path.join(desk, 'views.json'), '[]\n');
+fs.writeFileSync(path.join(desk, 'calls.json'), JSON.stringify([
+  { id: 1, made: '2026-11-01T00:00:00.000Z', symbol: 'XAUUSD', ref: 4000, kind: 'close_at', claim: 'Gold holds the break', prob: 0.6, level: 3900, side: 'above', deadline: '2026-12-31', reasoning: 'feed is now OKX XAU-USDT-SWAP', status: 'open' },
+  { id: 2, made: '2026-11-01T00:00:00.000Z', symbol: 'BTCUSDT', ref: 90000, kind: 'close_at', claim: 'Bitcoin holds', prob: 0.55, level: 80000, side: 'above', deadline: '2026-12-31', status: 'open' },
+  { id: 3, made: '2026-10-01T00:00:00.000Z', symbol: 'XAUUSD', ref: 3800, kind: 'close_at', claim: 'Gold already resolved', prob: 0.5, level: 3700, side: 'above', deadline: '2026-10-15', status: 'hit', resolvedAt: '2026-10-15T00:00:00.000Z', resolution: 'hit' },
+], null, 2));
+
+const { deskSnapshot } = await import('../src/desk.ts');
+
+describe('desk snapshot feeds and folder', () => {
+  it('names the scoring feed and the board feed, and flags an OKX gold call against OANDA', async () => {
+    const seen: string[] = [];
+    const hub = {
+      allQuotes: () => [],
+      getCandles: async (symbol: string) => {
+        seen.push(symbol);
+        const close = symbol === 'BTCUSDT' ? 95000 : 4100;
+        return { candles: [{ time: Math.floor(Date.now() / 1000) - 86400, open: close, high: close, low: close, close, volume: 1 }], source: symbol === 'BTCUSDT' ? 'binance' : 'okx-tradfi' };
+      },
+    } as unknown as MarketHub;
+    const snap = await deskSnapshot(hub);
+    expect(snap.deskDir).toBe(desk);
+    const gold = snap.calls.find((c) => c.id === 1)!;
+    expect(gold.feeds).toMatchObject({ scoring: 'okx-tradfi XAU-USDT-SWAP', board: 'tradingview OANDA:XAUUSD', mismatch: true });
+    expect(gold.feeds.note).toContain('spread or basis');
+    const btc = snap.calls.find((c) => c.id === 2)!;
+    expect(btc.feeds).toMatchObject({ scoring: 'binance BTCUSDT', board: 'tradingview BINANCE:BTCUSDT', mismatch: false });
+    const stored = snap.calls.find((c) => c.id === 3)!;
+    expect(stored.feeds).toMatchObject({ scoring: null, board: 'tradingview OANDA:XAUUSD', mismatch: false });
+    expect(stored.feeds.note).toMatch(/Not re-scored/);
+    expect(seen).toEqual(['XAUUSD', 'BTCUSDT']);
+  });
+});

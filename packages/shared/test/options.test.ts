@@ -13,6 +13,7 @@ import {
   optionSymbol,
   parseDeribit,
   parseLegs,
+  realizedVol,
   parseOcc,
   payoff,
   type OptionQuote,
@@ -192,6 +193,47 @@ describe('smile, term structure, carry, margin', () => {
     expect(s.rr25!).toBeLessThan(0); // puts richer
     expect(s.bf25!).toBeGreaterThan(0); // a smile, not a frown
     expect(s.expectedMove).toBeCloseTo(s.atmIv! * Math.sqrt(s.days / 365), 12);
+    expect(s.excluded).toBe(0);
+    expect(s.points.every((p) => p.suspect === undefined)).toBe(true);
+  });
+
+  it('drops a broken ATM print from ATM, 25Δ and the expected move and keeps it on the smile', () => {
+    const q = [row('put', 90, 0.74), row('call', 100, 0.30), row('call', 110, 0.62), row('put', 80, 0.74), row('call', 120, 0.62)];
+    const s = buildSmile(q, exp, now)!;
+    const broken = s.points.find((p) => p.strike === 100)!;
+    expect(broken.suspect).toBe(true);
+    expect(broken.reason).toMatch(/30\.0%/);
+    expect(s.excluded).toBe(1);
+    expect(s.atmIv).toBeGreaterThan(0.6);
+    expect(s.atmIv).toBeLessThan(0.74);
+    expect(s.expectedMove).toBeCloseTo(s.atmIv! * Math.sqrt(s.days / 365), 12);
+    const surface = volSurface(q, now, [0], 0);
+    expect(surface.rows[0].excluded).toBe(1);
+    expect(surface.rows[0].iv[0]).toBeCloseTo(s.atmIv!, 8);
+    expect(surface.rows[0].iv[0]).not.toBeCloseTo(0.3, 2);
+  });
+
+  it('leaves a one-point bump and a convex wing, and flags a rich middle and two adjacent bad prints', () => {
+    const flat = [80, 90, 100, 110, 120].flatMap((K) => [row('call', K, K === 100 ? 0.51 : 0.5), row('put', K, K === 100 ? 0.51 : 0.5)]);
+    const bump = buildSmile(flat, exp, now)!;
+    expect(bump.excluded).toBe(0);
+    expect(bump.points.every((p) => !p.suspect)).toBe(true);
+
+    const wing = buildSmile([row('put', 70, 0.8), row('call', 100, 0.55), row('call', 140, 0.5)], exp, now)!;
+    expect(wing.excluded).toBe(0);
+    expect(wing.points[0].suspect).toBeUndefined();
+
+    const rich = buildSmile([row('put', 90, 0.2), row('call', 100, 0.9), row('call', 110, 0.2)], exp, now)!;
+    expect(rich.points.find((p) => p.strike === 100)?.suspect).toBe(true);
+    expect(rich.points.find((p) => p.strike === 100)?.reason).toMatch(/butterfly|local fit/);
+    expect(rich.atmIv).toBeLessThan(0.4);
+    expect(rich.excluded).toBe(1);
+
+    const adjacent = buildSmile([row('put', 80, 0.7), row('put', 90, 0.3), row('call', 100, 0.31), row('call', 110, 0.72)], exp, now)!;
+    expect(adjacent.points.filter((p) => p.suspect).map((p) => p.strike).sort((a, b) => a - b)).toEqual([90, 100]);
+    expect(adjacent.excluded).toBe(2);
+    expect(adjacent.points[0].suspect).toBeUndefined();
+    expect(adjacent.points[3].suspect).toBeUndefined();
   });
 
   it('gives the surface the same ATM, 25Δ and expected move as the chain term, per expiry', () => {
@@ -206,6 +248,31 @@ describe('smile, term structure, carry, margin', () => {
     expect(term).toHaveLength(2);
     expect(surface.rows.map(({ iv, ...s }) => s)).toEqual(term);
     for (const s of term) expect(s.rr25).not.toBeNull();
+  });
+
+  it('annualises close-to-close and Parkinson realised vol and subtracts RV20 from 30-day ATM', () => {
+    const closes = [100];
+    for (let i = 0; i < 60; i++) closes.push(closes[i] * 1.01);
+    const candles = closes.map((close, i) => ({ time: 1_700_000_000 + i * 86400, open: close, high: close * 1.02, low: close / 1.02, close, volume: 1 }));
+    const rv = Math.abs(Math.log(1.01)) * Math.sqrt(252);
+    const park = Math.abs(2 * Math.log(1.02)) * Math.sqrt(252 / (4 * Math.LN2));
+    const out = realizedVol({ candles, smiles: [{ days: 20, atmIv: 0.4 }, { days: 40, atmIv: 0.6 }], annualization: 252, source: 'yahoo' });
+    expect(out.rv10).toBeCloseTo(rv, 10);
+    expect(out.rv20).toBeCloseTo(rv, 10);
+    expect(out.rv60).toBeCloseTo(rv, 10);
+    expect(out.parkinson20).toBeCloseTo(park, 10);
+    const variance = 0.4 ** 2 * 20 * 0.5 + 0.6 ** 2 * 40 * 0.5;
+    const atm30 = Math.sqrt(variance / 30);
+    expect(out.atm30).toBeCloseTo(atm30, 10);
+    expect(out.ivRv).toBeCloseTo(atm30 - rv, 10);
+    expect(out.annualization).toBe(252);
+    expect(out.source).toBe('yahoo');
+    expect(out.asOf).toBe(new Date(candles[candles.length - 1].time * 1000).toISOString());
+    expect(out.bars).toBe(61);
+    expect(realizedVol({ candles: candles.slice(0, 15), smiles: [{ days: 10, atmIv: 0.5 }], annualization: 365 }).rv20).toBeNull();
+    expect(realizedVol({ candles: [], smiles: [{ days: 40, atmIv: 0.5 }], unavailable: 'down' }).unavailable).toBe('down');
+    expect(realizedVol({ candles, smiles: [{ days: 40, atmIv: 0.5 }], annualization: 365 }).atm30).toBeNull();
+    expect(realizedVol({ candles, smiles: [{ days: 25, atmIv: 0.42 }], annualization: 365 }).atm30).toBeCloseTo(0.42, 10);
   });
 
   it('futures carry annualises the basis', () => {

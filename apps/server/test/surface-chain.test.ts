@@ -28,6 +28,11 @@ const { createServer } = await import('../src/index.ts');
 describe('option chain and surface', () => {
   it('returns the same per-expiry skew and expected move, and pages the chain', async () => {
     const server = await createServer({ port: 0, noStreams: true });
+    const closes = [100];
+    for (let i = 0; i < 60; i++) closes.push(closes[i] * 1.01);
+    const t0 = Math.floor(Date.now() / 1000) - closes.length * 86400;
+    const candles = closes.map((close, i) => ({ time: t0 + i * 86400, open: close, high: close * 1.02, low: close / 1.02, close, volume: 1 }));
+    const bars = vi.spyOn(server.hub, 'getCandles').mockResolvedValue({ candles, source: 'binance' });
     try {
       const surface = await server.app.inject({ method: 'GET', url: '/api/options/surface?root=BTC' });
       const chain = await server.app.inject({ method: 'GET', url: '/api/options/chain?root=BTC' });
@@ -46,7 +51,20 @@ describe('option chain and surface', () => {
         expect(s.term[i].rr25).not.toBeNull();
         expect(s.term[i].expectedMove).toBeGreaterThan(0);
         expect(s.term[i].expectedMove).toBeCloseTo(s.term[i].atmIv * Math.sqrt(s.term[i].days / 365), 8);
+        expect(s.term[i].excluded).toBe(0);
+        expect(s.rows[i].excluded).toBe(0);
       }
+      const rv = Math.abs(Math.log(1.01)) * Math.sqrt(365);
+      expect(bars).toHaveBeenCalledWith('BTCUSDT', '1d', { limit: 90 });
+      expect(s.realized).toMatchObject({ source: 'binance', annualization: 365, bars: 61, asOf: new Date(candles[candles.length - 1].time * 1000).toISOString() });
+      expect(s.realized.rv10).toBeCloseTo(rv, 8);
+      expect(s.realized.rv20).toBeCloseTo(rv, 8);
+      expect(s.realized.rv60).toBeCloseTo(rv, 8);
+      expect(s.realized.parkinson20).toBeGreaterThan(0);
+      expect(s.realized.atm30).toBeNull();
+      expect(s.realized.ivRv).toBeNull();
+      expect(c.realized.rv20).toBeCloseTo(s.realized.rv20, 8);
+      expect(c.smile.excluded).toBe(0);
       expect(c.quotes).toHaveLength(18);
       expect(c.smile.points.length).toBeGreaterThan(0);
 
@@ -60,6 +78,8 @@ describe('option chain and surface', () => {
       expect(p.quotes).toHaveLength(4);
       expect(Object.keys(p.quotes[0]).sort()).toEqual(['ask', 'bid', 'delta', 'mark', 'markIv', 'oi', 'strike', 'type']);
       expect(p.smile.points).toBeUndefined();
+      expect(p.smile.excluded).toBe(0);
+      expect(p.realized.rv20).toBeCloseTo(rv, 8);
       expect(p.smile.expectedMove).toBeCloseTo(s.term[0].expectedMove, 6);
       expect(p.quotes.every((q: { strike: number }) => q.strike >= 75 && q.strike <= 125)).toBe(true);
 
@@ -68,6 +88,11 @@ describe('option chain and surface', () => {
       expect(f.fields).toBe('full');
       expect(f.total).toBe(18);
       expect(f.quotes[0].contract.strike).toBeTypeOf('number');
+
+      bars.mockRejectedValue(new Error('bars down'));
+      const failed = await server.app.inject({ method: 'GET', url: '/api/options/surface?root=BTC' });
+      expect(failed.statusCode).toBe(200);
+      expect(failed.json().realized).toMatchObject({ rv20: null, source: null, unavailable: 'bars down', annualization: 365 });
     } finally { await server.close(); }
   });
 });
