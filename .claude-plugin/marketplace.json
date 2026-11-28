@@ -1,0 +1,12 @@
+{
+  "name": "the-trader",
+  "owner": { "name": "muneebhashone" },
+  "metadata": { "description": "The Trader: a professional trading desk for Claude Code (paper only)" },
+  "plugins": [
+    {
+      "name": "the-trader",
+      "source": "./plugin",
+      "description": "Desk skills (premarket, research with CPCV, risk officer, execution, options, post-mortem), the trader MCP server and the desk guard hooks"
+    }
+  ]
+}

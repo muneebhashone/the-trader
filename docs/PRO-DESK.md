@@ -35,7 +35,7 @@ Today Claude gets one learner skill and shells out to a 36-command CLI. A pro ne
 - `SessionStart`: inject the book, day P&L, kill-switch state and calls due.
 - Status line: equity · day P&L · VaR · kill state · feed health.
 
-**A4. Ship it as a Claude Code plugin:** `/plugin install the-trader` adds the MCP server, the skills, the hooks and the status line.
+**A4. Ship it as a Claude Code plugin:** `/plugin install the-trader` adds the MCP server, the skills, the hooks and the status line. ✅ Done: `plugin/` (generated, CI-checked), the repo is its own marketplace, `claude plugin validate` passes, and a headless session from an empty folder with `--plugin-dir` loads the 7 skills, the brief hook and a live MCP call. The status line is not a plugin component, so it stays a repo setting.
 
 ## Pillar B: Trust (what makes a pro believe the numbers)
 - **B1. Correct the overclaims:**

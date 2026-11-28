@@ -1,0 +1,43 @@
+---
+name: research-desk
+description: Take a trading idea from hypothesis to a verdict memo in The Trader's Strategy Lab, the way a quant research desk would. Use when the user says "test this idea", "research", "backtest X", "does this edge exist", "optimise", "walk-forward", "is this overfit", or hands you a strategy. Pre-registers the test, runs backtest → optimise → walk-forward (and CPCV when available) through the trader MCP tools, and writes a memo with a kill decision.
+---
+
+# Research desk
+
+The job is to **kill bad ideas cheaply**, not to find a backtest that looks good. Output: a memo in `bridge/desk/reports/<YYYY-MM-DD>-research-<slug>.md`, plus a 5-line verdict in chat.
+
+## Non-negotiables
+- **Pre-register before running anything:** the hypothesis in one sentence, why it should work (who is on the other side), the universe and period, the parameters you will search (and their ranges), the objective, and the **kill criteria**. Write them in the memo first. Don't move them after seeing results; if you must, say so in the memo.
+- **Headline numbers are the honest ones:** out-of-sample (walk-forward stitched OOS, or the CPCV median), after costs, with the Deflated Sharpe from the trials ledger. The in-sample best is reported only next to its deflation.
+- **Count your tries.** `research_trials` shows every optimisation ever run on that dataset. Quote N. The more you search, the higher the bar.
+- Costs stay on. `calibrated: true` if `route_calibrate` has applied values; say which.
+- Fewer than ~100 trades means "inconclusive", whatever the Sharpe.
+
+## Pipeline
+1. `research_strategies`: pick or confirm the strategy (or write `strategies/<name>.ts`; see `strategies/example-breakout.ts` for the API). Check `audit: true` passes for custom code (lookahead/repaint).
+2. **Baseline:** `research_run` mode `backtest` with default params over the full period. Note trades, CAGR, Sharpe, max DD, PSR, exposure, `vsHold`, and every warning.
+3. **Search:** mode `optimize` with `optimize: [...]` over the pre-registered ranges. Record the DSR, the plateau score (is the winner a lone spike?) and N trials.
+4. **Out of sample:** mode `walkforward` (anchored or rolling, ≥5 folds). Report OOS Sharpe/return, walk-forward efficiency and parameter churn. This is where most ideas die; say so if it dies.
+5. **CPCV (the headline):** run `research_run` in mode `cpcv` (same `optimize` list). It takes a `symbol` or a portfolio `universe` (pairs, baskets): portfolio ideas get the same headline test, with equal-weight buy-and-hold of the universe as the alpha benchmark (it only binds when the book is net long). Report:
+   - `result.oosSharpe` 5/50/95%;
+   - PBO, the Deflated Sharpe and MinBTL;
+   - SPA against cash and against hold (`result.vsHold`);
+   - `result.headline.verdict` with every reason.
+
+   `likely-overfit` kills the idea. `inconclusive` caps the memo at INCONCLUSIVE. An edge that beats cash but not holding is beta, so say so.
+6. **Robustness:** a second symbol or universe (`portfolio` modes), `perp: true` for crypto funding, `magnify` with a lower timeframe if stops/targets are tight, a ±50% cost sensitivity (slippage `harsh`).
+7. **Reproduce before you rely on it:** every `research_run` returns a `manifest` (run id, code commit + hash, data hash, result hash). Run `research_replay` on the run the verdict rests on; it must say MATCH. Put the run ids in the memo.
+8. **Capacity (scenario, not a promise):** the square-root impact model says cost grows with √(size/ADV); state the order size at which costs eat half the edge.
+
+## Memo layout
+```
+# <Idea> — research memo (<date>)
+Pre-registration: hypothesis · mechanism / counterparty · data · search space · objective · kill criteria
+Results: baseline | optimised (DSR, plateau, N trials) | walk-forward OOS (eff., churn) | CPCV (OOS SR 5/50/95, PBO, DSR, MinBTL, SPA vs cash/hold, verdict)
+Robustness: other markets · funding · magnifier · cost ×1.5
+Verdict: KILL | INCONCLUSIVE | PAPER-TRADE   (one line why, against the kill criteria)
+If PAPER-TRADE: `npm run -s trader -- run start <strategy> <symbol> <tf> --set …`, and the drift check to watch (`run drift <id>`)
+Provenance: data sources, periods, costs model, calibration used, run ids + replay MATCH, code commit
+```
+Never call anything "ready for live". The strongest verdict is PAPER-TRADE, then forward-test drift decides.

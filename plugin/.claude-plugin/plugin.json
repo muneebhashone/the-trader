@@ -1,0 +1,18 @@
+{
+  "name": "the-trader",
+  "version": "0.1.0",
+  "description": "A professional trading desk in Claude Code: premarket brief, research desk (CPCV, Deflated Sharpe), risk officer (full-revaluation VaR, stress), execution, options desk and post-mortems, on a local paper-trading server with free real-market data. Paper only.",
+  "author": {
+    "name": "muneebhashone",
+    "url": "https://github.com/muneebhashone"
+  },
+  "homepage": "https://github.com/muneebhashone/the-trader",
+  "keywords": [
+    "trading",
+    "quant",
+    "backtesting",
+    "risk",
+    "options",
+    "mcp"
+  ]
+}
