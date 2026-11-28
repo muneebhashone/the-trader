@@ -54,6 +54,10 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
 
   const acctId = z.string().optional().describe('Account id (default: the active account)');
 
+  tool('alerts_list', 'List persistent price alerts and their status.', {}, RO, async () => text(envelope('GET /api/price-alerts', await api.get('price-alerts'))));
+  tool('alerts_set', 'Set a one-shot price crossing alert.', { symbol: z.string(), price: z.number().positive(), direction: z.enum(['up', 'down']) }, { readOnlyHint: false }, async (a) => text(envelope('POST /api/price-alerts', await api.post('price-alerts', a))));
+  tool('alerts_delete', 'Delete a price alert.', { id: z.string() }, { readOnlyHint: false }, async ({ id }) => text(envelope('DELETE /api/price-alerts', await api.del(`price-alerts/${encodeURIComponent(id)}`))));
+
   // ------------------------------------------------------------------ account / market
   tool('account_state', 'The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, and the trading rules in force. Start here.', { accountId: acctId }, RO, async ({ accountId }) => {
     const all = await api.get('accounts');

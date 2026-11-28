@@ -405,7 +405,9 @@ export type DrawingType =
   | 'short'
   | 'text'
   | 'measure'
-  | 'marker';
+  | 'marker'
+  | 'volumeProfile'
+  | 'anchoredVwap';
 
 export interface Drawing {
   id: string;
@@ -417,6 +419,7 @@ export interface Drawing {
   author?: 'user' | 'coach';
   createdAt: number;
   locked?: boolean;
+  bands?: 0 | 1 | 2;
 }
 
 export type IndicatorType =
