@@ -32,6 +32,21 @@ describe('desk guard (PreToolUse hook)', () => {
       expect(guard(bash(cmd)), cmd).toBeNull();
   });
 
+  it('does not block commands that only mention routing (docs, greps, commits)', () => {
+    for (const cmd of [
+      "python - <<'EOF'\ns = s.replace('x', 'set TRADER_ROUTE_LIVE=1 to go live')\nEOF",
+      'grep -rn "/api/route/orders" apps/server/src',
+      'git commit -m "guard blocks TRADER_ROUTE_LIVE=1 and route rearm"',
+      'curl -s http://127.0.0.1:4317/api/route/limits',
+    ])
+      expect(guard(bash(cmd)), cmd).toBeNull();
+  });
+
+  it('still catches routing chained after other commands', () => {
+    for (const cmd of ['cd repo && TRADER_ROUTE_LIVE=1 npm start', 'export TRADER_ROUTE_LIVE=1', 'echo hi; curl -X POST localhost:4317/api/route/rearm', 'curl -X PUT localhost:4317/api/route/limits -d "{}"'])
+      expect(guard(bash(cmd))?.permissionDecision, cmd).toBe('deny');
+  });
+
   it('TRADER_ALLOW_ROUTE=1 hands routing back to the human who started the session', () => {
     expect(guard(bash('npm run -s trader -- route rearm'), { TRADER_ALLOW_ROUTE: '1' })).toBeNull();
   });

@@ -30,15 +30,28 @@ try {
 const name = ev.tool_name ?? '';
 const args = ev.tool_input ?? {};
 
-/** Real-money routing patterns, checked against shell commands. */
-export const ROUTE_PATTERNS = [
-  [/TRADER_ROUTE_LIVE\s*=\s*1/, 'turns on live (real-money) routing'],
-  [/OANDA_ENV\s*=\s*live/i, 'switches OANDA to the live environment'],
-  [/\/api\/route\/(orders|rearm|limits|baseline|calibrate\/apply)\b/, 'calls a broker-bridge endpoint that sends orders or changes the safety state'],
-  [/\btrader(\.ts)?\b.*\broute\s+(order|buy|sell|submit|rearm|limits\s+--|baseline|cancel)/, 'runs a `trader route` command that sends orders or changes the safety state'],
-  [/\b(npm\s+run\s+-s\s+trader|npm\s+run\s+trader)\b.*\broute\s+(order|buy|sell|submit|rearm|limits\s+--|baseline|cancel)/, 'runs a `trader route` command that sends orders or changes the safety state'],
-  [/\bcalibrate\b.*--apply/, 'applies a fitted cost calibration to the paper broker'],
-];
+/**
+ * Real-money routing, judged per shell segment (split on newlines, `;`, `&&`, `||`, `|`), so text that only
+ * mentions these things (a doc being written, a grep, a commit message) is not blocked; running them is.
+ */
+const ENV_LIVE = /^(?:export\s+|set\s+|env\s+|\$env:)?(?:\w+=\S*\s+)*?(TRADER_ROUTE_LIVE\s*=\s*['"]?1|OANDA_ENV\s*=\s*['"]?live)/i;
+const HTTP = /^(?:\w+=\S*\s+)*(curl|wget|http|https|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b/i;
+const ROUTE_WRITE = /\/api\/route\/(orders|rearm|baseline|calibrate\/apply)\b/;
+const ROUTE_LIMITS_PUT = /\/api\/route\/limits\b/;
+const PUT = /(-X\s*PUT|--request\s+PUT|-Method\s+Put)\b/i;
+const CLI = /^(?:\w+=\S*\s+)*(npm\s+run\s+(?:-s\s+)?trader\b|npx\s+tsx\s+\S*cli\/src\/index\.ts|node\s+.*cli\/src\/index\.ts)/;
+const CLI_ROUTE_WRITE = /\broute\s+(order|buy|sell|submit|rearm|baseline|cancel)\b|\broute\s+limits\s+--|\bcalibrate\b.*--apply/;
+
+export function routeViolation(cmd) {
+  for (const raw of String(cmd).split(/\r?\n|;|&&|\|\||\|/)) {
+    const seg = raw.trim();
+    if (!seg) continue;
+    if (ENV_LIVE.test(seg)) return 'turns on live (real-money) routing';
+    if (HTTP.test(seg) && (ROUTE_WRITE.test(seg) || (ROUTE_LIMITS_PUT.test(seg) && PUT.test(seg)))) return 'calls a broker-bridge endpoint that sends orders or changes the safety state';
+    if (CLI.test(seg) && CLI_ROUTE_WRITE.test(seg)) return 'runs a `trader` command that sends orders, changes the safety state or applies a cost calibration';
+  }
+  return null;
+}
 
 if (/^mcp__.*trader.*__exec_place$/.test(name)) {
   if (process.env.TRADER_DESK_AUTOCONFIRM === '1') process.exit(0);
@@ -57,8 +70,8 @@ if (/^mcp__.*trader.*__exec_place$/.test(name)) {
 if (name === 'Bash' || name === 'PowerShell') {
   const cmd = String(args.command ?? '');
   if (process.env.TRADER_ALLOW_ROUTE !== '1') {
-    for (const [re, why] of ROUTE_PATTERNS)
-      if (re.test(cmd))
+    const why = routeViolation(cmd);
+    if (why)
         decide('deny', `Blocked by the desk guard: this command ${why}. Real-money routing, re-arming the kill switch and loosening limits are for the trader at their own terminal (or start Claude Code with TRADER_ALLOW_ROUTE=1). The kill switch (route_kill) is always available.`);
   }
 }
