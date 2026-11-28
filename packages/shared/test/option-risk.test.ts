@@ -105,6 +105,22 @@ describe('options in VaR (full revaluation)', () => {
     expect(r.warnings.join(' ')).toMatch(/held to expiry/);
   });
 
+  it('roll keeps a short put on at constant tenor through a window longer than its life', () => {
+    const t0 = Date.parse('2022-05-01T00:00:00Z') / 1000;
+    // a steady 60-day decline from 50k to 26k: a held-to-expiry 12-day put stops losing after day 12, a rolled one keeps going
+    const h = Array.from({ length: 62 }, (_, i) => {
+      const p = 50000 * (1 - 0.008 * Math.max(0, i - 1));
+      return { time: t0 + (i - 1) * DAY, open: p, high: p, low: p, close: p, volume: 1 };
+    });
+    const crisis = { id: 'r', name: 'long slide', from: '2022-05-01', to: '2022-06-30', note: '' };
+    const put = leg({ type: 'put', units: -1, strike: 47500, S: 50000, T: 12 / 365, sigma: 0.6 });
+    const held = stressTest([], { BTCUSDT: h }, 100_000, [crisis], [put]);
+    const rolled = stressTest([], { BTCUSDT: h }, 100_000, [crisis], [put], {}, { roll: true });
+    expect(rolled.results[0].pnl).toBeLessThan(held.results[0].pnl);
+    expect(rolled.warnings.join(' ')).toMatch(/Rolled/);
+    expect(held.warnings.join(' ')).toMatch(/held to expiry/);
+  });
+
   it('without a vol index, IV follows the underlying’s realised vol through the window (labelled proxy)', () => {
     const t0 = Date.parse('2020-03-01T00:00:00Z') / 1000;
     // 40 calm days (±0.5%), then 15 days of ±8% swings drifting down

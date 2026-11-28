@@ -136,9 +136,9 @@ export interface OptionPreview {
  * one expiry (the payoff is piecewise linear: extremes at 0, the strikes, or a slope to infinity); with several
  * expiries it is not reported (later legs still have time value), and that is said.
  */
-export function expiryPayoff(group: OptionPosition[], spot: number): { maxLossUsd: number | null; maxGainUsd: number | null; definedRisk: boolean; note?: string } {
+export function expiryPayoff(group: OptionPosition[], spot: number): { maxLossUsd: number | null; maxGainUsd: number | null; definedRisk: boolean; multiExpiry?: boolean; note?: string } {
   if (!group.length) return { maxLossUsd: 0, maxGainUsd: 0, definedRisk: true };
-  if (new Set(group.map((p) => p.contract.expiry)).size > 1) return { maxLossUsd: null, maxGainUsd: null, definedRisk: false, note: 'legs expire on different dates: max loss at the first expiry depends on the later legs\' time value; see deriv_payoff' };
+  if (new Set(group.map((p) => p.contract.expiry)).size > 1) return { maxLossUsd: null, maxGainUsd: null, definedRisk: false, multiExpiry: true, note: 'legs expire on different dates: max loss at the first expiry depends on the later legs\' time value; see deriv_payoff' };
   const units = (p: OptionPosition) => p.qty * p.contract.multiplier;
   const value = (S: number) => group.reduce((a, p) => a + units(p) * ((p.contract.type === 'call' ? Math.max(0, S - p.contract.strike) : Math.max(0, p.contract.strike - S)) - p.avgPrice), 0);
   const kinks = [0, ...group.map((p) => p.contract.strike), Math.max(spot, ...group.map((p) => p.contract.strike)) * 3];
@@ -459,6 +459,12 @@ export class OptionsBook {
     const type = req.type ?? 'market';
     if (type === 'limit' && !(req.limitPrice! > 0)) throw new OrderError('Limit price required');
     const o: OptionOrder = { id: this.o.idGen('oo_'), symbol: c.symbol, side: req.side, qty: Number(qty.toFixed(8)), type, limitPrice: req.limitPrice, status: 'open', createdAt: now, updatedAt: now };
+    {
+      const q0 = this.market.quote(c.symbol);
+      const px = (req.side === 'buy' ? q0?.ask : q0?.bid) ?? req.limitPrice ?? q0?.mark ?? 0;
+      const ruleErr = this.ruleError(c, req.side, o.qty, px);
+      if (ruleErr) throw new OrderError(ruleErr);
+    }
     const q = this.market.quote(c.symbol);
     const touch = req.side === 'buy' ? q?.ask : q?.bid;
     if (type === 'market') {
@@ -527,6 +533,8 @@ export class OptionsBook {
       after: { legs: group.map((p) => ({ symbol: p.symbol, qty: p.qty })), ...pay },
     };
     if (need > EPS && need > free + 1e-6) return { ...out, ok: false, error: `Insufficient margin: need ${need.toFixed(2)} USD, free ${free.toFixed(2)} USD` };
+    const ruleErr = this.ruleError(c, req.side, qty, price);
+    if (ruleErr) return { ...out, ok: false, error: ruleErr };
     return out;
   }
 
@@ -544,6 +552,33 @@ export class OptionsBook {
     const p = this.positions.get(symbol);
     if (!p) throw new OrderError(`No ${symbol} position`);
     return this.placeOrder({ symbol, side: p.qty > 0 ? 'sell' : 'buy', qty: Math.abs(p.qty) });
+  }
+
+  /**
+   * The account's own rules applied to options. For an option the stop is the structure's max loss at expiry, so a
+   * trade that adds risk on an underlying is refused when (rules on): the structure after it has unbounded loss
+   * (net short calls) and stops are required, or its max loss exceeds the per-trade risk limit. A trade that leaves
+   * the max loss no worse (a hedge, a close) is always allowed. Multi-expiry structures are not judged here (their
+   * max loss depends on the later legs' time value); the preview says so.
+   */
+  ruleError(c: OptionContract, side: Side, qty: number, price: number): string | null {
+    const r = this.broker.account.settings.rules;
+    if (!r?.enabled) return null;
+    // rules block new exposure only: reducing a leg you hold is always allowed (even if it was a hedge)
+    const held = this.positions.get(c.symbol);
+    if (held && Math.sign(held.qty) !== (side === 'buy' ? 1 : -1) && qty <= Math.abs(held.qty) + EPS) return null;
+    const spot = this.spotOf(c) ?? c.strike;
+    const groupOf = (ps: OptionPosition[]) => ps.filter((p) => p.contract.underlying === c.underlying && Math.abs(p.qty) > EPS);
+    const before = expiryPayoff(groupOf([...this.positions.values()]), spot);
+    const after = expiryPayoff(groupOf(this.simulate(c, side, qty, price)), spot);
+    if (after.multiExpiry) return null;
+    const worse = (!after.definedRisk && before.definedRisk) || (after.definedRisk && before.definedRisk && (after.maxLossUsd ?? 0) < (before.maxLossUsd ?? 0) - 1e-6);
+    if (!worse) return null;
+    if (!after.definedRisk && r.requireStop) return `Rule: this leaves ${c.underlying} options with unlimited loss (net short calls), and your rules require a stop: buy the wing or reduce the short calls.`;
+    const eq = this.broker.summary().equity;
+    if (r.maxRiskPct > 0 && after.definedRisk && eq > 0 && -(after.maxLossUsd ?? 0) / eq > r.maxRiskPct + 1e-9)
+      return `Rule: max loss at expiry of the ${c.underlying} options after this trade is ${(-(after.maxLossUsd ?? 0)).toFixed(0)} USD (${((-(after.maxLossUsd ?? 0) / eq) * 100).toFixed(1)}% of equity); your per-trade limit is ${(r.maxRiskPct * 100).toFixed(2)}%. Add a protective leg or size down.`;
+    return null;
   }
 
   /** Throws when the trade would take free margin below zero. */

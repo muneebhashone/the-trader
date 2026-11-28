@@ -42276,10 +42276,10 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   );
   tool(
     "risk_stress",
-    "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book.",
-    { accountId: acctId, add: adds, addOptions: optAdds },
+    "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book. `roll: true` keeps option hedges on at constant tenor (expiring legs are re-opened at the same moneyness) instead of holding them to expiry.",
+    { accountId: acctId, add: adds, addOptions: optAdds, roll: external_exports.boolean().optional() },
     RO,
-    async ({ accountId, add, addOptions }) => text(envelope("GET /api/stress", await api.get("stress", { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 18e4)))
+    async ({ accountId, add, addOptions, roll }) => text(envelope("GET /api/stress", await api.get("stress", { accountId, add: addQ(add), addOptions: optQ(addOptions), roll: roll ? "1" : void 0 }, 18e4)))
   );
   tool("risk_scenarios", "Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. Incomplete results exclude unknown positions. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).", {
     accountId: acctId,
@@ -42359,12 +42359,15 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     orderShape,
     { readOnlyHint: true, openWorldHint: false },
     async ({ accountId, riskPct, algo, ...o }) => {
+      const route = await api.get("route/status").catch(() => null);
+      const killNote = route?.killed ? "Kill switch ENGAGED: it blocks routing to real brokers (Alpaca/OANDA). This is a paper order on the simulator and is not affected; nothing here can reach a venue." : null;
       if (isOptionSymbol(o.symbol)) {
         if (o.type !== "market" && o.type !== "limit") throw new Error("Options take market or limit orders.");
         if (o.qty === void 0) throw new Error("Give qty in contracts for an option order.");
         const body2 = { accountId, symbol: o.symbol, side: o.side, qty: o.qty, type: o.type, limitPrice: o.price };
         const p2 = await api.post("options/orders/preview", body2);
         const flags2 = [];
+        if (killNote) flags2.push(killNote);
         if (!p2.ok) flags2.push(`REFUSED: ${p2.error}`);
         if (p2.after && !p2.after.definedRisk) flags2.push(`UNDEFINED RISK: ${p2.after.note ?? "max loss not bounded"}. Size it from the stress and scenario numbers, not a stop.`);
         if (p2.after?.definedRisk && p2.after.maxLossUsd !== null) flags2.push(`Defined risk: max loss at expiry ${p2.after.maxLossUsd.toFixed(0)} USD for the ${p2.underlying} options after this trade (premium included); no stop needed.`);
@@ -42426,6 +42429,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
       }
       const p = await api.post("orders/preview", { accountId, ...body });
       const flags = [];
+      if (killNote) flags.push(killNote);
       if (!p.ok) flags.push(`REFUSED: ${p.error}`);
       if (!p.marketOpen) flags.push(`${p.symbol} market is closed: a market order waits for the open and may gap.`);
       if (p.syntheticSpread) flags.push("Spread is simulated (no real bid/ask on this feed).");

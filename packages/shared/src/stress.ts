@@ -113,13 +113,14 @@ function windowPath(c: Map<number, number>, from: number, to: number): { days: n
   return { days, px: days.map((d) => c.get(d)!) };
 }
 
-export function stressTest(book: RiskPosition[], history: Record<string, Candle[]>, equity: number, crises: Crisis[] = CRISES, options: OptionRiskLeg[] = [], volIndex: Record<string, Map<number, number>> = {}): StressReport {
+export function stressTest(book: RiskPosition[], history: Record<string, Candle[]>, equity: number, crises: Crisis[] = CRISES, options: OptionRiskLeg[] = [], volIndex: Record<string, Map<number, number>> = {}, opts: { roll?: boolean } = {}): StressReport {
   const closes = Object.fromEntries(Object.entries(history).map(([k, v]) => [k, closesByDay(v)]));
   const results: StressResult[] = [];
   const proxiedAny = new Set<string>();
   const coShocked = new Set<string>();
   const expiredIn: string[] = [];
   const rvProxied = new Set<string>();
+  const rolledIn = new Set<string>();
   for (const cr of crises) {
     const from = day(cr.from);
     const to = day(cr.to);
@@ -207,8 +208,38 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
         const i = wp!.days.findIndex((d) => (d - wp!.days[0]) / 365 >= l.T);
         return i < 0 ? Infinity : i;
       });
+      // roll: when a leg expires it is settled and re-opened at the same moneyness and its original tenor, at that
+      // day's price and IV; its P&L carries (settlement minus entry, every roll). Precomputed per leg along the path.
+      const rolled = opts.roll
+        ? ls.map((l, j) => {
+            const vals: number[] = new Array(wp!.days.length).fill(0);
+            let cash = 0;
+            let K = l.strike;
+            let seg = 0;
+            let entry = v0[j];
+            let rolls = 0;
+            for (let i = 0; i < wp!.days.length; i++) {
+              const S = l.S * (wp!.px[i] / wp!.px[0]);
+              const sig = l.sigma * volScale(i);
+              const el = (wp!.days[i] - wp!.days[seg]) / 365;
+              if (el >= l.T && i > seg) {
+                cash += legValue({ ...l, strike: K }, S, 0, sig) - entry;
+                K = S * (l.strike / l.S);
+                seg = i;
+                entry = legValue({ ...l, strike: K }, S, l.T, sig);
+                rolls++;
+                vals[i] = cash;
+                continue;
+              }
+              vals[i] = cash + legValue({ ...l, strike: K }, S, Math.max(0, l.T - el), sig) - entry;
+            }
+            if (rolls) rolledIn.add(`${label} in ${cr.id} (${rolls} roll${rolls > 1 ? 's' : ''})`);
+            return vals;
+          })
+        : null;
       const valueAt = (i: number) => {
         const m = volScale(i);
+        if (rolled) return ls.reduce((a, l, j) => a + l.units * rolled[j][i], 0);
         return ls.reduce((a, l, j) => {
           const at = Math.min(i, settleIdx[j]);
           const elapsed = (wp!.days[at] - wp!.days[0]) / 365;
@@ -217,7 +248,7 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
         }, 0);
       };
       const firstSettle = Math.min(...settleIdx);
-      if (Number.isFinite(firstSettle)) expiredIn.push(`${label} in ${cr.id}: expire ${Math.round((wp.days[firstSettle] - wp.days[0]))} days into a ${Math.round(wp.days.at(-1)! - wp.days[0])}-day window, settled at intrinsic then (the rest of the window does not move them)`);
+      if (!opts.roll && Number.isFinite(firstSettle)) expiredIn.push(`${label} in ${cr.id}: expire ${Math.round((wp.days[firstSettle] - wp.days[0]))} days into a ${Math.round(wp.days.at(-1)! - wp.days[0])}-day window, settled at intrinsic then (the rest of the window does not move them)`);
       const ser = new Map<number, number>();
       for (let i = 1; i < wp.days.length; i++) ser.set(wp.days[i], valueAt(i));
       series.push(ser);
@@ -268,8 +299,10 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
     );
   if (rvProxied.size)
     warnings.push(`No implied-vol history in ${[...rvProxied].join(', ')}: IV there is scaled by the underlying's own 20-day realised vol vs the window start (×0.5 to ×3), a proxy that lags and usually undershoots the implied spike.`);
+  if (rolledIn.size)
+    warnings.push(`Rolled: options that expired inside a window were settled and re-opened at the same moneyness and original tenor at that day's price and IV (sticky moneyness, no roll costs beyond the model's mid): ${[...rolledIn].join(', ')}.`);
   if (expiredIn.length)
-    warnings.push(`Options that expire inside a window are held to expiry (no roll), settled at intrinsic on that day, and held as cash after: ${expiredIn.join('; ')}. For a spread that often makes the window's result its max loss; re-run with a later expiry to see a rolled hedge.`);
+    warnings.push(`Options that expire inside a window are held to expiry (no roll), settled at intrinsic on that day, and held as cash after: ${expiredIn.join('; ')}. For a spread that often makes the window's result its max loss; re-run with roll to keep the hedge on at constant tenor.`);
   return { equity, results, warnings };
 }
 
@@ -281,6 +314,7 @@ export async function bookStress(
   crises: Crisis[] = CRISES,
   options: OptionRiskLeg[] = [],
   volIndex: Record<string, Map<number, number>> = {},
+  opts: { roll?: boolean } = {},
 ): Promise<StressReport> {
   const need = new Set<string>();
   for (const p of book) for (const s of proxyChain(resolveInstrument(p.symbol))) need.add(s);
@@ -297,5 +331,5 @@ export async function bookStress(
       }
     }),
   );
-  return stressTest(book, history, equity, crises, options, volIndex);
+  return stressTest(book, history, equity, crises, options, volIndex, opts);
 }
