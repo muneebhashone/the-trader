@@ -209,19 +209,33 @@ export function hansenSpa(diffs: number[][], opts: { B?: number; blockLen?: numb
       return s / T;
     });
   });
-  // ω_m: bootstrap standard deviation of √T · d̄*_m
+  // ω_m² = Var(√T·d̄_m), estimated once on the original series with the stationary-bootstrap kernel
+  // (Politis & Romano 1994): γ(0) + 2 Σ_i [(1 − i/T)(1 − q)^i + (i/T)(1 − q)^(T−i)] γ(i), q = 1 / blockLen
+  const q = 1 / L;
   const omega = Array.from({ length: M }, (_, m) => {
-    const v = boots.map((b) => Math.sqrt(T) * (b[m] - dbar[m]));
-    return Math.max(sd(v), 1e-12);
+    const x = diffs.map((r) => r[m] - dbar[m]);
+    const gamma = (i: number) => {
+      let s = 0;
+      for (let t = i; t < T; t++) s += x[t] * x[t - i];
+      return s / T;
+    };
+    let v = gamma(0);
+    for (let i = 1; i < T; i++) {
+      const w = (1 - i / T) * (1 - q) ** i + (i / T) * (1 - q) ** (T - i);
+      if (w < 1e-6) break;
+      v += 2 * w * gamma(i);
+    }
+    return Math.sqrt(Math.max(v, 1e-24));
   });
   const tStat = (xs: number[]) => Math.max(0, ...xs.map((x, m) => (Math.sqrt(T) * x) / omega[m]));
   const stat = tStat(dbar);
+  // Hansen's threshold: keep a model in the null only if √T·d̄/ω ≥ −√(2 ln ln T)
   const thresh = -Math.sqrt(2 * Math.log(Math.log(T)));
   const centres = {
     lower: dbar.map((d) => Math.max(d, 0)),
     consistent: dbar.map((d, m) => ((Math.sqrt(T) * d) / omega[m] >= thresh ? d : 0)),
-    // no recentring: White's reality check, the conservative bound
-    upper: dbar.map(() => 0),
+    // g_u(x) = x: every model recentred on its own mean — White's reality check, the conservative bound
+    upper: dbar.slice(),
   };
   const p = (mu: number[]) => boots.filter((b) => tStat(b.map((x, m) => x - mu[m])) >= stat).length / B;
   let best = 0;
