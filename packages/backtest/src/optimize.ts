@@ -344,10 +344,15 @@ export interface Fold {
   isReturnAnn: number | null;
   oos: BacktestMetrics | null;
   selectionRule: SelectionRule;
+  trainBars: number;
+  testBars: number;
+  warmupBars: number;
+  trainFrom: number;
 }
 
 export interface WalkForwardResult {
   objective: Objective;
+  setup: { folds: number; window: 'anchored' | 'rolling'; anchored: boolean; oosFraction: number; gridSize: number; searchSpace: SearchSpace; maxTrials: number; objective: Objective; selectionRule: string; windows: { fold: number; trainFrom: number; trainTo: number; testFrom: number; testTo: number; trainBars: number; testBars: number; warmupBars: number; selectionRule: SelectionRule }[] };
   selectionRule: string;
   folds: Fold[];
   /** out-of-sample equity, stitched by compounding each fold's returns */
@@ -374,6 +379,9 @@ interface WalkAdapter<R extends Scored> {
   /** timeline length (bars) */
   n: number;
   warm: number;
+  gridSize: number;
+  searchSpace: SearchSpace;
+  maxTrials: number;
   timeAt(i: number): number;
   /** optimise on bars [from, to], trading allowed from bar `tradeFrom` */
   optimizeOn(from: number, to: number, tradeFrom: number): OptimizeResult<R>;
@@ -411,7 +419,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
     const isFrom = opts.anchored ? 0 : Math.max(0, isTo - L + 1 - warm);
     const opt = a.optimizeOn(isFrom, isTo, Math.min(isFrom + warm, isTo));
     trialStats = mergeStats(trialStats, opt.trialStats);
-    const fold: Fold = { fold: f + 1, isFrom: a.timeAt(isFrom), isTo: a.timeAt(isTo), oosFrom: a.timeAt(oosFrom), oosTo: a.timeAt(oosTo), params: opt.best?.params ?? null, isScore: opt.best?.score ?? null, isReturnAnn: null, oos: null, selectionRule: opt.selectionRule };
+    const fold: Fold = { fold: f + 1, isFrom: a.timeAt(isFrom), isTo: a.timeAt(isTo), oosFrom: a.timeAt(oosFrom), oosTo: a.timeAt(oosTo), params: opt.best?.params ?? null, isScore: opt.best?.score ?? null, isReturnAnn: null, oos: null, selectionRule: opt.selectionRule, trainBars: isTo - Math.min(isFrom + warm, isTo) + 1, testBars: O, warmupBars: Math.min(warm, isTo - isFrom), trainFrom: a.timeAt(Math.min(isFrom + warm, isTo)) };
     if (opt.best && opt.bestResult) {
       anyValid = true;
       fold.isReturnAnn = opt.bestResult.metrics.cagr;
@@ -451,6 +459,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
   const churn = keys.length > 1 ? changes / (keys.length - 1) : 0;
   const res: WalkForwardResult = {
     objective,
+    setup: { folds, window: opts.anchored ? 'anchored' : 'rolling', anchored: !!opts.anchored, oosFraction: oosFrac, gridSize: a.gridSize, searchSpace: a.searchSpace, maxTrials: a.maxTrials, objective, selectionRule: 'Each fold uses its own duration-scaled minimum activity and the requested configuration has a 20% borderline tolerance.', windows: out.map(f => ({ fold: f.fold, trainFrom: f.trainFrom, trainTo: f.isTo, testFrom: f.oosFrom, testTo: f.oosTo, trainBars: f.trainBars, testBars: f.testBars, warmupBars: f.warmupBars, selectionRule: f.selectionRule })) },
     selectionRule: 'Each fold applies its selectionRule to its own training window; default max(5, ceil(3 activities per sample year)), or the user-specified minimum.',
     folds: out,
     equity: stitched,
@@ -476,6 +485,9 @@ export function walkForward(candles: Candle[], strategy: Strategy<any>, opts: Wa
     {
       n: candles.length,
       warm,
+      gridSize: spaceSize(opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params)),
+      searchSpace: opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params),
+      maxTrials: opts.maxTrials ?? 2000,
       timeAt: (i) => candles[i].time,
       optimizeOn: (from, to, tf) => optimize(candles.slice(from, to + 1), strategy, { ...opts, onProgress: undefined, config: { ...opts.config, tradeFrom: tf - from } }),
       runOn: (from, to, tf, params) => runBacktest(candles.slice(from, to + 1), strategy, { ...opts, params, config: { ...opts.config, tradeFrom: tf - from } }),
@@ -506,6 +518,9 @@ export function walkForwardPortfolio(data: Record<string, Candle[]>, strategy: P
     {
       n: times.length,
       warm,
+      gridSize: spaceSize(space),
+      searchSpace: space,
+      maxTrials: opts.maxTrials ?? 2000,
       timeAt: (i) => times[i],
       optimizeOn: (from, to, tf) => optimizePortfolio(slice(from, to), strategy, { ...opts, space, onProgress: undefined, config: { ...opts.config, tradeFrom: times[tf] } }),
       runOn: (from, to, tf, params) => runPortfolioBacktest(slice(from, to), strategy, { ...opts, onProgress: undefined, params, config: { ...opts.config, tradeFrom: times[tf] } }),
