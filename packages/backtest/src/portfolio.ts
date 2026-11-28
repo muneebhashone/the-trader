@@ -91,6 +91,8 @@ export interface PortfolioOptions {
   fx?: Record<string, Candle[]>;
   /** USD per unit of a currency the universe itself does not quote (e.g. PKR from the live USDPKR rate) */
   usdRate?: (ccy: string) => number | undefined;
+  /** cash dividends per symbol (per share, quote currency): credited on the ex-date, reinvested in the hold */
+  dividends?: Record<string, { exTime: number; amount: number }[]>;
   onProgress?: (done: number, total: number) => void;
 }
 
@@ -369,6 +371,10 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   const equity: EquityPoint[] = [];
   const holdUnits = new Map<string, number>();
   const holdCash = { v: cfg.balance };
+  const divs = new Map(symbols.map((s) => [s, opts.config?.dividends === false ? [] : [...(opts.dividends?.[s] ?? [])].sort((a, b) => a.exTime - b.exTime)]));
+  const divPtr = new Map(symbols.map((s) => [s, 0]));
+  let divCash = 0;
+  let divCount = 0;
   let lastKey: number | undefined;
   const weightSum = new Map(symbols.map((s) => [s, { sum: 0, held: 0 }]));
   const fxPtr = new Map(Object.keys(opts.fx ?? {}).map((k) => [k, -1]));
@@ -386,6 +392,20 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     for (const s of symbols) {
       const i = index.get(s)!.get(t);
       if (i !== undefined) opening.push([s, data[s][i]]);
+    }
+    // ex-dividend before the open: whoever held at the previous close is paid; the hold reinvests
+    for (const [s, c] of opening) {
+      const ds = divs.get(s)!;
+      let k = divPtr.get(s)!;
+      while (k < ds.length && ds[k].exTime <= c.time) {
+        const d = ds[k++];
+        const prev = data[s][Math.max(0, ptr.get(s)!)]?.close;
+        const u = holdUnits.get(s);
+        if (u && prev > 0) holdUnits.set(s, u * (1 + d.amount / prev));
+        const got = broker.applyDividend(s, d.amount, c.time);
+        if (got !== 0) (divCash += got), divCount++;
+      }
+      divPtr.set(s, k);
     }
     // opens first (and their queued orders), then the merged intrabar paths
     for (const [s, c] of opening) tick(s, c.open, t, 'open');
@@ -462,6 +482,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     return { symbol: s, pnl: ts.reduce((a, t) => a + t.pnl, 0), trades: ts.length, avgWeight: ws.held ? ws.sum / ws.held : 0, exposure: ws.held / nTimes };
   });
   const missing = symbols.filter((s) => data[s][0].time > t0 + 30 * 86400);
+  if (opts.dividends && Object.keys(opts.dividends).length) warnings.push(`Total return: ${divCount} dividend payment(s), ${divCash >= 0 ? '+' : ''}$${divCash.toFixed(2)} before tax; the equal-weight hold reinvests them.`);
   if (missing.length) warnings.push(`History starts later for ${missing.join(', ')}: they join the universe when their data begins (survivorship: the universe is today's list, not the list as it was).`);
   else warnings.push("Survivorship: the universe is the list you chose today. Delisted losers are missing, which flatters any backtest of 'the index'.");
   return {

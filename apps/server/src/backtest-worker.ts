@@ -27,7 +27,7 @@ async function portfolio() {
   const strategy = await findPortfolioStrategy(job.strategy, job.strategyDir);
   const progress = (d: number, t: number) => parentPort?.postMessage({ progress: { done: d, total: t } });
   const financing = Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, fin(f)!]));
-  const base = { tf: job.tf, params: job.params, config: job.config, instruments: job.instruments, fx: job.fx, financing };
+  const base = { tf: job.tf, params: job.params, config: job.config, instruments: job.instruments, fx: job.fx, financing, dividends: job.dividendsBySymbol };
   const data = job.universe!;
   if (job.mode === 'portfolio') {
     const r = runPortfolioBacktest(data, strategy, { ...base, onProgress: progress });
@@ -45,7 +45,7 @@ async function portfolio() {
 async function main() {
   if (job.mode.startsWith('portfolio')) return portfolio();
   const strategy = await findStrategy(job.strategy, job.strategyDir);
-  const base = { symbol: job.symbol, tf: job.tf, params: job.params, inst: job.inst, fx: job.fx, financing: fin(job.financing), config: { ...job.config, magnifier: job.magnifier } };
+  const base = { symbol: job.symbol, tf: job.tf, params: job.params, inst: job.inst, fx: job.fx, financing: fin(job.financing), dividends: job.dividends, config: { ...job.config, magnifier: job.magnifier } };
   if (job.mode === 'backtest') {
     const r = runBacktest(job.candles, strategy, base);
     const audit = job.audit ? lookaheadAudit(job.candles, strategy, base) : undefined;

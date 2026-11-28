@@ -12,7 +12,7 @@
  *   4. bar i+1 closes → equity is marked, onBar(i+1) …
  */
 import { Broker, DEFAULT_SETTINGS, OrderError, sizeForRisk } from '@trader/engine';
-import { statsVsHold } from '@trader/shared';
+import { type Dividend, statsVsHold } from '@trader/shared';
 import { seriesView } from './series.ts';
 import {
   type Account,
@@ -69,6 +69,8 @@ export interface RunOptions {
   financing?: { at: (t: number) => { fundingRate?: number; swapLong?: number; swapShort?: number } | undefined; source: string; note?: string };
   /** called once per custom indicator the strategy uses (the lookahead audit checks them for repainting) */
   onCustom?: (name: string, compute: (candles: readonly Candle[]) => (number | null)[]) => void;
+  /** cash dividends (per share, quote currency) with ex-dates: credited on the ex-date for total return */
+  dividends?: Dividend[];
 }
 
 const IMPACT = new Set(['stock', 'crypto']);
@@ -148,6 +150,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     closeAtEnd: opts.config?.closeAtEnd ?? true,
     fast: opts.config?.fast ?? false,
     impact: opts.config?.impact ?? true,
+    dividends: opts.config?.dividends ?? true,
   };
   const params: Params = { ...defaultParams(strategy), ...(opts.params as Params) };
   let inst: Instrument = opts.inst ?? resolveInstrument(opts.symbol);
@@ -394,6 +397,13 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   const equity: EquityPoint[] = [];
   const startBar = Math.max(0, Math.min(cfg.tradeFrom, n - 1));
   const holdBase = candles[startBar].close;
+  // dividends: credited to the position held into the ex-date, and reinvested in the buy-and-hold benchmark
+  const divs = opts.config?.dividends === false ? [] : [...(opts.dividends ?? [])].sort((a, b) => a.exTime - b.exTime);
+  let divPtr = 0;
+  while (divPtr < divs.length && divs[divPtr].exTime <= candles[0].time) divPtr++;
+  let holdFactor = 1;
+  let divCash = 0;
+  let divCount = 0;
   let ambiguous = 0;
   const fxPtr = new Map(Object.keys(opts.fx ?? {}).map((k) => [k, -1]));
   const fxTick = (t: number) => {
@@ -416,6 +426,14 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
       if (hitStop && hitTarget) ambiguous++;
     }
     const path = pathOf(c);
+    // ex-dividend at this bar's open: holders at the previous close are paid (before today's orders run)
+    while (divPtr < divs.length && divs[divPtr].exTime <= c.time) {
+      const d = divs[divPtr++];
+      const prevClose = bar > 0 ? candles[bar - 1].close : c.open;
+      if (bar > startBar && prevClose > 0) holdFactor *= 1 + d.amount / prevClose;
+      const got = broker.applyDividend(inst.symbol, d.amount, c.time);
+      if (got !== 0) (divCash += got), divCount++;
+    }
     tick(path[0].price, path[0].time, 'open');
     const actions = queue;
     queue = [];
@@ -433,7 +451,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
       const s = broker.summary();
       const p = broker.positions.get(inst.symbol);
       const expo = p && s.equity > 0 ? (Math.sign(p.qty) * broker.notionalUsd(inst, p.qty, c.close)) / s.equity : 0;
-      equity.push({ time: c.time, equity: s.equity, hold: cfg.balance * (c.close / holdBase), exposure: expo });
+      equity.push({ time: c.time, equity: s.equity, hold: cfg.balance * (c.close / holdBase) * holdFactor, exposure: expo });
     }
   }
   bar = n - 1;
@@ -470,6 +488,8 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   else if (cfg.financing && inst.financing !== 'none' && !opts.financing)
     warnings.push("Financing uses today's rate for every past day (no free history for this instrument). Carry in other rate regimes may have been very different.");
   if (opts.financing?.note) warnings.push(`Financing: ${opts.financing.note}.`);
+  if (divs.length) warnings.push(`Total return: ${divCount} dividend payment(s) ${divCash >= 0 ? 'credited' : 'charged'} (${divCash >= 0 ? '+' : ''}$${divCash.toFixed(2)}, before tax); the buy-and-hold benchmark reinvests them.`);
+  else if (inst.market === 'stock' && opts.config?.dividends !== false) warnings.push('Price-only data: dividends are not included, which understates holding stocks (≈1–2%/yr for broad US indices).');
   if (cfg.impact && IMPACT.has(inst.market) && !liquidity(candles[n - 1].time)) warnings.push('No volume in this data: market impact could not be modelled (fills assume unlimited liquidity).');
 
   const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast);

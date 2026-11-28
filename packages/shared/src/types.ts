@@ -187,6 +187,14 @@ export interface Position {
   realizedPnl: number;
   fees: number;
   swap: number;
+  /** cash dividends received (long) or paid (short), account currency */
+  dividends?: number;
+}
+
+/** A cash dividend: `amount` per share in the instrument's quote currency, paid to holders before `exTime`. */
+export interface Dividend {
+  exTime: number;
+  amount: number;
 }
 
 export interface Fill {

@@ -15,7 +15,7 @@ import {
   tradedInstrument,
   UNIVERSES,
 } from '@trader/backtest';
-import { type FinancingData, historicalFinancing, type MarketHub } from '@trader/data';
+import { dividendsFor, type FinancingData, historicalFinancing, type MarketHub } from '@trader/data';
 import { type Candle, type Instrument, isValidTf, resolveInstrument, tfSeconds } from '@trader/shared';
 import { STRATEGY_DIR } from './paths.ts';
 import * as repo from './repo.ts';
@@ -35,6 +35,8 @@ export interface BacktestJob {
   inst?: Instrument;
   financing?: FinancingPayload;
   fx?: Record<string, Candle[]>;
+  dividends?: { exTime: number; amount: number }[];
+  dividendsBySymbol?: Record<string, { exTime: number; amount: number }[]>;
   strategy: string;
   strategyDir: string;
   symbol: string;
@@ -145,6 +147,13 @@ export class BacktestService {
         const f = await this.financing(instruments[s], universe[s]);
         if (f) financingBySymbol[s] = f;
       }
+    const dividendsBySymbol: Record<string, { exTime: number; amount: number }[]> = {};
+    if (req.config?.dividends !== false)
+      for (const s of Object.keys(universe)) {
+        const cs = universe[s];
+        const d = await dividendsFor(resolveInstrument(s), cs[0].time, cs[cs.length - 1].time + 86400);
+        if (d.length) dividendsBySymbol[s] = d;
+      }
     let space: SearchSpace | undefined;
     if (mode !== 'portfolio') {
       const { strategies } = await allPortfolioStrategies(STRATEGY_DIR);
@@ -164,6 +173,7 @@ export class BacktestService {
       universe,
       instruments,
       financingBySymbol,
+      dividendsBySymbol,
       fx,
       audit: req.audit,
       space,
@@ -239,11 +249,13 @@ export class BacktestService {
     const traded = tradedInstrument(inst.symbol, { perp: req.perp });
     const { fx } = await conversionSeries(fetch, [inst.symbol], candles[0].time, candles[candles.length - 1].time);
     const financing = req.config?.financing === false ? undefined : await this.financing(traded, candles);
+    const dividends = req.config?.dividends === false ? [] : await dividendsFor(inst, candles[0].time, candles[candles.length - 1].time + 86400);
     const job: BacktestJob = {
       mode,
       inst: traded,
       fx,
       financing,
+      dividends,
       strategy: req.strategy,
       strategyDir: STRATEGY_DIR,
       symbol: inst.symbol,
