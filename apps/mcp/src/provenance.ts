@@ -97,7 +97,7 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
       if (typeof o.status === 'string' && /^(fallback|unavailable|error|down|failed)$/i.test(o.status) && typeof o.source === 'string') unavailable.add(`${o.source}: ${o.status}${typeof o.detail === 'string' ? ` (${o.detail})` : ''}`);
       for (const [k, x] of Object.entries(o)) {
         if (ASSUME.has(k) && (typeof x === 'string' || typeof x === 'boolean') && String(x).length < 400 && depth <= 3) assumptions.add(`${key && key !== k ? `${key}.` : ''}${k}: ${x}`);
-        if ((k === 'missing' || k === 'unavailable') && Array.isArray(x)) for (const m of x) if (typeof m === 'string') unavailable.add(`${m}: no data`);
+        if ((k === 'missing' || k === 'unavailable') && Array.isArray(x)) for (const m of x) if (typeof m === 'string') unavailable.add(`${m}: no data${typeof (o.crisis as any)?.name === 'string' ? ` in ${(o.crisis as any).name}` : ''}`);
       }
       for (const [k, x] of Object.entries(o)) {
         if ((k === 'source' || k === 'quoteSource' || k === 'provider') && typeof x === 'string' && x) sources.add(x);
@@ -125,7 +125,8 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
   return {
     endpoint,
     fetchedAt: new Date(nowSec * 1000).toISOString(),
-    ...(newest ? { asOf: new Date(newest * 1000).toISOString() } : {}),
+    // a response that states its own as-of (a run's time) is believed over the newest timestamp found inside it
+    ...(Number.isFinite(unix(top?.asOf)) && unix(top?.asOf) <= nowSec + 3600 ? { asOf: new Date(unix(top!.asOf) * 1000).toISOString() } : newest ? { asOf: new Date(newest * 1000).toISOString() } : {}),
     ...(sample ? { sample } : {}),
     sources: [...sources].slice(0, 30),
     syntheticSpread: [...synth],
