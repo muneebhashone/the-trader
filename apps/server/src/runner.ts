@@ -66,6 +66,9 @@ export interface DriftReport {
 
 const uid = () => `run_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
+/** skip re-sizing an open position by less than this fraction of the target */
+export const RESIZE_DEADBAND = 0.02;
+
 export class StrategyRunner {
   private busy = new Set<string>();
   private timer?: NodeJS.Timeout;
@@ -233,7 +236,10 @@ export class StrategyRunner {
       }
     }
     const d = Number((target - live).toFixed(10));
-    if (Math.abs(d) >= inst.minQty) {
+    // deadband: a re-size of an open position by under 2% (risk sizing re-run on a new bar) is noise, not a trade
+    const resize = live !== 0 && target !== 0 && Math.sign(live) === Math.sign(target);
+    const dust = resize && Math.abs(d) < RESIZE_DEADBAND * Math.abs(target);
+    if (Math.abs(d) >= inst.minQty && !dust) {
       const reducing = live !== 0 && Math.sign(d) !== Math.sign(live) && Math.abs(d) <= Math.abs(live);
       try {
         b.placeOrder({ symbol: sym, side: d > 0 ? 'buy' : 'sell', type: 'market', qty: Math.abs(d), kind: reducing ? 'close' : 'entry', reduceOnly: reducing });
@@ -271,7 +277,10 @@ export class StrategyRunner {
       const sd = Math.sqrt(diffs.reduce((a, x) => a + (x - m) ** 2, 0) / (diffs.length - 1));
       te = sd * Math.sqrt((365.25 * 86400) / tfSec);
     }
-    const btTrades = (res?.trades ?? []).filter((t) => t.openedAt >= run.startedAt);
+    // closed trades plus the position still open, on both sides
+    const fp = res?.final?.position;
+    const btOpen = fp && fp.openedAt !== undefined ? [{ side: fp.qty > 0 ? 'long' : 'short', entryPrice: fp.avgPrice, openedAt: fp.openedAt }] : [];
+    const btTrades = [...(res?.trades ?? []), ...btOpen].filter((t) => t.openedAt >= run.startedAt);
     const liveTrades = repo.queryTrades({ accountId: run.accountId, limit: 10000 } as any).filter((t) => t.openedAt >= run.startedAt);
     // match each backtest entry to the live trade opened within one bar on the same side
     const slips: number[] = [];

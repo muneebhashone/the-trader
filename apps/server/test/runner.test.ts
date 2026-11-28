@@ -70,6 +70,9 @@ describe('forward-test runner', () => {
     const d = runner.drift(spec.id);
     expect(d.bars).toBe(80);
     expect(d.verdict).toBeTruthy();
+    // open trades count on both sides, and every backtest entry has its live twin
+    expect(d.liveTrades).toBe(d.btTrades);
+    expect(d.matched).toBe(d.btTrades);
     runner.stop(spec.id);
     expect(b.positions.has('BTCUSDT')).toBe(false);
   });
