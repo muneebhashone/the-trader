@@ -28,6 +28,16 @@ describe('cost calibration', () => {
     const xs = [...gen(100, 1, 1), { market: 'stock' as const, symbol: 'X', diffBps: 5000 }, { market: 'stock' as const, symbol: 'X', diffBps: 9000 }];
     expect(calibrate(xs).markets[0].meanBps).toBeLessThan(2);
   });
+  it('separates environments and labels their evidence without mixing samples', () => {
+    const paper = gen(15, 10, 1).map(x => ({ ...x, env: 'paper' as const }));
+    const live = gen(15, 2, 1).map(x => ({ ...x, env: 'live' as const }));
+    const r = calibrate([...paper, ...live]);
+    expect(r.markets).toHaveLength(2);
+    expect(r.markets.every(x => x.n === 15 && x.recommendedBps === 0)).toBe(true);
+    expect(r.markets.find(x => x.env === 'live')?.evidence).toBe('validated: live-execution');
+    expect(r.markets.find(x => x.env === 'paper')?.evidence).toBe('consistency-check');
+    expect(r.settings.stock).toBeUndefined();
+  });
   it('fits each market separately', () => {
     const r = calibrate([...gen(100, 5, 2, 'crypto', 3), ...gen(100, 0, 2, 'forex', 4)]);
     expect(r.settings.crypto).toBeGreaterThan(4);

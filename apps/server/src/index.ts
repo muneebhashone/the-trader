@@ -296,13 +296,14 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const xs: CalibrationSample[] = router
       .shadowRows()
       .filter((r) => r.diffBps !== undefined)
-      .map((r) => ({ market: resolveInstrument(r.symbol).market, symbol: r.symbol, diffBps: r.diffBps!, time: r.time }));
-    return xs;
+      .map((r) => ({ market: resolveInstrument(r.symbol).market, symbol: r.symbol, env: r.env === 'paper' && r.venue === 'oanda' ? 'practice' : r.env, diffBps: r.diffBps!, time: r.time }));
+    return [...xs, ...repo.kvGet<CalibrationSample[]>('route:live-calibration', [])];
   };
   app.get('/api/route/calibrate', async () => ({ ...calibrate(calibrationSamples()), applied: repo.kvGet('calibration', {}) }));
   app.post('/api/route/calibrate/apply', async () => {
     const r = calibrate(calibrationSamples());
     repo.kvSet('calibration', r.settings);
+    repo.kvSet('calibration:evidence', r.evidence);
     for (const b of brokers.liveBrokers()) brokers.updateSettings(b.account.id, { settings: { calibration: r.settings } });
     oms.audit({ action: 'calibration', ok: true, response: r.settings });
     return { applied: r.settings, report: r };

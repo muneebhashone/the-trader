@@ -152,6 +152,7 @@ function configFrom(flags: Flags): BacktestConfig {
     impact: !flags['no-impact'],
     // costs fitted from real broker fills (`trader calibrate --apply`)
     calibration: flags.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined,
+    calibrationEvidence: flags.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined,
   };
 }
 
