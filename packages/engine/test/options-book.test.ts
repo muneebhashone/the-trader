@@ -344,3 +344,36 @@ describe('options book: TCA and greeks attribution', () => {
     expect(leg.pnl).toBeCloseTo(4050 - 3000, 6);
   });
 });
+
+describe('options book: account rules', () => {
+  const ruled = (maxRiskPct: number, requireStop = true) => {
+    const s = setup(100_000);
+    s.broker.account.settings = { ...s.broker.account.settings, rules: { enabled: true, requireStop, maxRiskPct, maxDailyLossPct: 0, maxTradesPerDay: 0, cooldownAfterLosses: 0, cooldownMinutes: 0 } };
+    s.spot.set('BTCUSDT', 60000);
+    s.set('BTC-25DEC26-54000-P', 900, 950);
+    s.set('BTC-25DEC26-50000-P', 600, 650);
+    s.set('BTC-25DEC26-80000-C', 300, 320);
+    return s;
+  };
+  it('a naked short put whose max loss is above the per-trade limit is refused, in preview and on placement', () => {
+    const { book } = ruled(0.05);
+    const p = book.previewOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    expect(p.ok).toBe(false);
+    expect(p.error).toMatch(/per-trade limit/);
+    expect(() => book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 })).toThrow(/per-trade limit/);
+  });
+  it('a short call (unlimited loss) is refused when stops are required; a defined-risk spread within the limit passes', () => {
+    const { book } = ruled(0.05);
+    expect(book.previewOrder({ symbol: 'BTC-25DEC26-80000-C', side: 'sell', qty: 1 }).error).toMatch(/unlimited loss/);
+    // put spread: buy the wing first (risk falls), then sell the 54k: max loss 4000 - 250 credit = 3750 (3.75%)
+    book.placeOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
+    expect(book.previewOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 }).ok).toBe(true);
+  });
+  it('closing a leg is always allowed, even a hedge', () => {
+    const { book, broker } = ruled(0.05);
+    book.placeOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
+    book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    broker.account.settings.rules!.maxRiskPct = 0.01; // tightened after the spread was on
+    expect(() => book.closePosition('BTC-25DEC26-50000-P')).not.toThrow();
+  });
+});

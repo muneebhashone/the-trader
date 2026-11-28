@@ -195,7 +195,7 @@ export function accountTax(accountId: string, trades: Trade[], opts: { method?: 
 
 // ---------------------------------------------------------------- stress
 
-export async function positionsStress(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: CandleFetch, options: OptionRiskLeg[] = [], volIndex: Record<string, Map<number, number>> = {}) {
+export async function positionsStress(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: CandleFetch, options: OptionRiskLeg[] = [], volIndex: Record<string, Map<number, number>> = {}, opts: { roll?: boolean } = {}) {
   const book: RiskPosition[] = [];
   for (const p of positions) {
     const inst = resolveInstrument(p.symbol);
@@ -208,7 +208,7 @@ export async function positionsStress(positions: { symbol: string; qty: number }
     if (have) have.exposureUsd += x.exposureUsd;
     else book.push({ symbol: sym, exposureUsd: x.exposureUsd });
   }
-  return bookStress(book, equity, fetch, undefined, options, volIndex);
+  return bookStress(book, equity, fetch, undefined, options, volIndex, opts);
 }
 
 export { factorAttribution };

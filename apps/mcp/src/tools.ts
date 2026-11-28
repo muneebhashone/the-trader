@@ -342,8 +342,8 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   tool('risk_book', "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. var95 / var99 are the backtest-recommended model's (varModel: FHS or HS; plain historical as var95Hs / var99Hs): previews quote the same number. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).", { accountId: acctId, add: adds, addOptions: optAdds }, RO, async ({ accountId, add, addOptions }) =>
     text(envelope('GET /api/risk', await api.get('risk', { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 120_000))),
   );
-  tool('risk_stress', "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book.", { accountId: acctId, add: adds, addOptions: optAdds }, RO, async ({ accountId, add, addOptions }) =>
-    text(envelope('GET /api/stress', await api.get('stress', { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 180_000))),
+  tool('risk_stress', "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book. `roll: true` keeps option hedges on at constant tenor (expiring legs are re-opened at the same moneyness) instead of holding them to expiry.", { accountId: acctId, add: adds, addOptions: optAdds, roll: z.boolean().optional() }, RO, async ({ accountId, add, addOptions, roll }) =>
+    text(envelope('GET /api/stress', await api.get('stress', { accountId, add: addQ(add), addOptions: optQ(addOptions), roll: roll ? '1' : undefined }, 180_000))),
   );
   tool('risk_scenarios', 'Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. Incomplete results exclude unknown positions. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).', {
     accountId: acctId,
@@ -412,6 +412,9 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     orderShape,
     { readOnlyHint: true, openWorldHint: false },
     async ({ accountId, riskPct, algo, ...o }) => {
+      // the kill switch governs routing to real brokers, not these paper fills: say which, every time it is engaged
+      const route = await api.get('route/status').catch(() => null);
+      const killNote = route?.killed ? 'Kill switch ENGAGED: it blocks routing to real brokers (Alpaca/OANDA). This is a paper order on the simulator and is not affected; nothing here can reach a venue.' : null;
       // options go to the options book: its own fees, margin, 24/7 crypto hours, and max loss instead of a stop
       if (isOptionSymbol(o.symbol)) {
         if (o.type !== 'market' && o.type !== 'limit') throw new Error('Options take market or limit orders.');
@@ -419,6 +422,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
         const body = { accountId, symbol: o.symbol, side: o.side, qty: o.qty, type: o.type, limitPrice: o.price };
         const p = await api.post('options/orders/preview', body);
         const flags: string[] = [];
+        if (killNote) flags.push(killNote);
         if (!p.ok) flags.push(`REFUSED: ${p.error}`);
         if (p.after && !p.after.definedRisk) flags.push(`UNDEFINED RISK: ${p.after.note ?? 'max loss not bounded'}. Size it from the stress and scenario numbers, not a stop.`);
         if (p.after?.definedRisk && p.after.maxLossUsd !== null) flags.push(`Defined risk: max loss at expiry ${p.after.maxLossUsd.toFixed(0)} USD for the ${p.underlying} options after this trade (premium included); no stop needed.`);
@@ -481,6 +485,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       }
       const p = await api.post('orders/preview', { accountId, ...body });
       const flags: string[] = [];
+      if (killNote) flags.push(killNote);
       if (!p.ok) flags.push(`REFUSED: ${p.error}`);
       if (!p.marketOpen) flags.push(`${p.symbol} market is closed: a market order waits for the open and may gap.`);
       if (p.syntheticSpread) flags.push('Spread is simulated (no real bid/ask on this feed).');

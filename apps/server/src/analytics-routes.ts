@@ -73,6 +73,6 @@ export function registerAnalyticsRoutes(app: any, d: Deps) {
         /* frozen IV, labelled */
       }
     }
-    return positionsStress([...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty })), add, b.summary().equity, fetch, legs, volIndex);
+    return positionsStress([...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty })), add, b.summary().equity, fetch, legs, volIndex, { roll: req.query.roll === '1' || req.query.roll === 'true' });
   });
 }
