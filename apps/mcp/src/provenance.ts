@@ -13,6 +13,10 @@ export interface Provenance {
   delayed: { symbol: string; sec: number }[];
   /** quotes older than the staleness threshold (often just a closed market) */
   stale: { symbol: string; ageSec: number }[];
+  /** symbols whose session is outside the regular open (pre, post, or shut). Omitted when none. */
+  closedMarket?: string[];
+  /** symbols whose bid/ask is too wide to trade (equity/ETF over 100bp, major FX over 30bp). Omitted when none. */
+  wideSpread?: string[];
   warnings: string[];
   /** newest observation in the data (ISO): a quote's or bar's time, a run's end. Differs from fetchedAt for cached or closed markets */
   asOf?: string;
@@ -40,6 +44,8 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
   const synth = new Set<string>();
   const delayed = new Map<string, number>();
   const stale = new Map<string, number>();
+  const closed = new Set<string>();
+  const wide = new Set<string>();
   const warnings = new Set<string>();
   const assumptions = new Set<string>();
   const unavailable = new Set<string>();
@@ -61,6 +67,17 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
       const sym = typeof o.symbol === 'string' ? o.symbol : typeof parent?.symbol === 'string' ? (parent.symbol as string) : undefined;
       if (sym && (o.synthSpread === true || o.syntheticSpread === true || o.synthetic === true)) synth.add(sym);
       if (sym && typeof o.delayedSec === 'number' && o.delayedSec > 0) delayed.set(sym, o.delayedSec);
+      const own = typeof o.symbol === 'string' ? o.symbol : undefined;
+      if (own && (o.closedMarket === true || o.wideSpread === true)) {
+        const why: string[] = [];
+        if (o.closedMarket === true) { closed.add(own); why.push('session closed'); }
+        if (o.wideSpread === true) {
+          wide.add(own);
+          const bp = typeof o.spreadBp === 'number' && Number.isFinite(o.spreadBp) ? ` ${Math.round(o.spreadBp)}bp` : '';
+          why.push(`wide spread${bp}`);
+        }
+        warnings.add(`${own}: not a tradable price (${why.join(', ')})`);
+      }
       // a priced row (quote, macro board, FX) older than the threshold, by its time or a server-given age
       // a quote, not a fill or an order (those have a side; their time is when they happened, not a price's age)
       const priced = ['bid', 'last', 'price', 'mid', 'value'].some((k) => typeof o[k] === 'number') && !('side' in o) && !('fee' in o);
@@ -114,6 +131,8 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
     syntheticSpread: [...synth],
     delayed: [...delayed].map(([symbol, sec]) => ({ symbol, sec })),
     stale: [...stale].map(([symbol, ageSec]) => ({ symbol, ageSec })),
+    ...(closed.size ? { closedMarket: [...closed] } : {}),
+    ...(wide.size ? { wideSpread: [...wide] } : {}),
     warnings: [...warnings].slice(0, 50),
     ...(assumptions.size ? { assumptions: [...assumptions].slice(0, 20) } : {}),
     ...(unavailable.size ? { unavailable: [...unavailable].slice(0, 30) } : {}),

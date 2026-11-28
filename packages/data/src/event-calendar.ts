@@ -1,7 +1,7 @@
 import { calendarDateTime, parseBlsCalendar } from './calendar-ics.ts';
 import { estimatedNextDividend, yahooAuth } from './derivatives.ts';
 import { UA } from './http.ts';
-import { resolveInstrument } from '@trader/shared';
+import { resolveInstrument, zonedParts } from '@trader/shared';
 
 const BLS = 'https://www.bls.gov/schedule/news_release/bls.ics';
 const BEA = 'https://www.bea.gov/news/schedule/full';
@@ -47,7 +47,24 @@ const MONTHS: Record<string, string> = { january: '01', february: '02', march: '
 const TENOR_RANK = { daily: 1, weekly: 2, monthly: 3, quarterly: 4 } as const;
 export type DeribitTenor = keyof typeof TENOR_RANK;
 
-export interface CalendarEvent { time: number; kind: string; title: string; symbol?: string; source: string; estimated: boolean; importance: 'high' | 'medium' | 'low'; asOf?: string }
+export interface CalendarEvent {
+  time: number;
+  kind: string;
+  title: string;
+  symbol?: string;
+  source: string;
+  estimated: boolean;
+  importance: 'high' | 'medium' | 'low';
+  asOf?: string;
+  /** IANA zone the clock was read in. Stamped by eventCalendar; parsers may leave it unset. */
+  tz?: string;
+  /** UTC instant, ISO-8601 */
+  iso?: string;
+  /** wall clock in `tz`, `YYYY-MM-DD HH:MM Zone` */
+  local?: string;
+  /** signed days from the calendar's `now` to `time`, two decimals */
+  inDays?: number;
+}
 export interface EventCalendar { from: number; to: number; events: CalendarEvent[]; sources: string[]; coverage: { source: string; status: 'answered' | 'fallback' | 'unavailable'; detail?: string }[]; warnings: string[] }
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 const ny = (date: string, hhmm = '0830') => calendarDateTime(date.replace(/-/g, '') + 'T' + hhmm + '00', 'America/New_York')!;
@@ -182,8 +199,36 @@ export function parseBeaSchedule(html: string, source: string): CalendarEvent[] 
   return events;
 }
 
+/** Zone the event's clock belongs to. An explicit `tz` wins. Central Time is checked before CPI so a FRED page row stays Chicago. */
+function eventZone(e: CalendarEvent): string {
+  if (e.tz) return e.tz;
+  const src = `${e.source} ${e.title}`;
+  if (/Central Time|America\/Chicago/i.test(src)) return 'America/Chicago';
+  if (e.kind === 'boj') return 'Asia/Tokyo';
+  if (e.kind === 'ecb') return 'Europe/Berlin';
+  if (e.kind === 'boe') return 'Europe/London';
+  if (e.kind === 'opec' || e.kind === 'crypto-expiry') return 'UTC';
+  if (e.kind === 'fomc') return /date only|no policy decision/i.test(e.title) ? 'UTC' : 'America/New_York';
+  if (e.kind === 'ex-dividend') return e.time % 86400 === 0 ? 'UTC' : 'America/New_York';
+  if (e.kind === 'cpi' || e.kind === 'employment' || e.kind === 'gdp' || e.kind === 'pce' || e.kind === 'earnings') return 'America/New_York';
+  return 'UTC';
+}
+
+function eventTimeFields(e: CalendarEvent, now: number): { tz: string; iso: string; local: string; inDays: number } {
+  const tz = eventZone(e);
+  const p = zonedParts(e.time, tz);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hour = p.hour % 24;
+  return {
+    tz,
+    iso: new Date(e.time * 1000).toISOString(),
+    local: `${p.year}-${pad(p.month)}-${pad(p.day)} ${pad(hour)}:${pad(p.minute)} ${tz}`,
+    inDays: Math.round(((e.time - now) / 86400) * 100) / 100,
+  };
+}
+
 /** Free scheduled event coverage. Times are Unix seconds; from and to are inclusive. */
-export async function eventCalendar({ from, to, symbols }: { from: number; to: number; symbols: string[] }, f: Fetch = fetch): Promise<EventCalendar> {
+export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: number; to: number; symbols: string[]; now?: number }, f: Fetch = fetch): Promise<EventCalendar> {
   if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) throw new Error('Invalid event calendar date range');
   const events: CalendarEvent[] = [], warnings: string[] = [];
   const coverage: EventCalendar['coverage'] = [];
@@ -411,6 +456,8 @@ export async function eventCalendar({ from, to, symbols }: { from: number; to: n
       }
     } else for (const fail of beaFailures) coverage.push({ source: fail.url, status: 'unavailable', detail: fail.message });
   }
+  const now = nowArg ?? Date.now() / 1000;
   const distinct = [...new Map(events.map((event) => [`${event.time}|${event.kind}|${event.symbol ?? ''}|${event.title}`, event])).values()];
-  return { from, to, events: distinct.sort((a,b) => a.time - b.time || a.title.localeCompare(b.title)), coverage, sources: [...new Set(coverage.map((x) => x.source).concat(events.map((x) => x.source)))], warnings };
+  const stamped = distinct.map((event) => ({ ...event, ...eventTimeFields(event, now) }));
+  return { from, to, events: stamped.sort((a, b) => a.time - b.time || a.title.localeCompare(b.title)), coverage, sources: [...new Set(coverage.map((x) => x.source).concat(events.map((x) => x.source)))], warnings };
 }

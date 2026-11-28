@@ -469,8 +469,13 @@ export interface PayoffOptions {
 
 export interface PayoffResult {
   points: { price: number; atExpiry: number; atDate: number }[];
-  /** at the current spot and valuation date */
-  greeks: { delta: number; gamma: number; vega: number; theta: number; value: number };
+  /**
+   * At the current spot and valuation date.
+   * `value` is the structure's mark in USD (signed: long premium is positive).
+   * `pnl` is that mark minus entry, in USD, for every leg including the underlying.
+   * `valuePerUnit` is each leg's model price per share or coin, before the contract multiplier, in leg order.
+   */
+  greeks: { delta: number; gamma: number; vega: number; theta: number; value: number; pnl: number; valuePerUnit: number[] };
   breakevens: number[];
   maxProfit: number | null;
   maxLoss: number | null;
@@ -532,12 +537,14 @@ export function payoff(legs: Leg[], o: PayoffOptions): PayoffResult {
   const maxProfit = laterLegs ? null : slopeUp > 1e-12 ? null : Math.max(...atKinks);
   const maxLoss = laterLegs ? null : slopeUp < -1e-12 ? null : Math.min(...atKinks);
 
-  // aggregate greeks at spot and valuation date
-  const greeks = { delta: 0, gamma: 0, vega: 0, theta: 0, value: 0 };
+  // aggregate greeks at spot and valuation date. value is the USD mark; pnl is mark minus entry.
+  const greeks = { delta: 0, gamma: 0, vega: 0, theta: 0, value: 0, pnl: 0, valuePerUnit: [] as number[] };
   for (const l of legs) {
     if (l.kind === 'underlying') {
       greeks.delta += l.qty;
-      greeks.value += l.qty * (o.spot - l.price);
+      greeks.value += l.qty * o.spot;
+      greeks.pnl += l.qty * (o.spot - l.price);
+      greeks.valuePerUnit.push(o.spot);
       continue;
     }
     const T = yearsTo(l.contract.expiry, at);
@@ -548,7 +555,9 @@ export function payoff(legs: Leg[], o: PayoffOptions): PayoffResult {
     greeks.gamma += u * g.gamma;
     greeks.vega += (u * g.vega) / 100;
     greeks.theta += (u * g.theta) / 365;
-    greeks.value += u * (g.price - l.price);
+    greeks.value += u * g.price;
+    greeks.pnl += u * (g.price - l.price);
+    greeks.valuePerUnit.push(g.price);
   }
   return { points, greeks, breakevens, maxProfit: maxProfit === null ? null : maxProfit, maxLoss: maxLoss === null ? null : maxLoss, netPremium, expiry };
 }

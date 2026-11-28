@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { MarketHub } from '@trader/data';
-import { type CallScore, type DeskCall, type DeskView, deadlineEnd, scoreCall, scorecard } from '@trader/shared';
+import { macroSnapshot, type MarketHub } from '@trader/data';
+import { deadlineEnd, deskContradictions, scoreCall, scorecard, type BoardPrint, type CallScore, type DeskCall, type DeskContradiction, type DeskView } from '@trader/shared';
 import { DESK_DIR } from './paths.ts';
 
 export const CALLS_FILE = path.join(DESK_DIR, 'calls.json');
@@ -61,8 +61,40 @@ export function saveResolutions(scored: ScoredCall[]): number[] {
   return changed;
 }
 
+/** Macro board first, then any live quote whose symbol is not already a board key. A stuck TradingView socket must not hang the desk brief. */
+async function loadBoard(hub: MarketHub): Promise<BoardPrint[]> {
+  const out: BoardPrint[] = [];
+  if (hub.tv) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pending = macroSnapshot(hub.tv).catch(() => null);
+      const m = await Promise.race([
+        pending,
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 3000); }),
+      ]);
+      if (m) {
+        for (const r of m.rows) {
+          if (r.last == null || !Number.isFinite(r.last)) continue;
+          const asOf = r.ageSec != null ? new Date((m.time - r.ageSec) * 1000).toISOString() : new Date(m.time * 1000).toISOString();
+          out.push({ key: r.key, last: r.last, asOf, unit: r.unit });
+        }
+      }
+    } catch { /* no board */ }
+    finally { if (timer) clearTimeout(timer); }
+  }
+  for (const q of hub.allQuotes()) {
+    if (!Number.isFinite(q.last) || out.some((r) => r.key === q.symbol)) continue;
+    out.push({ key: q.symbol, last: q.last, asOf: Number.isFinite(q.time) ? new Date(q.time * 1000).toISOString() : null });
+  }
+  return out;
+}
+
 export async function deskSnapshot(hub: MarketHub) {
-  const calls = await scoreAll(hub);
+  const [calls, board] = await Promise.all([scoreAll(hub), loadBoard(hub).catch(() => [] as BoardPrint[])]);
+  const views = loadViews();
   const effective = calls.map((c) => ({ ...c, status: c.score.status }));
-  return { views: loadViews(), calls, scorecard: scorecard(effective) };
+  let contradictions: DeskContradiction[] = [];
+  try { contradictions = deskContradictions({ views, calls: effective, board }); }
+  catch { /* a bad sentence must not take down the snapshot */ }
+  return { views, calls, scorecard: scorecard(effective), contradictions };
 }
