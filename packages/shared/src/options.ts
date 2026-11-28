@@ -7,8 +7,7 @@
  *   b = r      Black–Scholes (1973), non-dividend stock
  *   b = r − q  Merton (1973), continuous dividend yield q
  *   b = 0      Black (1976), options on futures / forwards — what Deribit quotes against
- * All options are European. US equity options are American; early exercise is not modelled (for calls on
- * non-dividend stocks it is never optimal, for puts the European price is a lower bound).
+ * BSM prices European options; American equity pricing is provided by american.ts.
  */
 
 export type OptionType = 'call' | 'put';
@@ -69,7 +68,7 @@ export const normPdf = (x: number) => Math.exp(-0.5 * x * x) / SQRT2PI;
  * Standard normal CDF via the complementary error function (W. J. Cody's rational approximations, as in
  * West 2005 "Better approximations to cumulative normal functions") — accurate to ~1e-15.
  */
-function ncdf(x: number): number {
+export function ncdf(x: number): number {
   const z = Math.abs(x);
   let c: number;
   if (z > 37) c = 0;
