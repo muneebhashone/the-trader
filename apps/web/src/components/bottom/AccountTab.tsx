@@ -343,6 +343,13 @@ function SettingsForm({ a }: { a: AccountView }) {
             <option value="harsh">harsh</option>
           </select>
         </label>
+        <label className="flex flex-col gap-0.5" title="Replay only: 'through' needs the bar to trade beyond your limit price (realistic queue position); 'touch' fills on a touch">
+          <span className="label">Limit fills (replay)</span>
+          <select value={d.limitFill ?? 'touch'} onChange={(e) => upd({ limitFill: e.target.value as 'touch' | 'through' })}>
+            <option value="touch">on touch</option>
+            <option value="through">trade-through</option>
+          </select>
+        </label>
         <label className="flex flex-col gap-0.5" title="Positions are force-closed when margin level falls to this">
           <span className="label">Stop-out level %</span>
           <input

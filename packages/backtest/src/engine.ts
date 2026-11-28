@@ -85,6 +85,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     risk: opts.config?.risk ?? 0.01,
     leverage: opts.config?.leverage ?? 0,
     slippage: opts.config?.slippage ?? 'realistic',
+    limitFill: opts.config?.limitFill ?? 'through',
     fill: opts.config?.fill ?? 'next_open',
     financing: opts.config?.financing ?? true,
     tradeFrom: opts.config?.tradeFrom ?? 0,
@@ -111,6 +112,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     settings: {
       ...DEFAULT_SETTINGS,
       slippage: cfg.slippage,
+      limitFill: cfg.limitFill,
       swaps: cfg.financing,
       defaultLeverage: { ...DEFAULT_SETTINGS.defaultLeverage, [inst.market]: leverage },
       maxLeverage: { ...DEFAULT_SETTINGS.maxLeverage, [inst.market]: Math.max(leverage, DEFAULT_SETTINGS.maxLeverage[inst.market]) },

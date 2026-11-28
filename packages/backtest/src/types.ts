@@ -115,6 +115,8 @@ export interface BacktestConfig {
   /** absolute spread override; default the instrument's typical spread */
   spread?: number;
   slippage?: 'off' | 'realistic' | 'harsh';
+  /** resting limits (entries and targets): 'through' (default) needs price to trade beyond them; 'touch' fills at a touch */
+  limitFill?: 'touch' | 'through';
   /** 'next_open' (default, no lookahead) or 'close' (fill on the signal bar's close; optimistic) */
   fill?: 'next_open' | 'close';
   /** charge overnight financing using the instrument's catalog rates (default true) */
