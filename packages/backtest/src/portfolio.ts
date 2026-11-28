@@ -44,7 +44,7 @@ export interface SymbolView {
   readonly qty: number;
   /** current position value as a signed fraction of equity */
   readonly weight: number;
-  /** point-in-time universes: was this symbol in the index at the decision time (always true otherwise) */
+  /** Point-in-time membership and availability at the decision time (always true outside PIT). */
   readonly member: boolean;
 }
 
@@ -53,7 +53,7 @@ export interface PortfolioContext<P extends Params = Params> {
   readonly params: P;
   readonly symbols: readonly string[];
   sym(symbol: string): SymbolView;
-  /** all symbols as views — with a point-in-time universe, only the ones that are index members right now */
+  /** All symbols as views — with a point-in-time universe, only members still available for trading. */
   all(): SymbolView[];
   readonly equity: number;
   /**
@@ -102,6 +102,38 @@ export interface PortfolioOptions {
    * index fund would. The benchmark becomes the equal-weight index of members (with data), not today's list.
    */
   membership?: { isMember: (symbol: string, t: number) => boolean; source: string };
+  /** Retrospective PIT sensitivity: settle held names at their last observed close, optionally haircut. */
+  delisting?: { mode: 'last' } | { mode: 'haircut'; haircut: number };
+}
+
+export interface DelistingEvent {
+  symbol: string;
+  time: number;
+  lastPrice: number;
+  settlementPrice: number;
+  qty: number;
+  /** Subsequent UTC weekdays on which this name remained a member, through the final portfolio bar. */
+  affectedMemberDays: number;
+}
+
+export interface SurvivorshipScenario {
+  assumption: 'last' | 'haircut30' | 'haircut100';
+  haircut: number;
+  cagr: number;
+  sharpe: number;
+  maxDrawdown: number;
+  equity: EquityPoint[];
+  affectedNames: string[];
+  affectedMemberDays: number;
+  delistings: DelistingEvent[];
+}
+
+export interface SurvivorshipSensitivity {
+  description: string;
+  affectedNames: string[];
+  affectedMemberDays: number;
+  scenarios: SurvivorshipScenario[];
+  warnings: string[];
 }
 
 export interface PortfolioResult {
@@ -123,6 +155,9 @@ export interface PortfolioResult {
   weights: { time: number; w: Record<string, number> }[];
   plots: Record<string, { time: number; value: number | null }[]>;
   warnings: string[];
+  /** Present on PIT sensitivity runs; one actual simulated exit for each holding whose data ended early. */
+  delistings?: DelistingEvent[];
+  survivorship?: SurvivorshipSensitivity;
 }
 
 const periodKey = (t: number, r: Rebalance) => {
@@ -137,6 +172,7 @@ export function isPortfolioStrategy(x: unknown): x is PortfolioStrategy {
 }
 
 export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: PortfolioStrategy<any>, opts: PortfolioOptions): PortfolioResult {
+  if (opts.delisting?.mode === 'haircut' && (!Number.isFinite(opts.delisting.haircut) || opts.delisting.haircut < 0 || opts.delisting.haircut > 1)) throw new Error('delisting haircut must be between 0 and 1');
   const symbols = Object.keys(data).filter((s) => data[s].length > 0);
   if (symbols.length < 1) throw new Error('portfolio backtest needs at least one symbol with data');
   const cfg = {
@@ -211,6 +247,10 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   const isMember = (s: string, t: number) => !pit || pit.isMember(s, t);
   let ignoredNonMember = 0;
   let forcedExits = 0;
+  let ignoredUnavailable = 0;
+  const unavailable = new Set<string>();
+  const delistings: DelistingEvent[] = [];
+  let settling: string | undefined;
 
   // ---- per-symbol cursors and views
   const ptr = new Map(symbols.map((s) => [s, -1])); // index of latest closed bar
@@ -266,7 +306,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
         return p && eq > 0 ? (Math.sign(p.qty) * broker.notionalUsd(insts.get(s)!, p.qty, broker.markPrice(p))) / eq : 0;
       },
       get member() {
-        return isMember(s, now);
+        return isMember(s, now) && !unavailable.has(s);
       },
     });
   }
@@ -292,7 +332,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     if (e.type === 'trade_closed') {
       const t = e.trade;
       tradeSym.set(t.id, t.symbol);
-      closed.push({ ...t, exitReason: t.exitReason === 'manual' ? 'signal' : t.exitReason, entryBar: 0, exitBar: 0, ret: t.equityAtOpen > 0 ? t.pnl / t.equityAtOpen : 0 });
+      closed.push({ ...t, exitReason: settling === t.symbol ? 'delisting' : t.exitReason === 'manual' ? 'signal' : t.exitReason, entryBar: 0, exitBar: 0, ret: t.equityAtOpen > 0 ? t.pnl / t.equityAtOpen : 0 });
     }
   });
 
@@ -347,7 +387,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
       if (!v) throw new Error(`unknown symbol ${s}`);
       return v;
     },
-    all: () => (pit ? symbols.filter((s) => isMember(s, now)) : symbols).map((s) => views.get(s)!),
+    all: () => (pit ? symbols.filter((s) => isMember(s, now) && !unavailable.has(s)) : symbols).map((s) => views.get(s)!),
     get equity() {
       return broker.summary().equity;
     },
@@ -359,6 +399,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
           ignoredNonMember++;
           w[s] = 0; // not in the index at this date: a point-in-time strategy may not buy it
         }
+        if (w[s] !== 0 && unavailable.has(s)) { ignoredUnavailable++; w[s] = 0; }
       }
       weightsLog.push({ time: now, w });
       if (decisionBarTime < (cfg.tradeFrom || -Infinity)) return;
@@ -454,6 +495,27 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
       ptr.set(s, index.get(s)!.get(t)!);
       lastTime.set(s, t);
     }
+    // The sensitivity deliberately uses hindsight to identify the final bar. Settle before the next decision,
+    // so the realised loss and released margin affect every subsequent target and order.
+    if (pit && opts.delisting && ti < times.length - 1) for (const [s, c] of opening) {
+      const position = broker.positions.get(s);
+      if (!position || !isMember(s, t) || data[s][data[s].length - 1].time !== t) continue;
+      const haircut = opts.delisting.mode === 'last' ? 0 : opts.delisting.haircut;
+      const qty = position.qty;
+      const settlementPrice = c.close * (1 - haircut);
+      const day = 86400;
+      let affectedMemberDays = 0;
+      for (let d = (Math.floor(t / day) + 1) * day, end = Math.floor(times[times.length - 1] / day) * day; d <= end; d += day) {
+        const weekday = new Date(d * 1000).getUTCDay();
+        if (weekday !== 0 && weekday !== 6 && isMember(s, d)) affectedMemberDays++;
+      }
+      settling = s;
+      broker.settleReplayPosition(s, settlementPrice, now);
+      settling = undefined;
+      unavailable.add(s);
+      queues.get(s)!.length = 0;
+      delistings.push({ symbol: s, time: now, lastPrice: c.close, settlementPrice, qty, affectedMemberDays });
+    }
     // equal-weight buy-and-hold benchmark of whatever is tradable, bought as each symbol first appears
     for (const [s, c] of opening) {
       if (!holdUnits.has(s) && t >= cfg.tradeFrom) {
@@ -488,7 +550,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
       else if (k) pitHold *= 1 + sum / k;
     }
     const key = periodKey(now, rebalance);
-    const anyReady = symbols.some((s) => views.get(s)!.ready);
+    const anyReady = symbols.some((s) => views.get(s)!.ready && !unavailable.has(s));
     if (anyReady && (rebalance === 'bar' || key !== lastKey)) {
       lastKey = key;
       strategy.onRebalance(ctx as PortfolioContext<any>);
@@ -536,6 +598,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     warnings.push(`Point-in-time universe (${pit.source}): only index members at each date could be held; the benchmark is the equal-weight index of members with data.`);
     if (forcedExits) warnings.push(`${forcedExits} holding(s) were sold because they left the index.`);
     if (ignoredNonMember) warnings.push(`${ignoredNonMember} target weight(s) on non-members were ignored.`);
+    if (ignoredUnavailable) warnings.push(`${ignoredUnavailable} target weight(s) on settled, unavailable names were ignored.`);
   } else if (missing.length) warnings.push(`History starts later for ${missing.join(', ')}: they join the universe when their data begins (survivorship: the universe is today's list, not the list as it was).`);
   else warnings.push("Survivorship: the universe is the list you chose today. Delisted losers are missing, which flatters any backtest of 'the index'.");
   return {
@@ -554,5 +617,32 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     weights: weightsLog,
     plots,
     warnings,
+    ...(opts.delisting ? { delistings } : {}),
   };
+}
+
+/** Run three independent PIT portfolios. The last-price run is the main result; the other curves are not overlays. */
+export function runPortfolioBacktestWithSurvivorship(data: Record<string, Candle[]>, strategy: PortfolioStrategy<any>, opts: PortfolioOptions): PortfolioResult {
+  if (!opts.membership) return runPortfolioBacktest(data, strategy, opts);
+  if (opts.delisting) throw new Error('the three-case sensitivity chooses its own delisting assumptions');
+  const last = runPortfolioBacktest(data, strategy, { ...opts, delisting: { mode: 'last' } });
+  const stress = (haircut: number) => runPortfolioBacktest(data, strategy, { ...opts, onProgress: undefined, config: { ...opts.config, fast: true }, delisting: { mode: 'haircut', haircut } });
+  const runs = [last, stress(0.3), stress(1)];
+  const assumptions: SurvivorshipScenario['assumption'][] = ['last', 'haircut30', 'haircut100'];
+  const scenarios = runs.map((r, i): SurvivorshipScenario => ({
+    assumption: assumptions[i], haircut: [0, 0.3, 1][i], cagr: r.metrics.cagr, sharpe: r.metrics.sharpe, maxDrawdown: r.metrics.maxDrawdown,
+    equity: r.equity, affectedNames: [...new Set((r.delistings ?? []).map((x) => x.symbol))].sort(),
+    affectedMemberDays: (r.delistings ?? []).reduce((sum, x) => sum + x.affectedMemberDays, 0), delistings: r.delistings ?? [],
+  }));
+  const union = new Map<string, DelistingEvent>();
+  for (const scenario of scenarios) for (const event of scenario.delistings) union.set(event.symbol, event);
+  const warnings = [
+    'Retrospective sensitivity: the final available bar is identified using the full dataset; a data ending can reflect an outage, rename, takeover, or holiday rather than a delisting.',
+    'Only names held on their final bar are settled; names with no price history or insufficient data to load cannot be held or modelled. Refer to membership coverage and skipped names.',
+    'Affected member-days count subsequent UTC weekdays still in the index through the last portfolio bar; the combined count is the union across the three paths, not days actually held after settlement.',
+    'Each settlement uses the assumed exact close and normal fees; subsequent decisions are rerun with the settled name unavailable. The benchmark is unchanged.',
+  ];
+  last.survivorship = { description: 'PIT delisting sensitivity: independently rerun last-price, 30% haircut, and 100% haircut settlements.', affectedNames: [...union.keys()].sort(), affectedMemberDays: [...union.values()].reduce((sum, event) => sum + event.affectedMemberDays, 0), scenarios, warnings };
+  last.warnings.push('PIT delisting sensitivity uses retrospective last-bar identification; see survivorship for assumptions, coverage and all three independently rerun curves.');
+  return last;
 }
