@@ -48,7 +48,7 @@ export function score(m: BacktestMetrics, objective: Objective): number {
 }
 
 export interface SearchSpace {
-  [param: string]: number[];
+  [param: string]: (number | string | boolean)[];
 }
 
 /** Grid from each parameter's min/max/step (fixed parameters stay at `fixed` or their default). */
@@ -59,10 +59,17 @@ export function gridFromSpecs(s: { params: Record<string, ParamSpec> }, only?: s
       space[k] = [fixed[k]];
       continue;
     }
-    if ((only && !only.includes(k)) || spec.min === undefined || spec.max === undefined) {
+    if (only && !only.includes(k)) {
       space[k] = [spec.default];
       continue;
     }
+    if (spec.type === 'bool') { space[k] = [false, true]; continue; }
+    if (spec.type === 'enum') {
+      if (!spec.options?.length) throw new Error(`enum parameter ${k} needs options`);
+      space[k] = [...spec.options];
+      continue;
+    }
+    if (spec.min === undefined || spec.max === undefined) { space[k] = [spec.default]; continue; }
     const step = spec.step ?? (Number.isInteger(spec.min) && Number.isInteger(spec.max) ? 1 : (spec.max - spec.min) / 10);
     const vals: number[] = [];
     for (let v = spec.min; v <= spec.max + step / 1e6; v += step) vals.push(Number(v.toFixed(10)));
@@ -431,7 +438,7 @@ export function walkForwardPortfolio(data: Record<string, Candle[]>, strategy: P
   const times = [...new Set(Object.values(data).flatMap((cs) => cs.map((c) => c.time)))].sort((x, y) => x - y);
   const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
   const defaults: Params = Object.fromEntries(Object.entries(strategy.params).map(([k, v]) => [k, v.default]));
-  const maxes: Params = { ...defaults, ...Object.fromEntries(Object.entries(space).map(([k, v]) => [k, Math.max(...v)])) };
+  const maxes: Params = { ...defaults, ...Object.fromEntries(Object.entries(space).map(([k, v]) => [k, maxGridValue(v, defaults[k])])) };
   const warm = Math.max(1, ...[defaults, maxes].map((p) => Math.ceil(strategy.warmup?.(p as never) ?? 1)));
   const slice = (from: number, to: number) => {
     const lo = times[from];
@@ -452,9 +459,15 @@ export function walkForwardPortfolio(data: Record<string, Candle[]>, strategy: P
 
 function maxWarm(s: Strategy<any>, opts: OptimizeOptions): number {
   const space = opts.space ?? gridFromSpecs(s, undefined, opts.params as Params);
+  const defaults = defaultParams(s);
   const p: Params = {};
-  for (const [k, v] of Object.entries(space)) p[k] = Math.max(...v);
+  for (const [k, v] of Object.entries(space)) p[k] = maxGridValue(v, defaults[k]);
   return warmupBars(s, p);
+}
+
+function maxGridValue(values: (number | string | boolean)[], fallback: number | string | boolean): number | string | boolean {
+  const numbers = values.filter((v): v is number => typeof v === 'number');
+  return numbers.length === values.length && numbers.length ? Math.max(...numbers) : fallback;
 }
 
 function wfVerdict(r: WalkForwardResult): string {

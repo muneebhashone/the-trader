@@ -24,7 +24,7 @@ export interface RunSpec {
   strategy: string;
   symbol: string;
   tf: string;
-  params: Record<string, number>;
+  params: import('@trader/backtest').Params;
   risk: number;
   balance: number;
   accountId: string;
@@ -114,7 +114,7 @@ export class StrategyRunner {
     if (this.timer) clearInterval(this.timer);
   }
 
-  async start(req: { strategy: string; symbol: string; tf: string; params?: Record<string, number>; risk?: number; balance?: number; shadow?: boolean }): Promise<RunSpec> {
+  async start(req: { strategy: string; symbol: string; tf: string; params?: import('@trader/backtest').Params; risk?: number; balance?: number; shadow?: boolean }): Promise<RunSpec> {
     const { strategies } = await allStrategies(STRATEGY_DIR);
     const s = strategies.find((x) => x.name === req.strategy);
     if (!s) throw new Error(`unknown strategy ${req.strategy}`);

@@ -18,6 +18,19 @@ import {
 const DAY = 86400;
 const T0 = Date.UTC(2020, 0, 1) / 1000;
 
+it('builds typed parameter grids and respects fixed values', () => {
+  const strategy = { params: {
+    length: { default: 2, min: 2, max: 4, step: 1 },
+    hedge: { type: 'enum' as const, default: 'none', options: ['none', 'other'] },
+    enabled: { type: 'bool' as const, default: false },
+  } };
+  const grid = gridFromSpecs(strategy);
+  expect(grid).toEqual({ length: [2, 3, 4], hedge: ['none', 'other'], enabled: [false, true] });
+  expect(spaceSize(grid)).toBe(12);
+  expect(spaceSize(gridFromSpecs(strategy, undefined, { hedge: 'none' }))).toBe(6);
+  expect(gridFromSpecs(strategy, ['enabled'])).toEqual({ length: [2], hedge: ['none'], enabled: [false, true] });
+});
+
 /** Geometric random walk with optional drift, deterministic. */
 function walk(n: number, opts: { drift?: number; vol?: number; seed?: number; start?: number; volume?: number } = {}): Candle[] {
   const rng = seededRng(opts.seed ?? 1);
