@@ -416,7 +416,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   });
 
   // TCA, benchmark, factor attribution, tax lots, crisis stress (analytics-routes.ts)
-  registerAnalyticsRoutes(app, { acct, broker: (id) => brokers.get(id) as any, run: (id) => brokers.run(id), getCandles: (s, tf, r) => hub.getCandles(s, tf, r) });
+  registerAnalyticsRoutes(app, { acct, broker: (id) => brokers.get(id) as any, run: (id) => brokers.run(id), getCandles: (s, tf, r) => hub.getCandles(s, tf, r), optionLegs: (id) => (brokers.get(id).account.mode === 'live' ? derivatives.optionLegs(id) : []) });
 
   // portfolio risk of the open book (historical VaR / ES, correlations, worst days); ?add=SYM:usd,… tests a trade
   app.get('/api/risk', async (req: any) => {

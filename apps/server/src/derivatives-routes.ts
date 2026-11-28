@@ -164,7 +164,12 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     for (const l of legs) if (l.kind === 'option') l.iv ??= bySym.get(l.contract.symbol!)?.markIv ?? undefined;
     const rate = c?.rate ?? 0;
     const b = c?.source === 'deribit' ? 0 : rate - (c?.dividendYield ?? 0);
-    return { legs, spot, ...payoff(legs, { spot, now, at: days ? now + Number(days) * 86400 : undefined, r: rate, b, iv: Number(iv) || 0.5, range: Number(range) || 0.4, steps: 160 }) };
+    const base = { spot, now, r: rate, b, iv: Number(iv) || 0.5, range: Number(range) || 0.4, steps: 160 };
+    const at = days ? now + Number(days) * 86400 : undefined;
+    const curve = payoff(legs, { ...base, at });
+    // greeks are a property of the position now; the curve's greeks are at the `days` horizon. Return both, labelled.
+    const today = at ? payoff(legs, base) : curve;
+    return { legs, spot, ...curve, greeks: today.greeks, greeksNow: today.greeks, greeksAtHorizon: at ? curve.greeks : undefined, horizonDays: days ? Number(days) : 0, note: at ? `curve and greeksAtHorizon are ${Number(days)} days from now at the same IVs; greeks / greeksNow are today's` : undefined };
   });
   app.get('/api/options/book', async (req: any) => bookView(d.acct(req.query.accountId)));
   app.post('/api/options/orders', async (req: any) => {

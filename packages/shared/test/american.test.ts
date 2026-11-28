@@ -23,7 +23,7 @@ describe('American options', () => {
   it('models cash dividends and signals exercise', () => {
     const p = { ...base, S: 130, K: 100, T: 0.1, b: base.r };
     const dividends = [{ t: 1 / 365, amount: 8 }];
-    const result = binomialAmerican(p, { steps: 201, dividends });
+    const result = binomialAmerican(p, { steps: 201, dividends, boundary: true });
     expect(result.price).toBeGreaterThanOrEqual(bsm({ ...p, S: p.S - 8 * Math.exp(-p.r / 365) }).price);
     expect(result.boundary.length).toBeGreaterThan(0);
     expect(earlyExerciseOptimal({ type: 'call', strike: 100 }, 130, p.T, p.r, 0, p.sigma, dividends[0]).optimal).toBe(true);
@@ -34,6 +34,17 @@ describe('American options', () => {
     const price = americanPrice(contract, { ...inputs, sigma: 0.3 }).price;
     expect(impliedVolAmerican(price, contract, inputs)).toBeCloseTo(0.3, 5);
     expect(impliedVolAmerican(4, contract, inputs)).toBeNull();
+  });
+  it('tree theta matches bump-and-reprice with a dividend (the LR middle node is not at spot)', () => {
+    // the Pro Day case: SPY deep ITM put, cash dividend before expiry
+    const p = { S: 728.32, K: 760, T: 33 / 365, r: 0.04, sigma: 0.164, type: 'put' as const };
+    const dividends = [{ t: 19 / 365, amount: 1.889 }];
+    const tree = binomialAmerican(p, { steps: 801, dividends });
+    const dt = 1 / 3650;
+    const bump = (binomialAmerican({ ...p, T: p.T - dt }, { steps: 801, dividends: dividends.map((d) => ({ ...d, t: d.t - dt })) }).price - tree.price) / dt;
+    expect(Math.abs(tree.theta - bump)).toBeLessThan(Math.max(2, Math.abs(bump) * 0.15));
+    const g = americanPrice({ type: 'put', strike: 760 }, { S: p.S, T: p.T, r: p.r, sigma: p.sigma, dividends, steps: 801 });
+    expect(Math.abs(g.theta / 365)).toBeLessThan(0.3); // ≈ −$0.09/day, not −$0.89
   });
 });
 

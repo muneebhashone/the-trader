@@ -12,6 +12,8 @@ interface Deps {
   broker: (id: string) => { positions: Map<string, { symbol: string; qty: number }>; summary(): { equity: number }; account: { startingBalance: number } };
   run: (id: string) => number;
   getCandles: (symbol: string, tf: string, range: { from?: number; to?: number; limit: number }) => Promise<{ candles: any[] }>;
+  /** the account's option legs, for stress (empty when it has none) */
+  optionLegs?: (id: string) => import('@trader/shared').OptionRiskLeg[];
 }
 
 export function registerAnalyticsRoutes(app: any, d: Deps) {
@@ -49,6 +51,6 @@ export function registerAnalyticsRoutes(app: any, d: Deps) {
       .filter(Boolean)
       .map((x) => ({ symbol: x.split(':')[0], exposureUsd: Number(x.split(':')[1]) }))
       .filter((x) => x.symbol && Number.isFinite(x.exposureUsd));
-    return positionsStress([...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty })), add, b.summary().equity, fetch);
+    return positionsStress([...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty })), add, b.summary().equity, fetch, d.optionLegs?.(accountId) ?? []);
   });
 }

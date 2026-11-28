@@ -177,7 +177,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   );
   tool(
     'deriv_payoff',
-    'Payoff and greeks of a multi-leg structure at expiry and on a chosen date. Legs like "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C, long 0.5 BTCUSDT".',
+    'Payoff and greeks of a multi-leg structure at expiry and on a chosen date (`greeks` are as of now; with `days`, the curve and `greeksAtHorizon` are at that date). Legs like "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C, long 0.5 BTCUSDT".',
     { legs: z.string(), iv: z.number().optional().describe('override IV (fraction)'), days: z.number().optional().describe('evaluate N days from now'), range: z.number().optional().describe('price range ± fraction'), spot: z.number().optional() },
     RO,
     async (a) => text(envelope('POST /api/options/payoff', await api.post('options/payoff', a), { max: 150 })),
