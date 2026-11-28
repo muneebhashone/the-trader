@@ -84,6 +84,12 @@ export function RiskTab() {
           hint="Sum of standalone VaRs ÷ book VaR. 1.0 = the positions are one bet; higher = they offset each other."
         />
       </div>
+      {r.validation && (
+        <div className="mx-3 mb-2 text-[11px]" style={{ color: 'var(--muted)' }} title="The VaR model replayed over this book's last 2 years (rolling 250-day window): Kupiec tests whether it breaks as often as it should, Christoffersen whether breaks cluster; zones follow the Basel traffic light.">
+          Model check: {r.validation.summary}
+          {r.var99Fhs !== null && <> · FHS VaR 99% {fmtUsd(r.var99Fhs)} ({pct(r.var99Fhs)})</>}
+        </div>
+      )}
       {r.warnings.length > 0 && (
         <div className="mx-3 mb-2 rounded p-2" style={{ background: 'var(--warn-soft)' }}>
           {r.warnings.map((w) => (

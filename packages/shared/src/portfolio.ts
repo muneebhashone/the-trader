@@ -8,6 +8,7 @@
 import type { Candle } from './types.ts';
 import { correlation, quantile } from './quant.ts';
 import { fixedQuoteUsd, resolveInstrument } from './instruments.ts';
+import { type VarValidation, validateVar } from './varbacktest.ts';
 
 export interface RiskPosition {
   symbol: string;
@@ -42,6 +43,14 @@ export interface PortfolioRisk {
   /** standalone VaRs summed ÷ book VaR: > 1 means the positions diversify each other */
   diversification: number | null;
   worstDays: { time: number; pnl: number; drivers: { symbol: string; pnl: number }[] }[];
+  /**
+   * The VaR model, backtested on this book's hypothetical P&L (rolling 250-day window): Kupiec coverage,
+   * Christoffersen clustering and the Basel zone, for historical simulation and EWMA-filtered HS.
+   */
+  validation: VarValidation | null;
+  /** FHS (EWMA-filtered) 1-day VaR, which reacts to the current volatility regime */
+  var95Fhs: number | null;
+  var99Fhs: number | null;
   warnings: string[];
 }
 
@@ -112,6 +121,10 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
       pnl: x,
       drivers: live.map((p) => ({ symbol: p.symbol, pnl: p.exposureUsd * series.get(p.symbol)![k] })).sort((a, b) => a.pnl - b.pnl),
     }));
+  const validation = validateVar(pnl);
+  if (validation && validation.recommended === 'fhs' && validation.fhs99 && validation.hs99 && validation.fhs99.varNow > var99 * 1.2)
+    warnings.push(`volatility is running above its 2-year average: the filtered (FHS) 99% VaR is ${validation.fhs99.varNow.toFixed(0)} vs ${var99.toFixed(0)} from plain history, and FHS is the model that passes its backtest`);
+  if (validation && validation.hs99 && !validation.hs99.pass) warnings.push(`plain historical VaR fails its own backtest on this book (${validation.hs99.kupiec.exceptions} breaks of the 99% level in ${validation.hs99.kupiec.n} days, ${validation.hs99.zone}${validation.hs99.christoffersen.pValueInd <= 0.05 ? ', clustered' : ''})`);
   if (equity > 0 && es975 / equity > 0.05) warnings.push(`a bad day (ES 97.5%) costs ${((es975 / equity) * 100).toFixed(1)}% of equity — more than most risk desks allow (2–3%)`);
   for (const c of corr) if (Math.abs(c.rho) >= 0.8 && Math.sign(posOut.find((p) => p.symbol === c.a)!.exposureUsd) * Math.sign(posOut.find((p) => p.symbol === c.b)!.exposureUsd) * Math.sign(c.rho) > 0) warnings.push(`${c.a} and ${c.b} move together (ρ ${c.rho.toFixed(2)}) and are held the same way — that is one bet, sized twice`);
   const top = posOut.reduce((m, p) => (p.esContribution > (m?.esContribution ?? -Infinity) ? p : m), undefined as (typeof posOut)[number] | undefined);
@@ -131,6 +144,9 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     correlations: corr,
     diversification: var95 > 0 ? sumStandalone / var95 : null,
     worstDays: worst,
+    validation,
+    var95Fhs: validation?.fhs95?.varNow ?? null,
+    var99Fhs: validation?.fhs99?.varNow ?? null,
     warnings,
   };
 }

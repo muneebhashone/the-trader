@@ -23,3 +23,4 @@ export * from './stress.ts';
 export * from './ticks.ts';
 export * from './options.ts';
 export * from './american.ts';
+export * from './varbacktest.ts';

@@ -38,7 +38,7 @@ import { FinancingService } from './financing.ts';
 import { BrokerManager } from './brokers.ts';
 import { ReplayManager } from './replay.ts';
 import { Bridge } from './bridge.ts';
-import { deskSnapshot } from './desk.ts';
+import { deskSnapshot, saveResolutions } from './desk.ts';
 import { loadEdges, loadGlossary, loadLessons, loadScenarios } from './content.ts';
 import { edgeData } from './edgedata.ts';
 import { BacktestService } from './backtest.ts';
@@ -501,7 +501,16 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   // the coach's Desk: views + calls scored live against candles (cached 5 min; ?fresh=1 to rescore)
   let deskCache: { at: number; data: unknown } | null = null;
   app.get('/api/desk', async (req: any) => {
-    if (!deskCache || req.query?.fresh || Date.now() - deskCache.at > 300_000) deskCache = { at: Date.now(), data: await deskSnapshot(hub) };
+    if (!deskCache || req.query?.fresh || Date.now() - deskCache.at > 300_000) {
+      const data = await deskSnapshot(hub);
+      // a call that the candles resolved (hit or miss) is a fact: write it back so the desk file never shows it open
+      try {
+        saveResolutions(data.calls);
+      } catch {
+        /* read-only checkout: keep serving the scored view */
+      }
+      deskCache = { at: Date.now(), data };
+    }
     return deskCache.data;
   });
   app.post('/api/snapshots', async (req: any) => {

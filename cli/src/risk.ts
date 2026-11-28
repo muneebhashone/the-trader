@@ -23,6 +23,8 @@ export function printRisk(r: PortfolioRisk) {
   console.log(`  1-day VaR 99%   ${fmtUsd(r.var99)}${pct(r.var99)}`);
   console.log(`  ES 97.5%        ${fmtUsd(r.es975)}${pct(r.es975)}   average loss on the worst 2.5% of days`);
   console.log(`  Volatility      ${fmtUsd(r.volUsd)} a year`);
+  if (r.var99Fhs !== null) console.log(`  VaR 99% (FHS)   ${fmtUsd(r.var99Fhs)}${pct(r.var99Fhs)}   EWMA-filtered: scaled to today's volatility`);
+  if (r.validation) console.log(`  Model backtest  ${r.validation.summary}`);
   if (r.diversification !== null) console.log(`  Diversification ${r.diversification.toFixed(2)}× (sum of standalone VaRs ÷ book VaR; 1.0 = none)`);
   console.log('\n  position      exposure      weight  vol/yr   VaR95 alone   share of tail');
   for (const p of r.positions)
