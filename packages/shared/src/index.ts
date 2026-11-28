@@ -26,3 +26,5 @@ export * from './american.ts';
 export * from './varbacktest.ts';
 export * from './option-risk.ts';
 export * from './overfit.ts';
+export * from './volume-profile.ts';
+export * from './anchored-vwap.ts';

@@ -2,6 +2,7 @@
  * the-trader CLI — the coach's window into the app.
  *   npm run trader -- help
  */
+import { MICRO_LIVE_LIMITS } from '@trader/shared';
 import fs from 'node:fs';
 import path from 'node:path';
 import { MarketHub, type MoverKind, macroSnapshot, movers, ratingLabel } from '@trader/data';
@@ -373,6 +374,14 @@ ${r.next}`);
     case 'route': {
       // trader route status | shadow | positions [alpaca|oanda] | order SYMBOL buy|sell QTY [--limit P] --confirm
       const sub = pos[0] ?? 'status';
+      if (sub === 'micro-live') {
+        const limits = MICRO_LIVE_LIMITS;
+        const r = flags.apply ? await http<any>('PUT', '/route/limits', limits) : limits;
+        return out(r, () => {
+          console.log(`${flags.apply ? 'Applied' : 'Proposed'} OMS limits: ${JSON.stringify(r)}`);
+          console.log('1. Configure a live broker account and market data. 2. Set TRADER_ROUTE_LIVE=1 and the venue live environment yourself. 3. Apply these limits with trader route micro-live --apply. 4. Route small orders and record live execution measurements. Real money is at risk; fees and spread typically cost a few dollars.');
+        });
+      }
       if (sub === 'status') {
         const r = await http<any>('GET', '/route/status');
         return out(r, () => {
@@ -467,7 +476,7 @@ ${r.next}`);
       const rep = flags.apply ? r.report : r;
       return out(r, () => {
         if (!rep.markets.length) return console.log('No matched real fills yet. Turn on shadow mode (Account → Broker bridge) or run a forward test, then come back.');
-        for (const m of rep.markets) console.log(`${m.market.padEnd(10)} n=${String(m.n).padStart(4)}  mean ${m.meanBps.toFixed(1).padStart(6)} bp  95% CI ${m.lo95.toFixed(1)}…${m.hi95.toFixed(1)}  → ${m.verdict}`);
+        for (const m of rep.markets) console.log(`${m.market.padEnd(10)} ${m.env} ${m.evidence} n=${String(m.n).padStart(4)}  mean ${m.meanBps.toFixed(1).padStart(6)} bp  95% CI ${m.lo95.toFixed(1)}…${m.hi95.toFixed(1)}  → ${m.verdict}`);
         console.log(flags.apply ? `\nApplied to every paper account and to backtests run with --calibrated: ${JSON.stringify(r.applied)}` : `\nCurrently applied: ${JSON.stringify(r.applied)}. Apply the fit with --apply.`);
       });
     }

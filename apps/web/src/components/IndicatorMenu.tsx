@@ -48,6 +48,9 @@ export function IndicatorMenu({ onClose }: { onClose: () => void }) {
           })}
         </div>
       )}
+      <label className="menu-item" title="Approximation: each bar's volume is distributed across its high–low range; no tick data is used.">
+        <input type="checkbox" checked={!!cfg.visibleProfile} onChange={(e) => updateChart(idx, { visibleProfile: e.target.checked })} /> Visible-range volume profile (70% value area)
+      </label>
       <div className="label mb-1">Add</div>
       {INDICATORS.map((m) => (
         <button key={m.type} className="menu-item rounded" onClick={() => add(m.type)}>

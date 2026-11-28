@@ -9,6 +9,7 @@ process.env.TRADER_DB = path.join(dir, 'test.db');
 const { Router, alpacaEvent, oandaEvent } = await import('../src/routing.ts');
 const { Oms } = await import('../src/oms.ts');
 const { Alerts } = await import('../src/alerts.ts');
+const { MICRO_LIVE_LIMITS, calibrate } = await import('@trader/shared');
 const { openDb } = await import('../src/db.ts');
 const repo = await import('../src/repo.ts');
 
@@ -60,6 +61,31 @@ function setup() {
 describe('OMS', () => {
   beforeEach(() => {
     now += 86400 * 2; // a fresh UTC day for the daily limit
+  });
+
+  it('installs the micro-live preset through OMS and enforces its order cap', async () => {
+    const { router, oms } = setup();
+    const limits = oms.setLimits({ ...MICRO_LIVE_LIMITS, allow: [...MICRO_LIVE_LIMITS.allow] });
+    expect(limits).toEqual(MICRO_LIVE_LIMITS);
+    await expect(router.submit({ symbol: 'AAPL', side: 'buy', qty: 1, type: 'market' })).rejects.toThrow(/order notional/);
+    await expect(router.submit({ symbol: 'BTCUSDT', side: 'buy', qty: 0.0001, type: 'market' })).rejects.toThrow(/allow-list/);
+  });
+
+  it('records a live adapter execution against its pre-order executable quote', async () => {
+    const { router, v, oms } = setup();
+    repo.kvSet('route:live-reference', {});
+    repo.kvSet('route:live-calibration', []);
+    v.env = 'live';
+    v.quote = async () => ({ bid: 199.9, ask: 200.1 });
+    await router.submit({ symbol: 'AAPL', side: 'buy', qty: 1, type: 'market' });
+    const event = { venue: 'alpaca' as const, env: 'live' as const, kind: 'fill' as const, orderId: 'o1', clientId: v.sent[0].clientId, symbol: 'AAPL', side: 'buy' as const, qty: 1, price: 200.2, time: now, raw: { execution_id: 'live-1' } };
+    oms.onEvent(event);
+    oms.onEvent(event);
+    const samples = repo.kvGet<any[]>('route:live-calibration', []);
+    expect(samples).toHaveLength(1);
+    expect(samples[0].env).toBe('live');
+    expect(samples[0].diffBps).toBeCloseTo(5);
+    expect(calibrate(samples).markets[0].evidence).toBe('validated: live-execution');
   });
 
   it('routes an order inside the limits and audits it with a client id', async () => {
