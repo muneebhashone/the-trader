@@ -430,7 +430,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     text(envelope('GET /api/route/calibrate', await api.get('route/calibrate'))),
   );
   tool('route_audit', 'The append-only audit log of every routed request and response.', { limit: z.number().int().max(500).default(50), action: z.string().optional() }, RO, async (q) =>
-    text(envelope('GET /api/route/audit', await api.get('route/audit', q))),
+    text(envelope('GET /api/route/audit', await api.get('route/audit', q), { max: 500 })),
   );
   tool(
     'route_kill',

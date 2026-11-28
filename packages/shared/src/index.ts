@@ -28,3 +28,5 @@ export * from './option-risk.ts';
 export * from './overfit.ts';
 export * from './volume-profile.ts';
 export * from './anchored-vwap.ts';
+
+export * from './cointegration.ts';
