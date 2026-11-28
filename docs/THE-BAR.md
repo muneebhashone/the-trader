@@ -31,8 +31,8 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 | E5 | Historical financing: funding, FX carry and margin interest at the rate in force that day | backtest uses dated series | ✅ |
 | E6 | **Shadow-measured fills**: every paper fill can be mirrored to a real broker paper account and the gap logged | `trader route shadow` shows ≥1 mirrored fill per venue | 🟡 Alpaca crypto measured (venue-mid corrected: 5.5 bp worse than its own mid on paper, n=3). OANDA FX and US stocks are wired but unmeasured until markets reopen. A paper venue is not a live venue |
 | E7 | **Self-calibrating costs**: slippage/impact parameters fitted from the shadow log per market, with a confidence interval, and applied on request | `trader calibrate` prints fitted parameters + CI | ✅ per-market bootstrap CI; applied only when n ≥ 20 and the CI excludes zero. Today: no market has enough samples, so nothing is applied |
-| E8 | Tick-level replay for crypto from free exchange trade archives (aggTrades), so intrabar order is data, not assumption | backtest `--ticks` on BTCUSDT reproduces bar OHLC exactly | ❌ |
-| E9 | Queue-position model for resting limits using real trade prints | limit fill probability depends on traded volume at the price | ❌ |
+| E8 | Tick-level replay for crypto from free exchange trade archives (aggTrades), so intrabar order is data, not assumption | backtest `--ticks` on BTCUSDT reproduces bar OHLC exactly | ✅ Binance spot archive, SHA-256 verified, cached. 1h bars rebuilt from 2026-11-26 prints match Binance's 24/24 (OHLC and volume). Up to 90 days per run (~15 MB/day for BTC); bars outside the tick window use the synthetic path, and the report says how many |
+| E9 | Queue-position model for resting limits using real trade prints | limit fill probability depends on traded volume at the price | 🟡 in tick mode: fills after opposite-side volume at the price exceeds queue-ahead + own size; trade-through fills at once; repricing loses the place. Queue-ahead = factor × depth inferred from prints (no free L2 history), which for 1-cent BTC levels is tiny, so the default is optimistic — raise `--queue` |
 | E10 | Order-book (L2) history for equities | — | 💰 |
 
 ## 2. Research integrity
@@ -42,11 +42,11 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 | R1 | No lookahead by construction; audit re-runs on truncated data | `--audit` PASS | ✅ |
 | R2 | Optimiser reports Deflated Sharpe and plateau; walk-forward reports efficiency and churn | Lab output | ✅ |
 | R3 | Portfolio backtests on one shared account | portfolio tests | ✅ |
-| R4 | **Point-in-time universes** where free data exists (S&P 500 membership history), with members that later left the index kept in the test | `@sp500-pit` universe; a backtest in 2008 includes names removed since | ❌ |
+| R4 | **Point-in-time universes** where free data exists (S&P 500 membership history), with members that later left the index kept in the test | `@sp500-pit` universe; a backtest in 2008 includes names removed since | ✅ only members on each date can be held; leavers are sold; benchmark is the equal-weight index of members. `@sp500-pit:40` from 2008: 84.7% of member-days had free prices, 7 of 40 listed as missing (R5). Reused tickers can resolve to a later company |
 | R5 | Delisted-stock prices | — | 💰 (members with no free price history are listed, never silently dropped) |
 | R6 | **Forward test**: a Lab strategy runs unchanged on live data on the paper account, and its live results are compared with what the backtest predicted for the same period | `trader run <strategy>`; drift report | ✅ `trader run start`: the same `runBacktest` code drives the paper account bar by bar; `trader run drift` reports gap, tracking error and entry slippage vs the backtest of the same bars |
 | R7 | Factor attribution: returns explained by market, size, value, momentum (Fama–French, free) with alpha and its t-stat | `trader attribution` | ✅ FF5 + momentum, Newey–West t-stats, for the account and for backtests. Backtests are total return (dividends credited on the ex-date, hold reinvests); the account curve uses broker cash, so paid dividends count |
-| R8 | Multiple-testing ledger: every optimisation run is recorded and the deflation counts all trials ever run on that dataset, not just this one | trials ledger in the DB | ❌ |
+| R8 | Multiple-testing ledger: every optimisation run is recorded and the deflation counts all trials ever run on that dataset, not just this one | trials ledger in the DB | ✅ `trials_ledger` (symbols@tf, ≥50% range overlap, across strategies); DSR uses cumulative N and pooled trial variance; `trader trials`, `/api/trials` |
 
 ## 3. Order management (pro desk)
 

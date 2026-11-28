@@ -27,6 +27,7 @@ import { openDb } from './db.ts';
 import { tradingViewCredentials } from './secrets.ts';
 import { BRIDGE_DIR, SNAPSHOT_DIR, WEB_DIST, ensureDirs } from './paths.ts';
 import * as repo from './repo.ts';
+import { trialsSummary } from './trials-ledger.ts';
 import { Router, type ShadowRecord, type VenueOrder } from './routing.ts';
 import { Oms, type RouteLimits } from './oms.ts';
 import { Alerts } from './alerts.ts';
@@ -373,6 +374,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     repo.saveNote({ ...(req.body ?? {}), tradeId: req.params.id });
     return repo.getNote(req.params.id);
   });
+  // multiple-testing ledger: every optimisation ever run, by dataset
+  app.get('/api/trials', async () => ({ datasets: trialsSummary() }));
   app.get('/api/stats', async (req: any) => {
     const accountId = acct(req.query.accountId);
     const b = brokers.get(accountId);

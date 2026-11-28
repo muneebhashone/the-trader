@@ -37,6 +37,7 @@ import { deskSnapshot, saveResolutions } from '../../apps/server/src/desk.ts';
 import { BACKTEST_HELP, backtestCommand } from './backtest.ts';
 import { PORTFOLIO_HELP, portfolioCommand } from './portfolio.ts';
 import { ANALYTICS_HELP, analyticsCommand } from './analytics.ts';
+import { RESEARCH_HELP, researchCommand } from './research.ts';
 import { bookRisk, parseAdds, printRisk } from './risk.ts';
 
 const PORT = Number(process.env.PORT ?? 4317);
@@ -207,6 +208,7 @@ const HELP = `the-trader CLI (coach tools)
 ${BACKTEST_HELP}
 ${PORTFOLIO_HELP}
 ${ANALYTICS_HELP}
+${RESEARCH_HELP}
 
 Add --json to any command for raw JSON. Accounts: --account <id|name|replay>.`;
 
@@ -1046,6 +1048,7 @@ ${r.next}`);
       if (await backtestCommand(cmd, pos, flags, () => (sym, tf, range) => hub().getCandles(sym, tf, range), out)) return;
       if (await portfolioCommand(cmd, pos, flags, () => (sym, tf, range) => hub().getCandles(sym, tf, range), out)) return;
       if (await analyticsCommand(cmd, pos, flags, { resolveAccount, fetch: () => (sym, tf, range) => hub().getCandles(sym, tf, { ...range, limit: range.limit ?? 1000 }), out })) return;
+      if (await researchCommand(cmd, pos, flags, () => (sym, tf, range) => hub().getCandles(sym, tf, range), out)) return;
       console.error(`unknown command "${cmd}"\n`);
       console.log(HELP);
       process.exitCode = 1;
