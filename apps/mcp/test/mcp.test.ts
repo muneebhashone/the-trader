@@ -39,6 +39,10 @@ describe('provenance', () => {
     expect(c.truncated.join(' ')).toMatch(/trades: omitted/);
   });
 
+  it('preserves fractional timestamps at full precision', () => {
+    expect(compact({ time: 1800000123.456 }).data).toEqual({ time: 1800000123.456 });
+  });
+
   it('envelope puts provenance first', () => {
     expect(Object.keys(envelope('e', { a: 1 }))).toEqual(['provenance', 'data']);
   });

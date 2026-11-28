@@ -49,6 +49,7 @@ export interface Break {
   broker: number;
   expected: number;
   diff: number;
+  reason?: string;
 }
 
 export interface ReconcileReport {
@@ -275,7 +276,12 @@ export class Oms implements RouteGate {
       }
       const led = this.ledger();
       const v = (led[e.venue] ??= {});
-      v[e.symbol] = Number(((v[e.symbol] ?? 0) + (e.side === 'buy' ? e.qty : -e.qty)).toFixed(10));
+      const inst = resolveInstrument(e.symbol);
+      const reportedFee = Number(raw?.fee ?? raw?.commission);
+      const feeAsset = String(raw?.fee_asset ?? raw?.fee_currency ?? '').toUpperCase();
+      const fee = Number.isFinite(reportedFee) && feeAsset === inst.base ? reportedFee :
+        e.venue === 'alpaca' && inst.market === 'crypto' && e.side === 'buy' ? e.qty * 0.0025 : 0;
+      v[e.symbol] = Number(((v[e.symbol] ?? 0) + (e.side === 'buy' ? e.qty : -e.qty) - fee).toFixed(10));
       repo.kvSet('route:ledger', led);
       // gross quantity traded: fees taken in the coin accumulate with every fill, not with the net position
       const gross = repo.kvGet<Record<string, Record<string, number>>>('route:gross', {});
@@ -317,12 +323,13 @@ export class Oms implements RouteGate {
           const expected = (base[v.id]?.[s] ?? 0) + (led[v.id]?.[s] ?? 0);
           const diff = broker - expected;
           if (Math.abs(diff) <= tolerance) continue;
-          // Alpaca charges crypto fees in the asset (up to 0.25% taker on its lowest tier): holding a little
-          // less than we bought is expected, holding more never is
-          // fee per buy is taken from the coin received: the broker can only be SHORT of expected, by at most
-          // 0.25% of everything bought (taker tier 1) since the baseline
-          const feeDust = v.id === 'alpaca' && resolveInstrument(s).market === 'crypto' && diff < 0 && -diff <= 0.0026 * (gross[v.id]?.[s] ?? 0) + 1e-9;
-          (feeDust ? rep.dust : rep.breaks).push({ venue: v.id, symbol: s, broker, expected, diff });
+          const quote = this.deps.quote(s);
+          const price = quote ? (quote.bid + quote.ask) / 2 : 0;
+          const value = price > 0 ? this.usdNotional(resolveInstrument(s), Math.abs(diff), price) : null;
+          const grossValue = price > 0 ? this.usdNotional(resolveInstrument(s), gross[v.id]?.[s] ?? 0, price) : null;
+          const threshold = Math.max(1, 0.005 * (grossValue ?? 0));
+          if (value !== null && value < threshold) rep.dust.push({ venue: v.id, symbol: s, broker, expected, diff, reason: `Residual $${value.toFixed(4)} is below $${threshold.toFixed(4)} dust threshold` });
+          else rep.breaks.push({ venue: v.id, symbol: s, broker, expected, diff });
         }
         for (const o of open) if (!o.clientId?.startsWith('trader-')) rep.foreignOrders.push({ venue: v.id, id: o.id, symbol: o.symbol });
       } catch (e) {
