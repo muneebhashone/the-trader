@@ -59,7 +59,7 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
                                 FRED policy-rate carry (FX), Fed-funds-linked margin rates (stocks).
                                 Market impact: √(size ÷ 20-day ADV) × daily vol on stocks/crypto (--no-impact).
   optimize <STRATEGY> <SYMBOL> <tf> [--only a,b] [--grid "fast=5:50:5,slow=50|100|200"] [--objective sharpe]
-           [--min-trades 30] [--max-dd 0.3] [--max-trials 2000] [--top 10]   (+ backtest flags)
+           [--min-trades N] [--max-dd 0.3] [--max-trials 2000] [--top 10]   (+ backtest flags)
                                 Grid search with a Deflated Sharpe (luck-adjusted for the number of tries) and a
                                 plateau score (do neighbouring settings also work, or is it a lone spike?).
                                 Objectives: ${OBJECTIVES.join(', ')}.
@@ -308,7 +308,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
         config: { ...configFrom(flags), magnifier, ticks, queueFactor: queueOf(flags) },
         space,
         objective,
-        minTrades: num(flags, 'min-trades') ?? 30,
+        minTrades: num(flags, 'min-trades'),
         maxDrawdown: num(flags, 'max-dd'),
         maxTrials,
         onProgress: (d: number, t: number) => {
@@ -320,10 +320,10 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const prior = priorTrials([inst.symbol], tf, ...range);
       if (prior.runs) process.stderr.write(`ledger: ${prior.stats.n} trials in ${prior.runs} earlier run(s) on this data (${prior.strategies.join(', ')}) — the deflation counts them (see \`trader trials\`)\n`);
       if (cmd === 'cpcv') {
-        const r = cpcv(candles, strategy, { ...opts, minTrades: num(flags, 'min-trades') ?? 10, priorTrials: prior.stats, groups: num(flags, 'groups'), testGroups: num(flags, 'test'), purge: num(flags, 'purge'), embargo: num(flags, 'embargo') });
+        const r = cpcv(candles, strategy, { ...opts, minTrades: num(flags, 'min-trades'), priorTrials: prior.stats, groups: num(flags, 'groups'), testGroups: num(flags, 'test'), purge: num(flags, 'purge'), embargo: num(flags, 'embargo') });
         recordTrials([inst.symbol], tf, strategy.name, 'cpcv', ...range, r.trialStats);
         process.stderr.write('\n');
-        return (out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, warnings }, () => console.log(formatCpcv(r))), true);
+        return (out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, warnings: [...r.warnings, ...warnings] }, () => console.log(formatCpcv(r))), true);
       }
       if (cmd === 'optimize') {
         const o = optimize(candles, strategy, { ...opts, priorTrials: prior.stats });
@@ -365,7 +365,9 @@ export function formatCpcv(r: CpcvResult): string {
   const pct = (x: number | null | undefined) => (x === null || x === undefined ? 'n/a' : `${(x * 100).toFixed(0)}%`);
   const lines = [
     `CPCV  ${r.configs} configs traded (of ${r.gridSize} in the grid) · ${r.bars} bars · N=${r.groups}, k=${r.testGroups}: ${r.splits} splits, ${r.pathSharpes.length} OOS paths · purge/embargo ${r.purge} bars`,
-    `  OOS Sharpe (ann.)  median ${r.oosSharpe.p50.toFixed(2)}   5% ${r.oosSharpe.p5.toFixed(2)}   95% ${r.oosSharpe.p95.toFixed(2)}   paths: ${r.pathSharpes.map((x) => x.toFixed(2)).join(' ')}`,
+    `  OOS Sharpe (ann.)  median ${h.oosSharpeMedian?.toFixed(2) ?? 'n/a'}   walk-forward ${h.walkForwardOosSharpe?.toFixed(2) ?? 'unavailable; run walkforward separately'}${r.oosBandIsDistribution ? `   5% ${r.oosSharpe.p5.toFixed(2)}   95% ${r.oosSharpe.p95.toFixed(2)}` : ''}`,
+    `  Selection          ${r.selectionRule.explanation}`,
+    `  Effective counts   configEffectiveN ${r.configEffectiveN.toFixed(2)} (this run); ledgerEffectiveTrials ${r.ledgerEffectiveTrials ?? 'n/a'} (DSR/MinBTL across runs)`,
     `  PBO                ${pct(r.pbo?.pbo)}${r.pbo ? `   degradation slope ${r.pbo.degradationSlope.toFixed(2)}   P(OOS loss) ${pct(r.pbo.probLoss)}   (${r.pbo.combinations} CSCV splits)` : ''}`,
     `  Deflated Sharpe    ${pct(r.deflatedSharpe)}   best full-sample SR ${r.best?.sharpe.toFixed(2) ?? 'n/a'} vs luck ${r.luckSharpe.toFixed(2)} over ${r.cumulativeTrials} trials`,
     r.minBtl ? `  MinBTL             ${r.minBtl.years.toFixed(1)} years needed for ${r.minBtl.effectiveTrials} effective trials (${r.effectiveConfigs.toFixed(1)} independent of ${r.configs} configs), ${r.minBtl.haveYears.toFixed(1)} available ${r.minBtl.ok ? '✓' : '✗'}` : '  MinBTL             n/a (best Sharpe ≤ 0)',
@@ -375,6 +377,7 @@ export function formatCpcv(r: CpcvResult): string {
     '',
     `VERDICT: ${h.verdict.toUpperCase()}`,
     ...h.reasons.map((x) => `  - ${x}`),
+    ...(!r.oosBandIsDistribution && r.details.oosSharpeBand ? [`  Details: thin OOS band (not a distribution), 5% ${r.details.oosSharpeBand.p5.toFixed(2)}, 95% ${r.details.oosSharpeBand.p95.toFixed(2)}.`] : []),
   ];
   const i = lines.findIndex((l) => l.startsWith('VERDICT'));
   return [...lines.slice(0, i).filter((l) => l !== ''), '', ...lines.slice(i)].join('\n');

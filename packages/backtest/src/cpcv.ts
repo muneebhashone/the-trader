@@ -21,7 +21,7 @@
 import { type Candle, cpcvPaths, cpcvSplits, deflatedSharpe, expectedMaxSharpe, hansenSpa, minBacktestLength, moments, pbo, sharpeOf } from '@trader/shared';
 import { runPortfolioBacktest, type PortfolioOptions, type PortfolioStrategy } from './portfolio.ts';
 import { runBacktest, warmupBars, type RunOptions } from './engine.ts';
-import { type OptimizeOptions, type SearchSpace, gridFromSpecs, product, spaceSize } from './optimize.ts';
+import { type OptimizeOptions, type SearchSpace, gridFromSpecs, product, spaceSize, selectionRuleFor, type SelectionRule } from './optimize.ts';
 import { mergeStats, statsOf, statsVariance, type TrialStats } from './trials.ts';
 import type { Params, Strategy } from './types.ts';
 
@@ -35,7 +35,7 @@ export interface CpcvOptions extends Pick<OptimizeOptions, 'symbol' | 'tf' | 'co
   purge?: number;
   /** extra fraction of all bars dropped after each test block (default 0.01) */
   embargo?: number;
-  /** configs with fewer trades than this over the whole sample are left out (default 30) */
+  /** configs below this activity minimum are excluded; default scales with sample duration */
   minTrades?: number;
   /** Maximum allowed drawdown fraction for a configuration. */
   maxDrawdown?: number;
@@ -47,7 +47,7 @@ export interface CpcvOptions extends Pick<OptimizeOptions, 'symbol' | 'tf' | 'co
 export type CpcvVerdict = 'likely-real' | 'inconclusive' | 'likely-overfit';
 
 export interface CpcvResult {
-  selectionRule: { minTrades: number; maxDrawdown: number | null; activity: 'closed trades' | 'orders' };
+  selectionRule: SelectionRule;
   walkForward?: { oosSharpe: number; efficiency: number | null; oosTrades: number; anyValid: boolean | undefined } | null;
   configs: number;
   gridSize: number;
@@ -58,7 +58,9 @@ export interface CpcvResult {
   splits: number;
   /** annualised OOS Sharpe of each complete CPCV path */
   pathSharpes: number[];
+  /** Legacy path summary; use details for the band when it is not a distribution. */
   oosSharpe: { mean: number; p5: number; p50: number; p95: number };
+  details: { oosSharpeBand: { p5: number; p95: number } | null };
   /** how often each config was the train-set winner */
   chosen: { params: Params; times: number }[];
   pbo: { pbo: number; degradationSlope: number; probLoss: number; combinations: number } | null;
@@ -73,6 +75,11 @@ export interface CpcvResult {
   minBtl: { years: number; haveYears: number; ok: boolean; effectiveTrials: number } | null;
   /** participation ratio of the configs' return correlations, M² / Σρ² */
   effectiveConfigs: number;
+  /** Correlation-adjusted count of eligible configurations in this run. */
+  configEffectiveN: number;
+  /** Effective count across this and prior dataset searches, used for DSR and MinBTL. */
+  ledgerEffectiveTrials: number | null;
+  oosBandIsDistribution: boolean;
   /** bars purged / embargoed around each test block */
   purge: number;
   purgeCapped: boolean;
@@ -90,7 +97,7 @@ export interface CpcvResult {
   vsHold: { holdSharpe: number; beta: number; alphaSpaPValue: number | null; beats: boolean } | null;
   trialStats: TrialStats;
   cumulativeTrials: number;
-  headline: { oosSharpeMedian: number; dsr: number | null; pbo: number | null; verdict: CpcvVerdict; reasons: string[] };
+  headline: { oosSharpeMedian: number | null; walkForwardOosSharpe: number | null; walkForwardEfficiency: number | null; dsr: number | null; pbo: number | null; verdict: CpcvVerdict; reasons: string[] };
 }
 
 const q = (xs: number[], p: number) => {
@@ -142,7 +149,9 @@ export function cpcvPortfolio(data: Record<string, Candle[]>, strategy: Portfoli
 }
 
 function calculateCpcv(times: number[], strategy: { params: Strategy<any>['params'] }, opts: Omit<CpcvOptions, 'symbol' | 'tf' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'>, run: (p: Params) => { equity: {time: number; equity: number}[]; metrics: { barsPerYear: number; trades: number; sharpe: number; maxDrawdown: number }; holds: number[]; holdDays: number[]; activity?: number }, block: (p: Params, a: number, b: number) => {time: number; equity: number}[], holdSeries: () => number[], sourceWarnings: string[] = [], activity: 'closed trades' | 'orders' = 'closed trades'): CpcvResult {
-  const selectionRule = { minTrades: opts.minTrades ?? 30, maxDrawdown: opts.maxDrawdown ?? null, activity };
+  const start = opts.config?.tradeFrom ?? 0;
+  const sampleTimes = activity === 'closed trades' ? times.slice(Math.max(0, start)) : times.filter(t => t >= start);
+  const selectionRule = selectionRuleFor(sampleTimes, opts.minTrades, opts.maxDrawdown, activity);
   const N = opts.groups ?? 6;
   const k = opts.testGroups ?? 2;
   const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
@@ -184,16 +193,16 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     opts.onProgress?.(n + 1, sets.length);
   });
   const ann = Math.sqrt(barsPerYear || 252);
-  const trialStats = statsOf(allTrialSharpes);
+  const trialStats = cols.length ? statsOf(allTrialSharpes) : statsOf([]);
   const prior = opts.priorTrials && opts.priorTrials.n > 0 ? opts.priorTrials : undefined;
-  const Ntr = sets.length + (prior?.n ?? 0);
+  const Ntr = (cols.length ? sets.length : 0) + (prior?.n ?? 0);
   const reasons: string[] = [];
 
   const empty = (why: string): CpcvResult => ({
-    selectionRule, configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, chosen: [], pbo: null, best: null, effectiveConfigs: cols.length, purge: 0,
-    deflatedSharpe: null, deflatedSharpeRawTrials: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: 0, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
+    selectionRule, configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, details: { oosSharpeBand: null }, chosen: [], pbo: null, best: null, effectiveConfigs: cols.length, configEffectiveN: 0, ledgerEffectiveTrials: null, oosBandIsDistribution: false, purge: 0,
+    deflatedSharpe: null, deflatedSharpeRawTrials: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: null, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
   });
-  if (!cols.length) return empty(`no configuration met the ${selectionRule.minTrades}-${activity} minimum${opts.maxDrawdown === undefined ? '' : ` and ${(opts.maxDrawdown * 100).toFixed(1)}% maximum drawdown`}`);
+  if (!cols.length) return empty(`no configuration met the ${selectionRule.minTrades}-${activity} minimum${opts.maxDrawdown === undefined ? '' : ` and ${(opts.maxDrawdown * 100).toFixed(1)}% maximum drawdown`}; no trials added to the ledger. Lower minTrades or loosen maxDrawdown, or use a longer sample.`);
 
   // ---- CPCV paths
   const allHolds = cols.flatMap((c) => c.holds);
@@ -288,7 +297,8 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   // floored at the number of distinct configs the splits actually chose and at 2, so MinBTL can never round to 0 years
   const distinctChosen = new Set(chosen.map((c) => JSON.stringify(c.params))).size;
   const nEff = Math.max(2, distinctChosen, Math.round(effectiveConfigs + (prior?.n ?? 0) * (effectiveConfigs / Math.max(1, cols.length))));
-  if (nEff < 3 || pathSharpes.length < 6) sourceWarnings.push(`OOS band is not a distribution: too few effective configurations (${nEff}) or paths (${pathSharpes.length}).`);
+  const oosBandIsDistribution = nEff >= 3 && pathSharpes.length >= 6;
+  if (!oosBandIsDistribution) sourceWarnings.push(`OOS band is not a distribution: too few effective configurations (${nEff}) or paths (${pathSharpes.length}).`);
   // DSR deflates by the effective number of independent trials (Bailey & López de Prado 2014: correlated trials are
   // not independent draws); the raw-count DSR is reported beside it as the conservative bound
   const dsr = deflatedSharpe(Array.from(bestCol.rets.subarray(1)), nEff, srVar);
@@ -332,7 +342,9 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   if (P !== null) reasons.push(`PBO ${(P * 100).toFixed(0)}%: the in-sample winner ranks below median out of sample in ${(P * 100).toFixed(0)}% of ${pboOut!.combinations} splits`);
   if (dsr !== null) reasons.push(`Deflated Sharpe ${(dsr * 100).toFixed(0)}% against ${nEff} effective trials (${Ntr} raw: ${dsrRaw === null ? 'n/a' : `${(dsrRaw * 100).toFixed(0)}%`}); luck alone reaches SR ${luckSharpe.toFixed(2)}`);
   if (purgeCapped) reasons.push(`purge capped at ${purge} bars (a quarter of a block) though the 95th-percentile hold is longer: trades straddle train and test, so no verdict is given (inconclusive); use fewer groups or more data`);
-  reasons.push(`CPCV: median OOS Sharpe ${med.toFixed(2)} over ${paths.length} paths (5–95%: ${q(pathSharpes, 0.05).toFixed(2)} to ${q(pathSharpes, 0.95).toFixed(2)})`);
+  reasons.push(`CPCV: median OOS Sharpe ${med.toFixed(2)} over ${paths.length} paths${oosBandIsDistribution ? ` (5–95%: ${q(pathSharpes, 0.05).toFixed(2)} to ${q(pathSharpes, 0.95).toFixed(2)})` : '; band is not a distribution and is reported only in details'}`);
+  reasons.push(`configEffectiveN ${effectiveConfigs.toFixed(2)}: correlation-adjusted eligible configurations in this run; used to scale the contribution of prior trials for deflation.`);
+  reasons.push(`ledgerEffectiveTrials ${nEff}: effective trials across this and prior dataset searches, used for DSR and MinBTL (${Ntr} raw).`);
   if (minBtl && !minBtl.ok) reasons.push(`MinBTL: ${nEff} effective trials (of ${Ntr} raw) need ${minBtl.years.toFixed(1)} years of data for SR ${bestCol.sharpe.toFixed(2)} to mean anything; this sample has ${haveYears.toFixed(1)}`);
   if (spa) reasons.push(`Hansen SPA p = ${spa.pValue.toFixed(2)} for "some config beats cash"`);
   if (vsHold) reasons.push(`buy & hold Sharpe ${holdSharpe.toFixed(2)}; best config β ${vsHold.beta.toFixed(2)}${vsHold.alphaSpaPValue !== null ? `; SPA on alpha (returns − β·asset) p = ${vsHold.alphaSpaPValue.toFixed(2)}` : ''}${vsHold.beats ? '' : ': no significant alpha over the asset, so the result may be market exposure, not skill'}`);
@@ -359,6 +371,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     splits: splits.length,
     pathSharpes,
     oosSharpe: { mean: pathSharpes.reduce((a, b) => a + b, 0) / Math.max(1, pathSharpes.length), p5: q(pathSharpes, 0.05), p50: med, p95: q(pathSharpes, 0.95) },
+    details: { oosSharpeBand: { p5: q(pathSharpes, 0.05), p95: q(pathSharpes, 0.95) } },
     chosen,
     pbo: pboOut,
     best: { params: bestCol.params, sharpe: bestCol.sharpe, trades: bestCol.trades },
@@ -369,6 +382,9 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     spa,
     vsHold,
     effectiveConfigs,
+    configEffectiveN: effectiveConfigs,
+    ledgerEffectiveTrials: nEff,
+    oosBandIsDistribution,
     purge,
     selectionRule,
     purgeCapped,
@@ -376,6 +392,6 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     warnings: [...sourceWarnings],
     trialStats,
     cumulativeTrials: Ntr,
-    headline: { oosSharpeMedian: med, dsr, pbo: P, verdict, reasons },
+    headline: { oosSharpeMedian: med, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr, pbo: P, verdict, reasons },
   };
 }
