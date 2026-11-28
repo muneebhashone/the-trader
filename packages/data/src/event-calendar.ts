@@ -6,11 +6,21 @@ import { resolveInstrument } from '@trader/shared';
 const BLS = 'https://www.bls.gov/schedule/news_release/bls.ics';
 const BEA = 'https://www.bea.gov/news/schedule/full';
 const FED = 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm';
+const BOJ = 'https://www.boj.or.jp/en/mopo/mpmsche_minu/index.htm';
+const ECB_CAL = 'https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html';
+const BOE = 'https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates';
 const DERIBIT = 'https://support.deribit.com/hc/en-us/articles/25944688876957-Contract-Introduction-Policy';
 const AS_OF = '2026-11-29';
 const CPI = 'https://www.bls.gov/schedule/news_release/cpi.htm';
 const EMP = 'https://www.bls.gov/schedule/news_release/empsit.htm';
 const FOMC = ['2026-01-28','2026-03-18','2026-04-29','2026-06-17','2026-07-29','2026-09-16','2026-10-28','2026-12-09','2027-01-27','2027-03-17','2027-04-28','2027-06-09','2027-07-28','2027-09-15','2027-10-27','2027-11-17','2028-01-26'];
+// Decision day (second day). BoJ publishes no clock. Checked on boj.or.jp 2026-11-29.
+const BOJ_DATES = ['2026-01-23','2026-03-19','2026-04-28','2026-06-16','2026-07-31','2026-09-18','2026-10-30','2026-12-18','2027-01-22','2027-03-18','2027-04-28','2027-06-11','2027-07-22','2027-09-22','2027-10-29','2027-12-17'];
+// Day 2, the press conference. 2026 dates still on the decisions/press-conference pages; 2027–2028 on the meeting calendar. Checked 2026-11-29.
+const ECB_DATES = ['2026-02-05','2026-03-19','2026-04-30','2026-06-11','2026-07-23','2026-09-10','2026-10-29','2026-12-17','2027-02-04','2027-03-18','2027-04-29','2027-06-10','2027-07-22','2027-09-09','2027-10-28','2027-12-16','2028-02-03','2028-03-23','2028-05-04','2028-06-08','2028-07-20','2028-09-07','2028-10-12','2028-12-07'];
+// Announcement day, 12:00 London. Checked on bankofengland.co.uk 2026-11-29.
+const BOE_DATES = ['2026-02-05','2026-03-19','2026-04-30','2026-06-18','2026-07-30','2026-09-17','2026-11-05','2026-12-17','2027-02-04','2027-03-18','2027-04-29','2027-06-17','2027-07-29','2027-09-16','2027-11-04','2027-12-16'];
+const BOE_MPR = new Set(['2026-02-05','2026-04-30','2026-07-30','2026-11-05','2027-02-04','2027-04-29','2027-07-29','2027-11-04']);
 const FALLBACK: Record<string, { source: string; dates: string[] }> = {
   CPI: { source: CPI, dates: ['2026-12-10','2027-01-13','2027-02-11','2027-03-10','2027-04-13','2027-05-12','2027-06-10','2027-07-14','2027-08-11','2027-09-14','2027-10-14','2027-11-10','2027-12-10'] },
   'Employment Situation': { source: EMP, dates: ['2026-12-04','2027-01-08','2027-02-05','2027-03-05','2027-04-02','2027-05-07','2027-06-04','2027-07-02','2027-08-06','2027-09-03','2027-10-08','2027-11-05','2027-12-03'] },
@@ -50,11 +60,22 @@ export async function eventCalendar({ from, to, symbols }: { from: number; to: n
   if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) throw new Error('Invalid event calendar date range');
   const events: CalendarEvent[] = [], warnings: string[] = [];
   const coverage: EventCalendar['coverage'] = [];
-  const add = (e: CalendarEvent) => { if ((e.time >= from || (e.kind === 'fomc' && e.time + 86400 > from)) && e.time <= to) events.push(e); };
+  const add = (e: CalendarEvent) => { if ((e.time >= from || ((e.kind === 'fomc' || e.kind === 'boj') && e.time + 86400 > from)) && e.time <= to) events.push(e); };
   const get = async (url: string) => { const r = await f(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return r; };
+  const at = (date: string, hhmm: string, tz: string) => calendarDateTime(date.replace(/-/g, '') + 'T' + hhmm + '00', tz)!;
+  const dated = (url: string) => `${url} (dated fallback, as of ${AS_OF})`;
   for (const d of FOMC) add({ time: day(d), kind: 'fomc', title: d === '2027-10-27' ? 'FOMC strategy meeting (date only; no policy decision scheduled)' : 'FOMC meeting concludes (date only)', source: (d >= '2027' ? 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm' : FED) + ` (dated constant, as of ${AS_OF}; 2027 tentative)`, asOf: AS_OF, estimated: false, importance: 'high' });
   coverage.push({ source: FED, status: 'fallback', detail: `Dated constant as of ${AS_OF}, covers 2026 through January 2028; 2027 dates tentative.` });
   if (from < day('2026-01-01') || to >= day('2028-02-01')) warnings.push('FOMC constant does not cover the entire requested period.');
+  for (const d of BOJ_DATES) add({ time: day(d), kind: 'boj', title: 'Bank of Japan monetary policy meeting concludes (dated fallback)', source: dated(BOJ), asOf: AS_OF, estimated: false, importance: 'high' });
+  coverage.push({ source: BOJ, status: 'fallback', detail: `Dated BoJ MPM schedule as of ${AS_OF}, decision days 2026-01-23 through 2027-12-17. No clock is published, so the time is the decision date only.` });
+  if (from < day('2026-01-23') || to >= day('2027-12-18')) warnings.push('BoJ fallback does not cover the entire requested period.');
+  for (const d of ECB_DATES) add({ time: at(d, '1415', 'Europe/Berlin'), kind: 'ecb', title: 'ECB Governing Council monetary policy decision (dated fallback)', source: dated(ECB_CAL), asOf: AS_OF, estimated: false, importance: 'high' });
+  coverage.push({ source: ECB_CAL, status: 'fallback', detail: `Dated ECB monetary-policy decision days as of ${AS_OF}, 2026-02-05 through 2028-12-07, 14:15 Europe/Berlin.` });
+  if (from < day('2026-02-05') || to >= day('2028-12-08')) warnings.push('ECB fallback does not cover the entire requested period.');
+  for (const d of BOE_DATES) add({ time: at(d, '1200', 'Europe/London'), kind: 'boe', title: `Bank of England MPC decision${BOE_MPR.has(d) ? ' and Monetary Policy Report' : ''} (dated fallback)`, source: dated(BOE), asOf: AS_OF, estimated: false, importance: 'high' });
+  coverage.push({ source: BOE, status: 'fallback', detail: `Dated BoE MPC announcement schedule as of ${AS_OF}, 2026-02-05 through 2027-12-16, 12:00 Europe/London.` });
+  if (from < day('2026-02-05') || to >= day('2027-12-17')) warnings.push('BoE fallback does not cover the entire requested period.');
   const tasks: Promise<void>[] = [];
   tasks.push((async () => {
     try {

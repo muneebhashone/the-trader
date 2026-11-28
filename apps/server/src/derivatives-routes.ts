@@ -5,7 +5,8 @@
 import type { FastifyInstance } from 'fastify';
 import { deribitSettlement, estimatedNextDividend, futuresCurve, optionChain } from '@trader/data';
 import { OptionsBook, OrderError, type OptionsState } from '@trader/engine';
-import { type FuturesQuote, type OptionContract, type OptionQuote, buildSmile, parseLegs, parseOption, payoff, termStructure, volSurface } from '@trader/shared';
+import { type FuturesQuote, type OptionContract, type OptionQuote, buildSmile, parseLegs, parseOption, payoff, termSummary, volSurface } from '@trader/shared';
+import { chainPageAsked, pageChainQuotes, readChainPage } from './chain-page.ts';
 import type { MarketHub } from '@trader/data';
 import type { BrokerManager } from './brokers.ts';
 import type { Bus } from './bus.ts';
@@ -133,7 +134,9 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     const expiries = [...new Set(c.quotes.map((q) => q.contract.expiry))].filter((e) => e > now).sort((a, b) => a - b);
     const want = req.query.expiry ? expiries.find((e) => ymd(e) === req.query.expiry) : expiries.find((e) => e - now > 7 * 86400) ?? expiries[0];
     if (want === undefined) throw new OrderError(`no expiry ${req.query.expiry ?? ''} for ${c.root}`);
-    return {
+    const quotes = c.quotes.filter((q) => q.contract.expiry === want);
+    const smile = buildSmile(c.quotes, want, now, c.rate);
+    const body = {
       root: c.root,
       source: c.source,
       spot: c.spot,
@@ -142,14 +145,23 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
       dividends: c.dividends,
       expiry: want,
       expiries,
-      term: termStructure(c.quotes, now, c.rate).map(({ points, ...s }) => s),
-      smile: buildSmile(c.quotes, want, now, c.rate),
-      quotes: c.quotes.filter((q) => q.contract.expiry === want),
+      term: termSummary(c.quotes, now, c.rate),
+      smile,
+      quotes,
     };
+    // The panel asks for the whole expiry. deriv_chain sends pct/page/limit/fields and gets one page.
+    if (!chainPageAsked(req.query)) return body;
+    const query = readChainPage(req.query);
+    const paged = pageChainQuotes(quotes, c.spot, c.rate, c.dividendYield, now, query);
+    // Compact pages drop the strike-by-strike smile; the term summary still carries ATM, 25Δ and the expected move.
+    const smileOut = smile && query.fields === 'compact' ? (({ points, ...s }) => s)(smile) : smile;
+    return { ...body, ...paged, smile: smileOut };
   });
   app.get('/api/options/surface', async (req: any) => {
     const c = await chain(String(req.query.root ?? 'BTC'));
-    return { root: c.root, source: c.source, ...volSurface(c.quotes, Date.now() / 1000, undefined, c.rate) };
+    const now = Date.now() / 1000;
+    // Same term summary the chain returns, so ATM IV, 25Δ RR, 25Δ BF and the expected move agree.
+    return { root: c.root, source: c.source, spot: c.spot, term: termSummary(c.quotes, now, c.rate), ...volSurface(c.quotes, now, undefined, c.rate) };
   });
   app.get('/api/futures/curve', async (req: any) => ({ root: String(req.query.root ?? 'BTC').toUpperCase(), curve: await curve(String(req.query.root ?? 'BTC')) }));
   app.post('/api/options/payoff', async (req: any) => {
