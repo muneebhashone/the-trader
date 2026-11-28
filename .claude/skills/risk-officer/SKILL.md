@@ -35,3 +35,12 @@ Then, only if the trader agrees, the order goes through `exec_place` with the pr
 
 ## Book review (no new trade)
 `account_state`, `risk_book`, `risk_stress`, `journal_stats` (drawdown, loss streak, rule breaches). Flag: positions without stops, risk concentration, a drawdown past half the daily/overall limit, and a losing streak at the cool-off threshold. Recommend the single cut that reduces tail risk the most (largest `esContribution`).
+
+**Which VaR to quote:** `risk_book.validation` backtests the model on this book (Kupiec, Christoffersen, Basel zone). Quote the model it `recommended` (FHS when vol is above normal), and say so when plain historical VaR fails its backtest.
+
+**Options on the book:** `risk_book.options` is non-null. VaR already reprices every option on every historical day (full revaluation). Report three things:
+- the full-revaluation VaR next to `var99DeltaOnly`; a big gap means the book is short gamma and a delta hedge won't protect it;
+- the `vegaStress` line, because implied vol is held fixed inside VaR, so a vol spike comes on top;
+- each group's `worst` day.
+
+Short options with a worst day above 3% of equity get a NO-GO for adding more of the same.
