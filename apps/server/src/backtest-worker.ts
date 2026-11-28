@@ -6,6 +6,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import {
   backtestVerdict,
   cpcv,
+  cpcvPortfolio,
   findPortfolioStrategy,
   findStrategy,
   lookaheadAudit,
@@ -43,6 +44,7 @@ async function portfolio() {
     return { kind: 'portfolio', result: r, audit, financingSources: Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, f.source])) };
   }
   const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, priorTrials: job.priorTrials, onProgress: progress };
+  if (job.mode === 'cpcv') return { kind: 'cpcv', result: cpcvPortfolio(data, strategy, { ...opt, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo }) };
   if (job.mode === 'portfolio-optimize') {
     const o = optimizePortfolio(data, strategy, opt);
     return { kind: 'portfolio-optimize', result: { ...o, trials: o.trials.slice(0, 200) } };
@@ -51,7 +53,7 @@ async function portfolio() {
 }
 
 async function main() {
-  if (job.mode.startsWith('portfolio')) return portfolio();
+  if (job.mode.startsWith('portfolio') || (job.mode === 'cpcv' && job.universe)) return portfolio();
   const strategy = await findStrategy(job.strategy, job.strategyDir);
   const base = { symbol: job.symbol, tf: job.tf, params: job.params, inst: job.inst, fx: job.fx, assets: job.assets, financing: fin(job.financing), dividends: job.dividends, config: { ...job.config, magnifier: job.magnifier } };
   if (job.mode === 'backtest') {

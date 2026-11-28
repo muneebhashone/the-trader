@@ -217,6 +217,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   const lastTime = new Map(symbols.map((s) => [s, -Infinity]));
   const views = new Map<string, SymbolView>();
   let now = t0;
+  let decisionBarTime = t0;
   let freshSet = new Set<string>();
   for (const s of symbols) {
     const cs = data[s];
@@ -360,7 +361,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
         }
       }
       weightsLog.push({ time: now, w });
-      if (now < (cfg.tradeFrom || -Infinity)) return;
+      if (decisionBarTime < (cfg.tradeFrom || -Infinity)) return;
       for (const s of symbols) {
         const cur = broker.positions.get(s)?.qty ?? 0;
         if (w[s] === 0 && cur === 0 && !queues.get(s)!.length) continue;
@@ -403,6 +404,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   let pitHold: number | undefined;
   for (let ti = 0; ti < times.length; ti++) {
     const t = times[ti];
+    decisionBarTime = t;
     now = t;
     // conversion rates: the latest close strictly before t (known at t), as a quote
     for (const [k, cs] of Object.entries(opts.fx ?? {})) {

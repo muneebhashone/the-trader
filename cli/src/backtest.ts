@@ -279,6 +279,10 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
     case 'cpcv': {
       const [name, symbol, tf] = strategyArgs(pos, flags);
       if (!name || !symbol) throw new Error(`usage: ${cmd} <STRATEGY> <SYMBOL> <tf>`);
+      if (cmd === 'cpcv' && (symbol.startsWith('@') || symbol.includes(','))) {
+        const { portfolioCommand } = await import('./portfolio.ts');
+        return portfolioCommand('portfolio-cpcv', pos, flags, fetch, out);
+      }
       const strategy = await findStrategy(name, STRATEGY_DIR);
       const { candles, sources, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
       for (const warning of warnings) process.stderr.write(`${warning}\n`);
