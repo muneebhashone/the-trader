@@ -120,13 +120,21 @@ describe('Pro Day acceptance (mocked feeds)', () => {
   });
 
   it('a CPCV study gives one verdict, is recorded, and replays to the same result', async () => {
-    const r = await call('POST', '/api/backtest', { mode: 'cpcv', strategy: 'donchian-breakout', symbol: 'BTCUSDT', tf: '1d', from: Date.parse('2019-01-01') / 1000, groups: 6, testGroups: 2, maxTrials: 12 });
+    const r = await call('POST', '/api/backtest', { mode: 'cpcv', strategy: 'donchian-breakout', symbol: 'BTCUSDT', tf: '1d', from: Date.parse('2019-01-01') / 1000, groups: 6, testGroups: 2, maxTrials: 12, folds: 6, anchored: true });
     expect(r.status).toBe(200);
     const res = r.json.result?.cpcv ?? r.json.result ?? r.json;
     expect(['likely-real', 'inconclusive', 'likely-overfit']).toContain(res.headline.verdict);
     expect(res.pathSharpes.length).toBeGreaterThanOrEqual(6);
     expect(res.walkForward).toHaveProperty('oosSharpe');
     expect(res.walkForward).toHaveProperty('efficiency');
+    expect(res.walkForward.setup).toMatchObject({ folds: 6, window: 'anchored', anchored: true, maxTrials: 12 });
+    expect(res.walkForward.comparisonToDefault.differs).toBe(true);
+    expect(res.walkForward.comparisonToDefault.differences.join(' ')).toMatch(/folds 6 vs 5.*anchored vs rolling/);
+    const wf = await call('POST', '/api/backtest', { mode: 'walkforward', strategy: 'donchian-breakout', symbol: 'BTCUSDT', tf: '1d', from: Date.parse('2019-01-01') / 1000, maxTrials: 12, folds: 6, anchored: true });
+    expect(wf.status).toBe(200);
+    expect(wf.json.result.setup).toEqual(res.walkForward.setup);
+    expect(wf.json.result.oosSharpe).toBeCloseTo(res.walkForward.oosSharpe, 10);
+    expect(wf.json.result.efficiency).toEqual(res.walkForward.efficiency);
     expect(res.headline).toHaveProperty('walkForwardOosSharpe');
     expect(res.headline.reasons.join(' ')).toMatch(/Walk-forward OOS Sharpe/);
     if (!res.oosBandIsDistribution) expect(res.headline.reasons.join(' ')).not.toMatch(/5–95%/);

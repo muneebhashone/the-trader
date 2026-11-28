@@ -63,6 +63,7 @@ export interface BacktestJob {
   minTrades?: number;
   maxDrawdown?: number;
   maxTrials?: number;
+  walkForwardMaxTrials?: number;
   folds?: number;
   oosFraction?: number;
   anchored?: boolean;
@@ -230,6 +231,7 @@ export class BacktestService {
       minTrades: req.minTrades,
       maxDrawdown: req.maxDrawdown,
       maxTrials: Math.min(req.maxTrials ?? 300, 2000),
+      walkForwardMaxTrials: Math.min(req.maxTrials ?? 300, 2000),
       folds: req.folds,
       oosFraction: req.oosFraction,
       anchored: req.anchored,
@@ -352,6 +354,7 @@ export class BacktestService {
       minTrades: req.minTrades,
       maxDrawdown: req.maxDrawdown,
       maxTrials: mode === 'cpcv' ? Math.min(req.maxTrials ?? 200, 500) : Math.min(req.maxTrials ?? 1000, 5000),
+      walkForwardMaxTrials: Math.min(req.maxTrials ?? 1000, 5000),
       folds: req.folds,
       oosFraction: req.oosFraction,
       anchored: req.anchored,

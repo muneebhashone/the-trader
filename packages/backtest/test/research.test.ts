@@ -191,6 +191,18 @@ describe('multiple-testing ledger', () => {
     expect(again.verdict).toMatch(/all \d+ trials run on this data so far/);
   });
 
+  it('reports rolling and anchored fold setup including effective windows and search filters', () => {
+    const c = series(900, 0.0003, 12);
+    const opts = { symbol: 'SPY', tf: '1d', space: { fast: [5, 10], slow: [50, 100] }, minTrades: 1, folds: 3, maxTrials: 3, config: { slippage: 'off' as const } };
+    const rolling = walkForward(c, smaCross, opts);
+    const anchored = walkForward(c, smaCross, { ...opts, folds: 4, anchored: true });
+    expect(rolling.setup).toMatchObject({ folds: 3, window: 'rolling', anchored: false, oosFraction: 0.25, gridSize: 4, maxTrials: 3 });
+    expect(anchored.setup).toMatchObject({ folds: 4, window: 'anchored', anchored: true, gridSize: 4, maxTrials: 3 });
+    expect(rolling.setup.windows.every(x => x.trainBars > 0 && x.testBars > 0 && x.trainFrom <= x.trainTo && x.trainTo < x.testFrom && x.testFrom <= x.testTo && x.selectionRule.minTrades === 1)).toBe(true);
+    expect(anchored.setup.windows.at(-1)!.trainBars).toBeGreaterThan(anchored.setup.windows[0].trainBars);
+    expect(rolling.setup.windows.map(x => x.trainBars)).toEqual(rolling.folds.map(x => x.trainBars));
+  });
+
   it('walk-forward reports the trials it ran, for the ledger', () => {
     const c = series(900, 0.0003, 12);
     const w = walkForward(c, smaCross, { symbol: 'SPY', tf: '1d', space: { fast: [5, 10], slow: [50, 100] }, minTrades: 1, folds: 3, config: { slippage: 'off' } });
