@@ -1,6 +1,7 @@
 /**
  * /api/tca, /api/benchmark, /api/attribution, /api/tax, /api/stress
  */
+import { deribitDvolHistory } from '@trader/data';
 import { factorAttribution, resolveInstrument } from '@trader/shared';
 import * as repo from './repo.ts';
 import { type CandleFetch, accountBenchmark, accountLevels, accountTax, accountTca, loadFactorData, positionsStress } from './analytics.ts';
@@ -51,6 +52,18 @@ export function registerAnalyticsRoutes(app: any, d: Deps) {
       .filter(Boolean)
       .map((x) => ({ symbol: x.split(':')[0], exposureUsd: Number(x.split(':')[1]) }))
       .filter((x) => x.symbol && Number.isFinite(x.exposureUsd));
-    return positionsStress([...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty })), add, b.summary().equity, fetch, d.optionLegs?.(accountId) ?? []);
+    const legs = d.optionLegs?.(accountId) ?? [];
+    // crypto option IVs follow Deribit DVOL through the crises it covers (2021 on); free and public
+    const volIndex: Record<string, Map<number, number>> = {};
+    const now = Math.floor(Date.now() / 1000);
+    for (const u of new Set(legs.filter((l) => l.style === 'crypto').map((l) => l.underlying))) {
+      try {
+        const m = await deribitDvolHistory(u.replace(/USDT?$/, ''), Date.parse('2021-01-01') / 1000, now);
+        if (m.size) volIndex[u] = m;
+      } catch {
+        /* frozen IV, labelled */
+      }
+    }
+    return positionsStress([...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty })), add, b.summary().equity, fetch, legs, volIndex);
   });
 }

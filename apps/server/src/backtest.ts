@@ -169,6 +169,15 @@ export class BacktestService {
         }
       }),
     );
+    // Loaders finish in any order; restore the requested order (pairs-spread reads symbols[0] as the y leg).
+    for (const s of symbols) {
+      const k = resolveInstrument(s).symbol;
+      if (k in universe) {
+        const cs = universe[k];
+        delete universe[k];
+        universe[k] = cs;
+      }
+    }
     if (Object.keys(universe).length < 2) throw new Error(`not enough data: ${skipped.join('; ')}`);
     const span = timeSpan(universe);
     const { fx } = await conversionSeries(fetch, Object.keys(universe), ...span);

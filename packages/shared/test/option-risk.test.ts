@@ -78,6 +78,12 @@ describe('options in VaR (full revaluation)', () => {
     expect(row.pnl).toBeLessThan(-25000);
     expect(-row.pnl).toBeGreaterThan(Math.abs(row.exposureUsd) * 0.4);
     expect(r.warnings.join(' ')).toMatch(/implied vol/);
+    // with a vol index that doubles through the slide, the short puts lose more
+    const vi = new Map(h.map((c, i) => [Math.floor(c.time / DAY), i < 60 ? 50 : 50 + 2.5 * Math.min(20, i - 59)]));
+    const co = stressTest([], { BTCUSDT: h }, 100_000, [crisis], [put], { BTCUSDT: vi });
+    const row2 = co.results[0].positions.find((p) => p.symbol === 'BTCUSDT options')!;
+    expect(row2.pnl).toBeLessThan(row.pnl);
+    expect(co.warnings.join(' ')).toMatch(/DVOL/);
   });
 
   it('IV co-shock: a vol index that spikes on down days makes short-vol VaR worse than frozen IV', () => {
