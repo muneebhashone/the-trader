@@ -260,6 +260,12 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   tool('risk_stress', "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies.", { accountId: acctId, add: adds }, RO, async ({ accountId, add }) =>
     text(envelope('GET /api/stress', await api.get('stress', { accountId, add: addQ(add) }, 180_000))),
   );
+  tool('risk_scenarios', 'Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. Incomplete results exclude unknown positions. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).', {
+    accountId: acctId,
+    add: adds,
+    includeBuiltins: z.boolean().optional().describe('Defaults to true; set false to run only custom shocks.'),
+    shocks: z.array(z.object({ name: z.string(), moves: z.record(z.string(), z.number().min(-1)), ivShift: z.number().optional(), ivShifts: z.record(z.string(), z.number()).optional() })).optional().describe('Custom scenarios, e.g. {name:"SPY -10%",moves:{SPY:-0.1},ivShift:20}; ivShifts overrides ivShift by underlying.'),
+  }, RO, async (args) => text(envelope('POST /api/risk/scenarios', await api.post('risk/scenarios', args, 120_000))));
 
   // ------------------------------------------------------------------ journal / analytics
   tool(

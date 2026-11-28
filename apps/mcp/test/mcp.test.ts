@@ -109,6 +109,22 @@ const PREVIEW_OK = (body: any) => ({
 });
 
 describe('trader-mcp tools', () => {
+  it('returns modelled scenario results with provenance and forwards custom shocks', async () => {
+    const { f } = fakeServer({
+      'POST /api/risk/scenarios': (body) => {
+        expect(body.shocks[0].moves.SPY).toBe(-0.1);
+        expect(body.shocks[0].ivShift).toBe(20);
+        return { scenarios: [{ label: 'modelled shock, not a historical observation', warnings: ['ABC: history unavailable'] }], sources: [{ source: 'yahoo', symbol: 'SPY' }] };
+      },
+    });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const result = await call('risk_scenarios', { includeBuiltins: false, shocks: [{ name: 'test', moves: { SPY: -0.1 }, ivShift: 20 }] });
+    expect(result.error).toBe(false);
+    expect(result.json.provenance.endpoint).toBe('POST /api/risk/scenarios');
+    expect(result.json.provenance.sources).toContain('yahoo');
+    expect(result.json.provenance.warnings).toContain('ABC: history unavailable');
+    await client.close();
+  });
   it('returns calendar sources and outages through the provenance envelope', async () => {
     const { f } = fakeServer({
       'GET /api/events': (_body, url) => {
