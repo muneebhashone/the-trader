@@ -31,4 +31,6 @@ Greeks: Δ Γ ν Θ (per 1% / per day)  ·  Model per leg
 Scenarios: spot ±1/2 expected moves × IV ±5 vol, at expiry and in N days
 Risks: pin, early assignment (short ITM calls before ex-div), liquidity (bid/ask as % of premium), delayed quotes
 ```
-Paper-trade only on confirmation (`npm run -s trader -- option-order …` or the Options panel), then check `deriv_book` for margin and greeks by underlying.
+**Risk it before it is on:** `risk_book`, `risk_stress` and `risk_scenarios` with `addOptions` = the structure (`[{symbol, qty}]`, negative qty to sell). The proposed legs are fully revalued with the book (same pricing, calendar gap and DVOL rule as held options), so report VaR99 and the worst crisis before → after, not a delta-dollar guess.
+
+**Paper-trade only on confirmation, one leg per token:** `exec_preview` with the option symbol, `side`, `qty` (contracts) and `type` market/limit (`price` = limit). The preview is the options book's own check: fill at the touch, the fee it will charge (Deribit: min(0.03% of spot, 12.5% of premium) per contract), margin needed vs free, 24/7 hours for crypto, and the structure's max loss/gain at expiry after the leg (`after`). Defined-risk structures need no stop; net short calls are flagged undefined risk: size those from stress and scenarios. Show the preview, ask, then `exec_place` with the token (the desk guard asks the human too). Place the protective leg first when legging into a spread. Then `deriv_book` for margin and greeks by underlying.

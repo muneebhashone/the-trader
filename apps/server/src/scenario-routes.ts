@@ -1,10 +1,12 @@
 import type { FastifyInstance } from 'fastify';
+import { parseOptionAdds } from '@trader/shared';
 import { BUILTIN_SCENARIOS, type Candle, type OptionRiskLeg, type ScenarioShock, resolveInstrument, scenarioShock, usdPer } from '@trader/shared';
 
 interface Deps {
   acct(id?: string): string;
   broker(id: string): { account: { mode: string }; positions: Map<string, { symbol: string; qty: number }>; summary(): { equity: number } };
   optionLegs(id: string): OptionRiskLeg[];
+  proposedOptionLegs?(id: string, extra: { symbol: string; qty: number }[], requireObservedIv?: boolean): Promise<{ legs: OptionRiskLeg[]; unpriced: string[] }>;
   optionPositions(id: string): { symbol: string; contract: { underlying: string } }[];
   getCandles(symbol: string, tf: string, range: { limit?: number }): Promise<{ candles: Candle[]; source: string }>;
 }
@@ -37,9 +39,10 @@ export function registerScenarioRoutes(app: FastifyInstance, d: Deps) {
     } catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
     const accountId = d.acct(typeof body.accountId === 'string' ? body.accountId : undefined);
     const b = d.broker(accountId);
-    const legs = b.account.mode === 'live' ? d.optionLegs(accountId) : [];
+    const proposed = (await d.proposedOptionLegs?.(accountId, parseOptionAdds(body.addOptions ?? []), true)) ?? { legs: [], unpriced: [] };
+    const legs = [...(b.account.mode === 'live' ? d.optionLegs(accountId) : []), ...proposed.legs];
     const heldOptions = b.account.mode === 'live' ? d.optionPositions(accountId) : [];
-    const unpricedOptions = heldOptions.filter((p) => !legs.some((l) => l.symbol === p.symbol)).map((p) => ({ symbol: p.symbol, underlying: p.contract.underlying }));
+    const unpricedOptions = heldOptions.filter((p) => !legs.some((l) => l.symbol === p.symbol)).map((p) => ({ symbol: p.symbol, underlying: p.contract.underlying })).concat(proposed.unpriced.map((sym) => ({ symbol: `${sym} (proposed)`, underlying: sym.split('-')[0] })));
     const extra = (body.add ?? []) as { symbol: string; usd: number }[];
     const symbols = [...new Set([...b.positions.values()].map((p) => p.symbol).concat(extra.map((p) => p.symbol.toUpperCase()), legs.map((l) => l.underlying), shocks.flatMap((s) => Object.keys(s.moves))))];
     const cache = new Map<string, Promise<{ candles: Candle[]; source: string }>>();

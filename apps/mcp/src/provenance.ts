@@ -22,8 +22,10 @@ export interface Provenance {
   assumptions?: string[];
   /** sources that fell back or did not answer, and instruments with no data, so a gap is never silent */
   unavailable?: string[];
-  /** false when the provenance scan hit its size limit: what is listed is real, but there may be more */
+  /** false when anything is listed in `unavailable` (a source fell back, an instrument or window had no data) or the scan was truncated */
   complete: boolean;
+  /** the provenance scan hit its size limit: what is listed is real, but there may be more */
+  scanTruncated?: boolean;
   /** set when large arrays were downsampled to fit the context */
   truncated?: string[];
   notes?: string[];
@@ -59,10 +61,13 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
       const sym = typeof o.symbol === 'string' ? o.symbol : typeof parent?.symbol === 'string' ? (parent.symbol as string) : undefined;
       if (sym && (o.synthSpread === true || o.syntheticSpread === true || o.synthetic === true)) synth.add(sym);
       if (sym && typeof o.delayedSec === 'number' && o.delayedSec > 0) delayed.set(sym, o.delayedSec);
-      if (sym && typeof o.bid === 'number' && typeof o.time === 'number' && o.time > 1e9) {
+      // a priced row (quote, macro board, FX) older than the threshold, by its time or a server-given age
+      const priced = ['bid', 'last', 'price', 'mid', 'value'].some((k) => typeof o[k] === 'number');
+      if (sym && priced && typeof o.ageSec === 'number' && o.ageSec > STALE_SEC) stale.set(sym, Math.round(o.ageSec));
+      else if (sym && priced && typeof o.time === 'number' && o.time > 1e9) {
         const t = o.time > 1e12 ? o.time / 1000 : o.time;
         const age = nowSec - t;
-        if (age > STALE_SEC) stale.set(sym, Math.round(age));
+        if (age > STALE_SEC && age < 400 * 86400) stale.set(sym, Math.round(age));
       }
       // observation time: bars, quotes, events and run ends; not the response's own timestamps of the future
       for (const k of ['time', 'asOf', 'to', 'updatedAt', 'lastTradeTime']) {
@@ -110,7 +115,8 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
     warnings: [...warnings].slice(0, 50),
     ...(assumptions.size ? { assumptions: [...assumptions].slice(0, 20) } : {}),
     ...(unavailable.size ? { unavailable: [...unavailable].slice(0, 30) } : {}),
-    complete: nodes <= MAX_NODES,
+    complete: nodes <= MAX_NODES && unavailable.size === 0,
+    ...(nodes > MAX_NODES ? { scanTruncated: true } : {}),
   };
 }
 

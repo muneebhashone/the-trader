@@ -295,3 +295,20 @@ describe('options book: preview', () => {
     expect(p.error).toMatch(/Insufficient margin/);
   });
 });
+
+describe('options book: proposed legs for what-ifs', () => {
+  it('builds a proposed leg exactly like a held one, and reports what it cannot price', () => {
+    const { book, set, spot } = setup();
+    spot.set('BTCUSDT', 60000);
+    set('BTC-25DEC26-50000-P', 600, 650);
+    book.placeOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
+    const held = book.riskLegs()[0];
+    book.closePosition('BTC-25DEC26-50000-P');
+    const { legs, unpriced } = book.proposedLegs([{ symbol: 'BTC-25DEC26-50000-P', qty: 1 }, { symbol: 'NOT-AN-OPTION', qty: 1 }, { symbol: 'BTC-25DEC26-50000-P', qty: 0 }]);
+    expect(legs).toHaveLength(1);
+    expect({ ...legs[0], symbol: held.symbol }).toEqual(held);
+    expect(legs[0].symbol).toMatch(/proposed/);
+    expect(unpriced).toEqual(['NOT-AN-OPTION', 'BTC-25DEC26-50000-P']);
+    expect(book.positions.size).toBe(0);
+  });
+});

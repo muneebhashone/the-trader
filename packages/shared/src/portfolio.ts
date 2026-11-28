@@ -229,18 +229,22 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     };
     if (var99 > 0 && Math.abs(var99 - var99DeltaOnly) / var99 > 0.2)
       warnings.push(`options make the tail ${var99 > var99DeltaOnly ? 'fatter' : 'thinner'} than delta says: full-revaluation 99% VaR ${var99.toFixed(0)} vs ${var99DeltaOnly.toFixed(0)} delta-only (convexity, net of ${groups.reduce((a, g) => a + g.theta, 0).toFixed(0)}/day of theta)`);
-    const worstVega = Math.min(...optionsOut.vegaStress.map((v) => v.pnl));
-    if (equity > 0 && -worstVega / equity > 0.02)
-      warnings.push(
-        groups.some((g) => !g.coShocked)
-          ? `a 10-point move in implied vol costs ${(-worstVega).toFixed(0)} (${((-worstVega / equity) * 100).toFixed(1)}% of equity); VaR holds vol fixed for ${groups.filter((g) => !g.coShocked).map((g) => g.u).join(', ')}, so for those this is on top`
-          : `what-if: a 10-point move in implied vol from today costs ${(-worstVega).toFixed(0)} (${((-worstVega / equity) * 100).toFixed(1)}% of equity). VaR already moves vol with DVOL history, so this is a separate scenario, not an add-on`,
-      );
+    // a 10-point vol move, per underlying: an add-on where VaR froze IV, a separate what-if where it moved with DVOL
+    const vegaBy = groups.map((g) => ({ u: g.u, frozen: !g.coShocked, cost: -Math.min(vegaStress(g.ls, -0.1), vegaStress(g.ls, 0.1)) }));
+    const addOn = vegaBy.filter((v) => v.frozen && v.cost > 0);
+    const whatIf = vegaBy.filter((v) => !v.frozen && v.cost > 0);
+    const pct = (x: number) => `${((x / equity) * 100).toFixed(1)}% of equity`;
+    const sum = (vs: typeof vegaBy) => vs.reduce((a, v) => a + v.cost, 0);
+    if (equity > 0 && sum(addOn) / equity > 0.02)
+      warnings.push(`a 10-point move in implied vol costs ${sum(addOn).toFixed(0)} (${pct(sum(addOn))}) on ${addOn.map((v) => `${v.u} ${v.cost.toFixed(0)}`).join(', ')}; VaR holds their vol fixed, so this is on top of it`);
+    if (equity > 0 && sum(whatIf) / equity > 0.02)
+      warnings.push(`what-if: a 10-point move in implied vol from today costs ${sum(whatIf).toFixed(0)} (${pct(sum(whatIf))}) on ${whatIf.map((v) => `${v.u} ${v.cost.toFixed(0)}`).join(', ')}; VaR already moves their vol with DVOL history, so this is a separate scenario, not an add-on`);
+    (optionsOut as any).vegaStressByUnderlying = vegaBy.map((v) => ({ underlying: v.u, tenPointCost: v.cost, inVar: v.frozen ? 'no (frozen IV): add on' : 'yes (DVOL): separate what-if' }));
   }
 
   const validation = validateVar(pnl);
   if (validation && validation.recommended === 'fhs' && validation.fhs99 && validation.hs99 && validation.fhs99.varNow > var99 * 1.2)
-    warnings.push(`volatility is running above its 2-year average: the filtered (FHS) 99% VaR is ${validation.fhs99.varNow.toFixed(0)} vs ${var99.toFixed(0)} from plain history, and FHS is the model that passes its backtest`);
+    warnings.push(`volatility is running above its 2-year average: the filtered (FHS) 99% VaR is ${validation.fhs99.varNow.toFixed(0)} vs ${var99.toFixed(0)} from plain history, and FHS ${validation.fhs99.pass ? 'passes' : 'also fails'} its 99% backtest${validation.fhs95 && !validation.fhs95.pass ? ' (and fails at 95%)' : ''}`);
   if (validation && validation.hs99 && !validation.hs99.pass) warnings.push(`plain historical VaR fails its own backtest on this book (${validation.hs99.kupiec.exceptions} breaks of the 99% level in ${validation.hs99.kupiec.n} days, ${validation.hs99.zone}${validation.hs99.christoffersen.pValueInd <= 0.05 ? ', clustered' : ''})`);
   if (equity > 0 && es975 / equity > 0.05) warnings.push(`a bad day (ES 97.5%) costs ${((es975 / equity) * 100).toFixed(1)}% of equity — more than most risk desks allow (2–3%)`);
   for (const c of corr) if (Math.abs(c.rho) >= 0.8 && sgnOf.get(c.a)! * sgnOf.get(c.b)! * Math.sign(c.rho) > 0) warnings.push(`${c.a} and ${c.b} move together (ρ ${c.rho.toFixed(2)}) and are held the same way — that is one bet, sized twice`);

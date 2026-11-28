@@ -29,7 +29,15 @@ if (!accounts) {
   lines.push(`Account ${a?.account.name} (${a?.account.mode}, paper): equity ${usd(s?.equity)}, unrealised ${usd(s?.unrealizedPnl)}, free margin ${usd(s?.freeMargin)}. Rules ${a?.account.settings.rules?.enabled ? 'ON' : 'off'}.`);
   const pos = a?.positions ?? [];
   if (pos.length) lines.push(`Open: ${pos.map((p) => `${p.symbol} ${p.qty > 0 ? 'long' : 'short'} ${Math.abs(p.qty)} (P&L ${usd(p.unrealizedPnl)}${p.sl ? `, SL ${p.sl}` : ', NO STOP'})`).join('; ')}.`);
-  else lines.push('No open positions.');
+  const opt = a?.options;
+  if (opt?.positions?.length) {
+    const g = (opt.greeks ?? []).map((x) => `${x.underlying} Δ ${x.delta.toFixed(2)}, vega ${usd(x.vega)}/pt, theta ${usd(x.theta)}/day`).join('; ');
+    lines.push(`Options: ${opt.positions.map((p) => `${p.qty > 0 ? '+' : ''}${p.qty} ${p.symbol}`).join(', ')} (P&L ${usd(opt.unrealized)}, margin ${usd(opt.margin)}${g ? `; ${g}` : ''}).`);
+  }
+  if (!pos.length && !opt?.positions?.length) lines.push('No open positions.');
+  else if (!pos.length) lines.push('No linear positions.');
+  if (opt && (opt.realizedSinceReset || opt.feesSinceReset)) lines.push(`Options since the last reset: realised ${usd(opt.realizedSinceReset)}, fees ${usd(opt.feesSinceReset)}.`);
+  if (a?.lastReset) lines.push(`Last reset ${a.lastReset.time.slice(0, 16).replace('T', ' ')} UTC (balance before it ${usd(a.lastReset.finalBalance)}): P&L before that is not in today's equity.`);
   if (a?.orders?.length) lines.push(`${a.orders.length} working order(s).`);
 }
 if (health?.feeds?.providers) {
@@ -41,7 +49,7 @@ if (route) lines.push(`Broker bridge: kill switch ${route.killed ? 'ENGAGED' : '
 if (desk?.calls) {
   const open = desk.calls.filter((c) => c.status === 'open');
   const due = open.filter((c) => c.deadline && Date.parse(c.deadline) - Date.now() < 2 * 86400_000);
-  if (open.length) lines.push(`Desk: ${open.length} open call(s)${due.length ? `, ${due.length} due within 48h: ${due.map((c) => c.symbol ?? c.id).join(', ')}` : ''}.${desk.scorecard?.brier != null ? ` Track record: ${desk.scorecard.hits}/${desk.scorecard.resolved} hits, Brier ${desk.scorecard.brier.toFixed(3)}.` : ''}`);
+  if (open.length) lines.push(`Desk: ${open.length} open call(s)${due.length ? `, ${due.length} due within 48h: ${due.map((c) => c.symbol ?? c.id).join(', ')}` : ''}.${desk.scorecard?.brier != null ? ` Track record: ${desk.scorecard.hits}/${desk.scorecard.resolved} hits, Brier ${desk.scorecard.brier.toFixed(3)}${desk.scorecard.resolved < 30 ? ` (only ${desk.scorecard.resolved} resolved: too few to call it skill or its absence)` : ''}.` : ''}`);
 }
 lines.push('Desk skills: /premarket, /research-desk, /risk-officer, /execution, /options-desk, /post-mortem. Every MCP result carries provenance; cite it.');
 process.stdout.write(lines.join('\n') + '\n');

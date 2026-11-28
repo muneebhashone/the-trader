@@ -1,3 +1,4 @@
+import { parseOptionAdds } from '@trader/shared';
 import { PriceAlerts } from './price-alerts.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -222,9 +223,19 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   });
 
   // accounts
+  // each account with its options block and its last reset (a reset restarts the balance: P&L before it is in the
+  // reset row, not in today's equity, and the view says so instead of letting it look like missing money)
+  const accountExtras = (id: string) => {
+    const last = repo.listResets(id)[0];
+    const since = last?.time ?? 0;
+    return {
+      options: derivatives.optionsSummary(id, since),
+      lastReset: last ? { time: new Date(last.time * 1000).toISOString(), finalBalance: last.finalBalance, finalEquity: last.finalEquity, note: 'equity and P&L restart here; what happened before is in the reset row (GET /api/accounts/:id/resets)' } : null,
+    };
+  };
   app.get('/api/accounts', async () => ({
     active: acct(),
-    accounts: repo.listAccounts().map((a) => brokers.view(a.id)),
+    accounts: repo.listAccounts().map((a) => ({ ...brokers.view(a.id), ...accountExtras(a.id) })),
   }));
   app.post('/api/accounts', async (req: any) => {
     const { name, mode = 'live', balance = 10000 } = req.body ?? {};
@@ -364,7 +375,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
 
   // Scenario histories use only the public, key-free providers even when the main hub has broker credentials.
   const scenarioHub = new MarketHub({ noStreams: true, noTradingView: true });
-  registerScenarioRoutes(app, { acct, broker: (id) => brokers.get(id), optionLegs: derivatives.scenarioOptionLegs, optionPositions: derivatives.optionPositions, getCandles: (s, tf, range) => scenarioHub.getCandles(s, tf, range) });
+  registerScenarioRoutes(app, { acct, broker: (id) => brokers.get(id), optionLegs: derivatives.scenarioOptionLegs, proposedOptionLegs: derivatives.proposedOptionLegs, optionPositions: derivatives.optionPositions, getCandles: (s, tf, range) => scenarioHub.getCandles(s, tf, range) });
 
   app.get('/api/events', async (req: any, reply) => {
     const q = req.query ?? {};
@@ -433,11 +444,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const since = req.query.days ? Date.now() / 1000 - Number(req.query.days) * 86400 : undefined;
     const trades = repo.queryTrades({ accountId, run, since, mode: req.query.mode });
     const notes = repo.allNotes();
-    return { accountId, run, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
+    const extras = accountExtras(accountId);
+    const options = extras.options ? { realized: extras.options.realizedSinceReset, fees: extras.options.feesSinceReset, fills: extras.options.fillsSinceReset, openLegs: extras.options.positions.length, unrealized: extras.options.unrealized, note: 'options are not trades in this journal (no R or stops); their realised P&L and fees since the last reset are here and are in the balance' } : null;
+    return { accountId, run, options, lastReset: extras.lastReset, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
   });
 
   // TCA, benchmark, factor attribution, tax lots, crisis stress (analytics-routes.ts)
-  registerAnalyticsRoutes(app, { acct, broker: (id) => brokers.get(id) as any, run: (id) => brokers.run(id), getCandles: (s, tf, r) => hub.getCandles(s, tf, r), optionLegs: (id) => (brokers.get(id).account.mode === 'live' ? derivatives.optionLegs(id) : []) });
+  registerAnalyticsRoutes(app, { acct, broker: (id) => brokers.get(id) as any, run: (id) => brokers.run(id), getCandles: (s, tf, r) => hub.getCandles(s, tf, r), optionLegs: (id) => (brokers.get(id).account.mode === 'live' ? derivatives.optionLegs(id) : []), proposedOptionLegs: (id, extra) => derivatives.proposedOptionLegs(id, extra) });
 
   // portfolio risk of the open book (historical VaR / ES, correlations, worst days); ?add=SYM:usd,… tests a trade
   app.get('/api/risk', async (req: any) => {
@@ -448,7 +461,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       .map((x) => ({ symbol: x.split(':')[0], exposureUsd: Number(x.split(':')[1]) }))
       .filter((x) => x.symbol && Number.isFinite(x.exposureUsd));
     const positions = [...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty }));
-    const legs = b.account.mode === 'live' ? derivatives.optionLegs(b.account.id) : [];
+    const proposed = await derivatives.proposedOptionLegs(b.account.id, parseOptionAdds(req.query.addOptions));
+    const legs = [...(b.account.mode === 'live' ? derivatives.optionLegs(b.account.id) : []), ...proposed.legs];
     // crypto option IVs move with Deribit's DVOL history in the scenarios (free); others stay frozen and say so
     const volIndex: Record<string, Map<number, number>> = {};
     const now = Math.floor(Date.now() / 1000);
@@ -460,7 +474,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
         /* frozen IV, labelled */
       }
     }
-    return bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs, volIndex);
+    const out = await bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs, volIndex);
+    return proposed.unpriced.length || proposed.legs.length ? { ...out, proposedOptions: { priced: proposed.legs.map((l) => l.symbol), unpriced: proposed.unpriced } } : out;
   });
 
   // drawings
