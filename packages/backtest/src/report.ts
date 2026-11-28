@@ -26,6 +26,10 @@ export function formatBacktest(r: BacktestResult): string {
   L.push(`  Return      ${pct(m.totalReturn)}  (CAGR ${pct(m.cagr)})        buy & hold ${pct(m.holdReturn)}`);
   L.push(`  Sharpe      ${num(m.sharpe)}  Sortino ${num(m.sortino)}  Calmar ${num(m.calmar)}   buy & hold Sharpe ${num(m.holdSharpe)}`);
   L.push(`  Max DD      ${pct(m.maxDrawdown)}  (longest underwater ${m.maxDrawdownBars} bars)   buy & hold DD ${pct(m.holdMaxDrawdown)}`);
+  if (m.vsHold) {
+    const b = m.vsHold;
+    L.push(`  vs hold     alpha ${pct(b.alphaAnn)}/yr (t ${num(b.alphaT, 1)})  beta ${num(b.beta)}  tracking error ${pct(b.trackingError)}  IR ${num(b.informationRatio)}  capture up ${num(b.upCapture)} / down ${num(b.downCapture)}`);
+  }
   L.push(`  Vol (ann.)  ${pct(m.annVol)}  Ulcer ${num(m.ulcer * 100, 1)}  Exposure ${pct(m.exposure, 0)}`);
   L.push(`  Trades      ${m.trades}  win ${pct(m.winRate, 0)}  PF ${num(m.profitFactor)}  exp ${usd(m.expectancyUsd)}/trade  ${m.expectancyR !== null ? `${num(m.expectancyR)}R` : ''}`);
   if (m.expectancyRCI) L.push(`              95% CI of expectancy: ${num(m.expectancyRCI.lo)}R … ${num(m.expectancyRCI.hi)}R`);

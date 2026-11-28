@@ -44,6 +44,8 @@ export interface SymbolView {
   readonly qty: number;
   /** current position value as a signed fraction of equity */
   readonly weight: number;
+  /** point-in-time universes: was this symbol in the index at the decision time (always true otherwise) */
+  readonly member: boolean;
 }
 
 export interface PortfolioContext<P extends Params = Params> {
@@ -51,7 +53,7 @@ export interface PortfolioContext<P extends Params = Params> {
   readonly params: P;
   readonly symbols: readonly string[];
   sym(symbol: string): SymbolView;
-  /** all symbols as views */
+  /** all symbols as views — with a point-in-time universe, only the ones that are index members right now */
   all(): SymbolView[];
   readonly equity: number;
   /**
@@ -91,7 +93,15 @@ export interface PortfolioOptions {
   fx?: Record<string, Candle[]>;
   /** USD per unit of a currency the universe itself does not quote (e.g. PKR from the live USDPKR rate) */
   usdRate?: (ccy: string) => number | undefined;
+  /** cash dividends per symbol (per share, quote currency): credited on the ex-date, reinvested in the hold */
+  dividends?: Record<string, { exTime: number; amount: number }[]>;
   onProgress?: (done: number, total: number) => void;
+  /**
+   * Point-in-time universe (e.g. S&P 500 membership history). A strategy only sees, and may only hold, symbols
+   * that were members at each decision time; a holding that leaves the index is sold at its next open, as an
+   * index fund would. The benchmark becomes the equal-weight index of members (with data), not today's list.
+   */
+  membership?: { isMember: (symbol: string, t: number) => boolean; source: string };
 }
 
 export interface PortfolioResult {
@@ -197,6 +207,11 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
       warnings.push(`${s} is quoted in ${i.quote} with no conversion rate in the universe; P&L is converted at the catalog rate.`);
   }
 
+  const pit = opts.membership;
+  const isMember = (s: string, t: number) => !pit || pit.isMember(s, t);
+  let ignoredNonMember = 0;
+  let forcedExits = 0;
+
   // ---- per-symbol cursors and views
   const ptr = new Map(symbols.map((s) => [s, -1])); // index of latest closed bar
   const lastTime = new Map(symbols.map((s) => [s, -Infinity]));
@@ -248,6 +263,9 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
         const p = broker.positions.get(s);
         const eq = broker.summary().equity;
         return p && eq > 0 ? (Math.sign(p.qty) * broker.notionalUsd(insts.get(s)!, p.qty, broker.markPrice(p))) / eq : 0;
+      },
+      get member() {
+        return isMember(s, now);
       },
     });
   }
@@ -328,13 +346,19 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
       if (!v) throw new Error(`unknown symbol ${s}`);
       return v;
     },
-    all: () => symbols.map((s) => views.get(s)!),
+    all: () => (pit ? symbols.filter((s) => isMember(s, now)) : symbols).map((s) => views.get(s)!),
     get equity() {
       return broker.summary().equity;
     },
     target: (weights, o) => {
       const w: Record<string, number> = {};
-      for (const s of symbols) w[s] = Number.isFinite(weights[s]) ? weights[s] : 0;
+      for (const s of symbols) {
+        w[s] = Number.isFinite(weights[s]) ? weights[s] : 0;
+        if (w[s] !== 0 && !isMember(s, now)) {
+          ignoredNonMember++;
+          w[s] = 0; // not in the index at this date: a point-in-time strategy may not buy it
+        }
+      }
       weightsLog.push({ time: now, w });
       if (now < (cfg.tradeFrom || -Infinity)) return;
       for (const s of symbols) {
@@ -369,9 +393,14 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   const equity: EquityPoint[] = [];
   const holdUnits = new Map<string, number>();
   const holdCash = { v: cfg.balance };
+  const divs = new Map(symbols.map((s) => [s, opts.config?.dividends === false ? [] : [...(opts.dividends?.[s] ?? [])].sort((a, b) => a.exTime - b.exTime)]));
+  const divPtr = new Map(symbols.map((s) => [s, 0]));
+  let divCash = 0;
+  let divCount = 0;
   let lastKey: number | undefined;
   const weightSum = new Map(symbols.map((s) => [s, { sum: 0, held: 0 }]));
   const fxPtr = new Map(Object.keys(opts.fx ?? {}).map((k) => [k, -1]));
+  let pitHold: number | undefined;
   for (let ti = 0; ti < times.length; ti++) {
     const t = times[ti];
     now = t;
@@ -386,6 +415,20 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     for (const s of symbols) {
       const i = index.get(s)!.get(t);
       if (i !== undefined) opening.push([s, data[s][i]]);
+    }
+    // ex-dividend before the open: whoever held at the previous close is paid; the hold reinvests
+    for (const [s, c] of opening) {
+      const ds = divs.get(s)!;
+      let k = divPtr.get(s)!;
+      while (k < ds.length && ds[k].exTime <= c.time) {
+        const d = ds[k++];
+        const prev = data[s][Math.max(0, ptr.get(s)!)]?.close;
+        const u = holdUnits.get(s);
+        if (u && prev > 0) holdUnits.set(s, u * (1 + d.amount / prev));
+        const got = broker.applyDividend(s, d.amount, c.time);
+        if (got !== 0) (divCash += got), divCount++;
+      }
+      divPtr.set(s, k);
     }
     // opens first (and their queued orders), then the merged intrabar paths
     for (const [s, c] of opening) tick(s, c.open, t, 'open');
@@ -418,6 +461,30 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
         holdUnits.set(s, alloc / c.close);
       }
     }
+    // a holding that dropped out of the index is sold at its next open, rebalance day or not
+    if (pit)
+      for (const s of broker.positions.keys())
+        if (!isMember(s, now) && !queues.get(s)!.length) {
+          forcedExits++;
+          ctx.exit(s);
+        }
+    if (pit && t >= cfg.tradeFrom) {
+      // benchmark: equal-weight index of the members that traded at t, rebalanced every bar, no costs
+      let sum = 0;
+      let k = 0;
+      for (const [s, c] of opening) {
+        const i = index.get(s)!.get(t)!;
+        if (i > 0 && isMember(s, t)) {
+          const prev = data[s][i - 1].close;
+          if (prev > 0) {
+            sum += c.close / prev - 1;
+            k++;
+          }
+        }
+      }
+      if (pitHold === undefined) pitHold = cfg.balance;
+      else if (k) pitHold *= 1 + sum / k;
+    }
     const key = periodKey(now, rebalance);
     const anyReady = symbols.some((s) => views.get(s)!.ready);
     if (anyReady && (rebalance === 'bar' || key !== lastKey)) {
@@ -438,7 +505,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
           ws.held++;
         }
       }
-      equity.push({ time: t, equity: sm.equity, hold, exposure: sm.equity > 0 ? gross / sm.equity : 0 });
+      equity.push({ time: t, equity: sm.equity, hold: pit ? (pitHold ?? cfg.balance) : hold, exposure: sm.equity > 0 ? gross / sm.equity : 0 });
     }
     if (opts.onProgress && ti % 500 === 0) opts.onProgress(ti, times.length);
   }
@@ -462,7 +529,12 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     return { symbol: s, pnl: ts.reduce((a, t) => a + t.pnl, 0), trades: ts.length, avgWeight: ws.held ? ws.sum / ws.held : 0, exposure: ws.held / nTimes };
   });
   const missing = symbols.filter((s) => data[s][0].time > t0 + 30 * 86400);
-  if (missing.length) warnings.push(`History starts later for ${missing.join(', ')}: they join the universe when their data begins (survivorship: the universe is today's list, not the list as it was).`);
+  if (opts.dividends && Object.keys(opts.dividends).length) warnings.push(`Total return: ${divCount} dividend payment(s), ${divCash >= 0 ? '+' : ''}$${divCash.toFixed(2)} before tax; the equal-weight hold reinvests them.`);
+  if (pit) {
+    warnings.push(`Point-in-time universe (${pit.source}): only index members at each date could be held; the benchmark is the equal-weight index of members with data.`);
+    if (forcedExits) warnings.push(`${forcedExits} holding(s) were sold because they left the index.`);
+    if (ignoredNonMember) warnings.push(`${ignoredNonMember} target weight(s) on non-members were ignored.`);
+  } else if (missing.length) warnings.push(`History starts later for ${missing.join(', ')}: they join the universe when their data begins (survivorship: the universe is today's list, not the list as it was).`);
   else warnings.push("Survivorship: the universe is the list you chose today. Delisted losers are missing, which flatters any backtest of 'the index'.");
   return {
     strategy: strategy.name,

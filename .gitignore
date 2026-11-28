@@ -12,3 +12,8 @@ bridge/coach-inbox/**/*.json
 .verify/
 .claude/settings.local.json
 *.tsbuildinfo
+.claude/worktrees/
+
+data/cache/
+data/ticks/
+data/universes/

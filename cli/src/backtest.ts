@@ -25,11 +25,15 @@ import {
   walkForward,
   warmupBars,
 } from '@trader/backtest';
-import { historicalFinancing } from '@trader/data';
+import { dividendsFor, historicalFinancing } from '@trader/data';
 import { type Candle, resolveInstrument, tfSeconds } from '@trader/shared';
 import { conversionSeries, tradedInstrument } from '@trader/backtest';
 const asTraded = (s: string, flags: Flags) => tradedInstrument(s, { perp: !!flags.perp });
 import { STRATEGY_DIR } from '../../apps/server/src/paths.ts';
+import * as repo from '../../apps/server/src/repo.ts';
+import { priorTrials, recordTrials } from '../../apps/server/src/trials-ledger.ts';
+import { MAX_TICK_DAYS, ticksFor } from '../../apps/server/src/ticks-store.ts';
+import type { TickTape } from '@trader/shared';
 
 export { STRATEGY_DIR };
 
@@ -38,11 +42,15 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
   strategies                    Built-in and your own strategies (./strategies/*.ts) with their parameters
   backtest <STRATEGY> <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--set k=v,k=v]
            [--risk 0.01] [--balance 10000] [--leverage L] [--spread X] [--slippage off|realistic|harsh]
-           [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--no-impact] [--perp]
-           [--trades N] [--audit] [--csv file]
+           [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--no-impact] [--no-dividends] [--perp] [--calibrated]
+           [--ticks [DAYS]] [--queue F|off] [--trades N] [--audit] [--csv file]
                                 Full report: return, CAGR, Sharpe/Sortino/Calmar, drawdown, PSR, bootstrap CI of
                                 expectancy, Monte Carlo of drawdown and ruin, buy-and-hold benchmark, warnings.
                                 --magnify walks each bar with real lower-timeframe bars (resolves stop-vs-target).
+                                --ticks walks the last DAYS (default 7, max 90) of bars print by print from the free
+                                Binance trade archive (crypto; cached in data/ticks): stop/target order is data, and
+                                resting limits use a queue model (--queue F: queue ahead = F × level depth inferred
+                                from the previous bar's prints, default 1; off = trade-through rule on prints).
                                 --audit re-runs on truncated history to prove the strategy does not see the future.
                                 Financing uses real history where it is free: Bybit funding prints (--perp crypto),
                                 FRED policy-rate carry (FX), Fed-funds-linked margin rates (stocks).
@@ -101,6 +109,14 @@ function parseTime(s: string | boolean | undefined): number | undefined {
   return Math.floor(t / 1000);
 }
 
+function queueOf(flags: Flags): number | false | undefined {
+  if (flags.queue === undefined || flags.queue === true) return undefined;
+  if (flags.queue === 'off') return false;
+  const f = Number(flags.queue);
+  if (!(f >= 0)) throw new Error('--queue takes a factor ≥ 0 or off');
+  return f;
+}
+
 function configFrom(flags: Flags): BacktestConfig {
   const fill = flags.fill as BacktestConfig['fill'] | undefined;
   if (fill && fill !== 'next_open' && fill !== 'close') throw new Error('--fill must be next_open or close');
@@ -116,6 +132,8 @@ function configFrom(flags: Flags): BacktestConfig {
     fill,
     financing: !flags['no-financing'],
     impact: !flags['no-impact'],
+    // costs fitted from real broker fills (`trader calibrate --apply`)
+    calibration: flags.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined,
   };
 }
 
@@ -127,7 +145,9 @@ async function financingFor(fetch: CandleFetcher, symbol: string, candles: Candl
 `);
   const inst = flags['no-financing'] ? undefined : asTraded(symbol, flags);
   const h = inst ? await historicalFinancing(inst, from, to).catch(() => null) : null;
-  return { inst, financing: h ?? undefined, fx };
+  // total return: cash dividends on the ex-date (stocks / ETFs; Yahoo, free)
+  const dividends = flags['no-dividends'] ? [] : await dividendsFor(resolveInstrument(symbol), from, to + 86400);
+  return { inst, financing: h ?? undefined, fx, dividends };
 }
 
 async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Flags) {
@@ -145,7 +165,19 @@ async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Fla
     const covered = magnifier.length ? (magnifier[magnifier.length - 1].time - Math.max(magnifier[0].time, candles[0].time)) / (candles[candles.length - 1].time - candles[0].time) : 0;
     if (covered < 0.9) process.stderr.write(`note: ${mtf} history covers ~${Math.round(covered * 100)}% of the range; uncovered bars use the default intrabar path\n`);
   }
-  return { candles, sources, magnifier };
+  let ticks: TickTape | undefined;
+  if (flags.ticks) {
+    const days = flags.ticks === true ? 7 : Number(flags.ticks);
+    if (!(days >= 1 && days <= MAX_TICK_DAYS)) throw new Error(`--ticks takes 1–${MAX_TICK_DAYS} days`);
+    const end = candles[candles.length - 1].time + tfSeconds(tf);
+    const start = Math.max(candles[0].time, end - days * 86400);
+    const r = await ticksFor(symbol, start, end, (d, i, n, cached) => !flags.json && process.stderr.write(`\r  ticks ${d} (${i}/${n}${cached ? ', cached' : ''})   `));
+    if (!flags.json) process.stderr.write('\n');
+    if (r.missing.length) process.stderr.write(`note: no archive yet for ${r.missing.join(', ')} (published the morning after, UTC) — those bars use the bar path\n`);
+    process.stderr.write(`tick replay: ${r.tape.length.toLocaleString()} print steps over ${r.days.length} day(s)\n`);
+    ticks = r.tape;
+  }
+  return { candles, sources, magnifier, ticks };
 }
 
 function writeCsv(file: string, r: BacktestResult) {
@@ -178,13 +210,13 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const [name, symbol, tf = '1d'] = pos;
       if (!name || !symbol) throw new Error('usage: backtest <STRATEGY> <SYMBOL> <tf>  (see `strategies`)');
       const strategy = await findStrategy(name, STRATEGY_DIR);
-      const { candles, sources, magnifier } = await data(fetch(), symbol, tf, flags);
+      const { candles, sources, magnifier, ticks } = await data(fetch(), symbol, tf, flags);
       const inst = resolveInstrument(symbol);
       const params = parseSet(flags.set);
       const unknown = Object.keys(params).filter((k) => !(k in strategy.params));
       if (unknown.length) throw new Error(`unknown parameter(s) ${unknown.join(', ')} for ${strategy.name}`);
       const fin = await financingFor(fetch(), symbol, candles, flags);
-      const opts = { symbol: inst.symbol, tf, params, inst: fin.inst, financing: fin.financing, fx: fin.fx, config: { ...configFrom(flags), magnifier } };
+      const opts = { symbol: inst.symbol, tf, params, inst: fin.inst, financing: fin.financing, fx: fin.fx, dividends: fin.dividends, config: { ...configFrom(flags), magnifier, ticks, queueFactor: queueOf(flags) } };
       const r = runBacktest(candles, strategy, opts);
       const audit = flags.audit ? lookaheadAudit(candles, strategy, opts) : undefined;
       if (flags.csv && flags.csv !== true) writeCsv(String(flags.csv), r);
@@ -216,7 +248,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const [name, symbol, tf = '1d'] = pos;
       if (!name || !symbol) throw new Error(`usage: ${cmd} <STRATEGY> <SYMBOL> <tf>`);
       const strategy = await findStrategy(name, STRATEGY_DIR);
-      const { candles, sources, magnifier } = await data(fetch(), symbol, tf, flags);
+      const { candles, sources, magnifier, ticks } = await data(fetch(), symbol, tf, flags);
       const inst = resolveInstrument(symbol);
       const fixed = parseSet(flags.set);
       let space: SearchSpace = gridFromSpecs(strategy, flags.only && flags.only !== true ? String(flags.only).split(',') : undefined, fixed);
@@ -232,8 +264,9 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
         inst: fin.inst,
         financing: fin.financing,
         fx: fin.fx,
+        dividends: fin.dividends,
         params: { ...defaultParams(strategy), ...fixed },
-        config: { ...configFrom(flags), magnifier },
+        config: { ...configFrom(flags), magnifier, ticks, queueFactor: queueOf(flags) },
         space,
         objective,
         minTrades: num(flags, 'min-trades') ?? 30,
@@ -244,8 +277,12 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
         },
       };
       process.stderr.write(`${candles.length} bars from ${sources.join(', ')}; ${size} parameter sets${size > maxTrials ? ` (sampling ${maxTrials})` : ''}; warm-up ${warmupBars(strategy, opts.params)} bars\n`);
+      const range: [number, number] = [candles[0].time, candles[candles.length - 1].time];
+      const prior = priorTrials([inst.symbol], tf, ...range);
+      if (prior.runs) process.stderr.write(`ledger: ${prior.stats.n} trials in ${prior.runs} earlier run(s) on this data (${prior.strategies.join(', ')}) — the deflation counts them (see \`trader trials\`)\n`);
       if (cmd === 'optimize') {
-        const o = optimize(candles, strategy, opts);
+        const o = optimize(candles, strategy, { ...opts, priorTrials: prior.stats });
+        recordTrials([inst.symbol], tf, strategy.name, 'optimize', ...range, o.trialStats);
         process.stderr.write('\n');
         return (
           out({ ...o, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, signals: undefined } : null, trials: o.trials.slice(0, num(flags, 'top') ?? 50) }, () => {
@@ -256,9 +293,21 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
         );
       }
       const w = walkForward(candles, strategy, { ...opts, folds: num(flags, 'folds') ?? 5, oosFraction: num(flags, 'oos') ?? 0.25, anchored: !!flags.anchored });
+      recordTrials([inst.symbol], tf, strategy.name, 'walkforward', ...range, w.trialStats);
       process.stderr.write('\n');
       return (out(w, () => console.log(formatWalkForward(w))), true);
     }
   }
   return false;
+}
+
+/** Run one backtest from CLI-style arguments (used by `attribution --backtest`). */
+export async function backtestFromArgs(pos: string[], flags: Flags, fetch: CandleFetcher): Promise<BacktestResult> {
+  const [name, symbol, tf = '1d'] = pos;
+  if (!name || !symbol) throw new Error('usage: --backtest <STRATEGY> <SYMBOL> [tf]');
+  const strategy = await findStrategy(name, STRATEGY_DIR);
+  const { candles } = await data(fetch, symbol, tf, flags);
+  const inst = resolveInstrument(symbol);
+  const fin = await financingFor(fetch, symbol, candles, flags);
+  return runBacktest(candles, strategy, { symbol: inst.symbol, tf, params: parseSet(flags.set), inst: fin.inst, financing: fin.financing, fx: fin.fx, dividends: fin.dividends, config: configFrom(flags) });
 }

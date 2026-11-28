@@ -1,0 +1,45 @@
+/**
+ * Multiple-testing ledger, persisted. Every optimisation and walk-forward is recorded against its dataset
+ * (symbols + timeframe); the next run on overlapping data deflates its winner against every trial ever run
+ * there — across strategies, because trying a second strategy on the same chart is still searching.
+ */
+import { type TrialStats, datasetKey, priorFromLedger } from '@trader/backtest';
+import * as repo from './repo.ts';
+
+export function priorTrials(symbols: string[], tf: string, from: number, to: number): { stats: TrialStats; runs: number; strategies: string[]; key: string } {
+  const key = datasetKey(symbols, tf);
+  try {
+    return { ...priorFromLedger(repo.trialsFor(key), key, from, to), key };
+  } catch {
+    // no DB (e.g. a read-only checkout): deflate against this run only, never fail the run
+    return { stats: { n: 0, sum: 0, sumSq: 0 }, runs: 0, strategies: [], key };
+  }
+}
+
+export function recordTrials(symbols: string[], tf: string, strategy: string, kind: string, from: number, to: number, stats: TrialStats | undefined) {
+  if (!stats || stats.n <= 0) return;
+  try {
+    repo.addTrials({ key: datasetKey(symbols, tf), strategy, kind, from, to, n: stats.n, sum: stats.sum, sumSq: stats.sumSq, time: Date.now() / 1000 });
+  } catch {
+    /* ledger is best effort */
+  }
+}
+
+/** The whole ledger grouped by dataset, for `trader trials` and /api/trials. */
+export function trialsSummary() {
+  const rows = repo.trialsFor();
+  const by = new Map<string, { key: string; runs: number; trials: number; strategies: Map<string, number>; from: number; to: number; last: number }>();
+  for (const r of rows) {
+    const g = by.get(r.key) ?? { key: r.key, runs: 0, trials: 0, strategies: new Map(), from: r.from, to: r.to, last: r.time };
+    g.runs++;
+    g.trials += r.n;
+    g.strategies.set(r.strategy, (g.strategies.get(r.strategy) ?? 0) + r.n);
+    g.from = Math.min(g.from, r.from);
+    g.to = Math.max(g.to, r.to);
+    g.last = Math.max(g.last, r.time);
+    by.set(r.key, g);
+  }
+  return [...by.values()]
+    .sort((a, b) => b.last - a.last)
+    .map((g) => ({ ...g, strategies: Object.fromEntries(g.strategies) }));
+}

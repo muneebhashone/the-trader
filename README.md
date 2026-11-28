@@ -45,12 +45,25 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - Realistic costs: spread, slippage, fees, swap/funding, margin call and liquidation.
 - **Market impact grows with size**, using the square-root law: impact = σ_daily × √(order ÷ average daily volume). An order above 10% of a day's volume is refused, because no real venue would fill it at one price.
 - **TWAP / VWAP execution algos** (Order panel → *Execution*, or `trader algo`): work a big order over minutes or hours in slices. VWAP follows the intraday volume curve. A limit price skips slices that would pay more. Each algo reports its average price against the arrival price, which is the implementation shortfall in basis points.
-- **Broker bridge** (Account → Settings, `trader route`): connects to Alpaca for US stocks and crypto, and to OANDA for FX and spot metals. **Shadow mode** mirrors every paper fill to the broker's *paper* account and logs both prices, which audits how realistic the simulator is. Real-money endpoints need `TRADER_ROUTE_LIVE=1` and are never used by shadow mode.
+- **Broker bridge** (Account → Settings, `trader route`): connects to Alpaca for US stocks and crypto, and to OANDA for FX and spot metals. **Shadow mode** mirrors every paper fill to the broker's *paper* account and logs both prices, which audits how realistic the simulator is. Real-money endpoints need `TRADER_ROUTE_LIVE=1` and are never used by shadow mode. The gap is measured against **each venue's own mid**, so a price difference between venues (Binance BTC/USDT vs Alpaca BTC/USD) is not counted as execution cost.
+- **Order management for routed orders** (the same panel, `trader route …`):
+  - **Pre-route limits:** symbol allow-list, max order / position / daily notional in USD, a price collar around the last quote, and a maximum quote age. A refused order says which limit it hit (`route limits --max-order-usd 2000`).
+  - **Kill switch:** `route kill` cancels every open order at every broker and blocks new ones until `route rearm`. The state survives a restart.
+  - **Streamed order state:** Alpaca `trade_updates` and the OANDA transaction stream, reconnecting by themselves.
+  - **Reconciliation** every 15 minutes: broker positions against the baseline plus our own streamed fills. Breaks raise an alert, the coin Alpaca keeps as its crypto fee is shown separately as dust, and broker orders we did not send are flagged (`route reconcile`, `--adopt` to take the broker's book as the new baseline).
+  - **Idempotent submission:** every order carries a client id. If a request times out, the order is looked up by that id at the broker instead of being sent twice.
+  - **Append-only audit log** of every request and response (`route audit`); SQLite triggers refuse edits and deletes.
+  - **Alerts** to free channels: a webhook, ntfy or Telegram (`TRADER_ALERT_WEBHOOK`, `TRADER_NTFY_TOPIC`, `TRADER_TELEGRAM_TOKEN` + `TRADER_TELEGRAM_CHAT`; `trader alerts test`).
+- **Cost calibration** (`trader calibrate`): fits each market's extra slippage from the shadow log, with a bootstrap 95% CI. A value is recommended only with at least 20 samples and a CI that excludes zero; `--apply` makes the paper broker use it, and `backtest --calibrated` makes a backtest use it.
+- **Forward test** (bottom panel → *Runs*, `trader run start donchian-breakout BTCUSDT 1h`): a Lab strategy runs **unchanged** on live data. On every closed bar the ordinary backtest re-runs and a paper account is moved to the position the backtest holds. `trader run drift <id>` compares the live result with the backtest of the same bars: return gap, tracking error, trades matched and entry slippage. Add `--shadow` to mirror its fills to the broker's paper account too.
 
 **Strategy Lab: backtest, optimise, walk-forward** (top bar → *Lab*, or the CLI)
 - Every backtest fill goes through **the same broker as the paper account**, so a backtest pays the same spread, fees, slippage, swaps and stop-outs. There is no second, friendlier cost model.
 - No lookahead by construction. A strategy sees bars up to the one that just closed, and its orders fill at the **next bar's open**. A stop the next bar gaps through fills at the gap.
 - **Bar magnifier:** walk each bar with real lower-timeframe bars, so when a bar touches both your stop and your target, real data decides which came first. Without it, the backtest counts those bars and warns you.
+- **Tick replay (crypto):** `--ticks 14` walks the last 14 days of bars print by print from the free Binance trade archive (checksum-verified, cached in `data/ticks`). Stop-vs-target order is data, not an assumption; bars rebuilt from the prints match the exchange's bars exactly (`trader ticks BTCUSDT`). Resting limits then use a **queue model**: the order fills only after the volume traded at its price exceeds the size queued ahead of it (`--queue F`: F × the level depth inferred from the previous bar's prints) plus its own size; a print through the price fills it at once.
+- **Point-in-time S&P 500:** `portfolio equal-weight @sp500-pit:60 1d --from 2008-01-01` trades only names that were in the index on each date (membership history from fja05680/sp500, MIT) and sells a holding the day it leaves. Members with no free price history (delisted or renamed) are listed, and the report shows what fraction of member-days had data.
+- **Multiple-testing ledger:** every optimise and walk-forward is recorded per dataset. The next optimisation on overlapping data deflates its winner against **all** trials ever run there, across strategies (`trader trials`).
 - **Trade-through limit fills** by default: a resting limit needs price to trade beyond it, because at exactly your price you would be queued and often missed.
 - The report covers return, CAGR, Sharpe, Sortino, Calmar, drawdown and its duration, and exposure. Alongside them:
   - the **Probabilistic Sharpe Ratio**: the chance the true Sharpe is above 0
@@ -61,6 +74,7 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - **Optimiser:** grid search with the **Deflated Sharpe Ratio**, which asks whether the winner beats the best of N worthless tries. It also gives a **plateau score**: do neighbouring settings work too, or is the winner a lone spike? A score heatmap shows which.
 - **Walk-forward:** tune on one window, trade the next unseen one, repeat, and stitch only the unseen results. It reports efficiency and parameter churn. This is where most strategies die, and the Lab says so.
 - **Lookahead audit:** re-runs the strategy on truncated history and checks custom indicators for repainting.
+- **Total return:** stock and ETF backtests credit each cash dividend on its ex-date (and charge it to shorts), and the buy-and-hold benchmark reinvests it. Dividends come from Yahoo, which is free and goes back decades; `--no-dividends` gives the price-only result.
 - **Historical financing:** a backtest pays the swap, funding or margin interest that applied *at that time*, not today's. Perps (`--perp`) pay the real 8-hourly funding history from Bybit. FX carry comes from the central-bank policy rates of 13 currencies (FRED). Stock margin interest follows the Fed funds rate.
 - **Portfolio backtests** (Lab → *Portfolio*, `trader portfolio`): run one strategy across a whole universe on **one shared account**, with the same broker, margin and costs. Built-in universes are `@crypto`, `@sectors`, `@assets`, `@allweather`, `@megacaps`, `@fx`, `@kse100` and `@kse_liquid`, or give your own list. The built-in strategies are equal weight, cross-sectional momentum, risk parity and a trend portfolio. The result shows equity against an equal-weight hold of the same universe, each symbol's contribution, and the latest weights. Optimise and walk-forward work on portfolios too, with the same luck deflation. A survivorship warning reminds you that a list chosen today hides the losers that were delisted.
 - Seven built-in published systems: buy-and-hold, SMA cross, Donchian/Turtle, Connors RSI(2), Bollinger reversion, MACD trend, and trend pullback. Write your own in `strategies/*.ts`; `strategies/example-breakout.ts` documents the API.
@@ -84,6 +98,13 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - It shows the book's historical 1-day VaR (95/99%), expected shortfall (97.5%), the correlation matrix, each position's share of the tail loss, and the worst real days replayed against today's positions.
 - `--add BTCUSDT:3000` tests a trade before you place it. The output warns when two positions are really one bet.
 - In the app it is the **Risk** tab under the chart, with a what-if box.
+- **Crisis stress test** (Risk tab, `trader risk --stress`): today's book replayed through the 2008 crisis, the 2015 China devaluation, the Covid crash, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes. Instruments that didn't exist yet use a labelled proxy (an alt-coin → BTC, a stock → its sector ETF or SPY).
+
+**Pro analytics** (Stats tab, or the CLI)
+- **Transaction-cost analysis** (`trader tca`): every fill's implementation shortfall against the arrival price, split into delay, half-spread, impact and fees, by symbol, size vs daily volume, order type, maker/taker and hour. The report also covers algo shortfalls and the shadow gap between simulated and real broker fills.
+- **Versus the market** (`trader benchmark`): alpha with its t-stat, beta, tracking error, information ratio, and up/down capture against SPY, BTC or any symbol. Every backtest reports the same against its own buy-and-hold.
+- **Factor attribution** (`trader attribution`, `--backtest STRATEGY SYMBOL`): a Fama–French 5-factor + momentum regression on Ken French's free daily data, with Newey–West t-stats. It shows how much of a return is cheap market, size, value or momentum exposure, and whether any alpha is left.
+- **Tax lots** (`trader tax`): FIFO, LIFO or HIFO lot matching, short- vs long-term gains, and US wash sales, with the disallowed loss carried into the replacement shares. PSX CGT is under `--jurisdiction psx`.
 
 **Bar Replay**
 - Pick a date, hide the future, and trade candle by candle on a separate Replay account.
@@ -115,6 +136,14 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
   - PSX (Pakistan Stock Exchange): KSE-100, ALLSHR, KSE30 and the other indices plus the day's trades, volume and value, from the data portal snapshot.
   Nothing is estimated: a failed feed reports its error instead of a number.
 - **"What applies to me"** filter: set your capital band and the markets you trade, and the library hides the edges you structurally cannot reach (prime brokerage, IPO allocation, institutional basis trades) instead of wasting your attention.
+
+**Options & futures** (top bar *Options*, or `Ctrl K` → *Options & futures*)
+- Live option chains with bid/ask, IV and open interest: Deribit for BTC, ETH, SOL and XRP; Yahoo for any US stock or ETF. Yahoo's IVs are re-solved from the mid using the trailing dividend yield.
+- IV smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure, and a vol surface.
+- Futures curves with basis and annualised carry: Deribit futures and perpetual, and exchange contract months for oil, gas, metals, grains, index, bond and FX futures. Stale prints are flagged.
+- Payoff builder: add legs from the chain with + / −, see P&L at expiry and on any date, net greeks, breakevens and max profit/loss, then paper-trade the whole structure.
+- Paper options on your account: longs are paid in full, shorts carry CBOE / Deribit-style margin with spread offsets, and expiry settles automatically (crypto in cash; stock options deliver 100 shares). Early exercise of American options is not modelled.
+- CLI: `trader options BTC`, `trader smile SPY`, `trader surface ETH`, `trader curve CL`, `trader payoff "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C"`, `trader option-order …`, `trader option-book`.
 
 **Accounts**
 - $10,000 start. Resets are logged so blow-ups stay visible.
@@ -165,7 +194,15 @@ npm run -s trader -- universes
 npm run -s trader -- portfolio xs-momentum @crypto 1d --from 2021-01-01 --audit
 npm run -s trader -- portfolio-walkforward risk-parity @allweather 1d --from 2008-01-01
 npm run -s trader -- algo BTCUSDT buy 2 --style vwap --minutes 60
-npm run -s trader -- route status   # Alpaca / OANDA paper connection
+npm run -s trader -- route status   # Alpaca / OANDA paper connection, limits, streams, kill switch
+npm run -s trader -- route reconcile
+npm run -s trader -- calibrate      # fitted slippage per market, with a CI
+npm run -s trader -- run start sma-cross BTCUSDT 15m --set fast=10,slow=30
+npm run -s trader -- run drift <id>
+npm run -s trader -- tca           # what your fills really cost
+npm run -s trader -- attribution --backtest donchian-breakout SPY 1d --from 2005-01-01
+npm run -s trader -- tax --method hifo
+npm run -s trader -- risk --stress --hypothetical --equity 25000 --add BTCUSDT:5000,SPY:10000
 ```
 
 ## Folders

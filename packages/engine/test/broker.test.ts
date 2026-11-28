@@ -660,3 +660,37 @@ describe('execution algos', () => {
     expect(() => br.placeAlgo({ symbol: 'AAPL', side: 'buy', qty: 500, style: 'twap', durationSec: 3600, slices: 10 })).not.toThrow();
   });
 });
+
+describe('fitted calibration', () => {
+  it('adds the fitted adverse bps for that market only, and never in slippage off', () => {
+    const run = (slippage: 'off' | 'realistic', cal?: Record<string, number>) => {
+      const { b } = makeBroker({ balance: 1e6, slippage });
+      b.account.settings.calibration = cal as any;
+      b.onQuote(q('BTCUSDT', 50000, 50010));
+      b.onQuote(q('EURUSD', 1.1, 1.1001));
+      const c = b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.01 }).avgFillPrice!;
+      const f = b.placeOrder({ symbol: 'EURUSD', side: 'sell', type: 'market', qty: 1000 }).avgFillPrice!;
+      return { c, f };
+    };
+    const base = run('realistic');
+    const cal = run('realistic', { crypto: 10 });
+    expect(cal.c).toBeCloseTo(base.c * 1.001, 1);
+    expect(cal.f).toBe(base.f);
+    expect(run('off', { crypto: 10 }).c).toBe(run('off').c);
+  });
+});
+
+describe('fills carry quote context for TCA', () => {
+  it('records arrival mid, fill mid and quoted spread', () => {
+    const { b, events } = makeBroker();
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    // a resting limit placed now (arrival mid 50005), filled later when the market trades through it
+    b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'limit', price: 49900, qty: 0.1 });
+    b.onQuote(q('BTCUSDT', 49880, 49890, 60));
+    const f = events.filter((e) => e.type === 'fill').map((e) => (e as any).fill).at(-1);
+    expect(f.arrivalMid).toBe(50005);
+    expect(f.mid).toBe(49885);
+    expect(f.spread).toBe(10);
+    expect(f.orderType).toBe('limit');
+  });
+});
