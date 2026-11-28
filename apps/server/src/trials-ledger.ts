@@ -8,13 +8,14 @@ import * as repo from './repo.ts';
 import { allStrategies, allPortfolioStrategies } from '@trader/backtest';
 import { STRATEGY_DIRS } from './paths.ts';
 
-export function priorTrials(symbols: string[], tf: string, from: number, to: number): { stats: TrialStats; runs: number; strategies: string[]; key: string } {
+export function priorTrials(symbols: string[], tf: string, from: number, to: number, strategy?: string): { hypothesisStats: TrialStats; stats: TrialStats; runs: number; strategies: string[]; key: string } {
   const key = datasetKey(symbols, tf);
   try {
-    return { ...priorFromLedger(repo.trialsFor(key), key, from, to), key };
+    const rows = repo.trialsFor(key);
+    return { ...priorFromLedger(rows, key, from, to), hypothesisStats: priorFromLedger(strategy ? rows.filter(r => r.strategy === strategy) : [], key, from, to).stats, key };
   } catch {
     // no DB (e.g. a read-only checkout): deflate against this run only, never fail the run
-    return { stats: { n: 0, sum: 0, sumSq: 0 }, runs: 0, strategies: [], key };
+    return { hypothesisStats: { n: 0, sum: 0, sumSq: 0 }, stats: { n: 0, sum: 0, sumSq: 0 }, runs: 0, strategies: [], key };
   }
 }
 
@@ -45,5 +46,5 @@ export async function trialsSummary() {
   }
   return [...by.values()]
     .sort((a, b) => b.last - a.last)
-    .map((g) => ({ ...g, strategies: Object.fromEntries(g.strategies), strategySources: Object.fromEntries([...g.strategies.keys()].map(name => [name, loaded.has(name) ? 'loaded' : 'not loaded'])) }));
+    .map((g) => ({ ...g, deskN: g.trials, hypotheses: [...g.strategies].map(([strategy, trials]) => ({ strategy, dataset: g.key, trials })), strategies: Object.fromEntries(g.strategies), strategySources: Object.fromEntries([...g.strategies.keys()].map(name => [name, loaded.has(name) ? 'loaded' : 'not loaded'])) }));
 }

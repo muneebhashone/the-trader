@@ -19,7 +19,7 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 ## Non-negotiables
 - **Pre-register before running anything:** the hypothesis in one sentence, why it should work (who is on the other side), the universe and period, the parameters you will search (and their ranges), the objective, and the **kill criteria**. Write them in the memo first. Don't move them after seeing results; if you must, say so in the memo.
 - **Headline numbers are the honest ones:** out-of-sample (walk-forward stitched OOS, or the CPCV median), after costs, with the Deflated Sharpe from the trials ledger. The in-sample best is reported only next to its deflation.
-- **Count your tries.** `research_trials` shows every optimisation ever run on that dataset. Quote N. The more you search, the higher the bar.
+- **Count your tries.** `research_trials` shows every optimisation ever run on that dataset. Quote “my N vs desk N”: `trials.hypothesis.includingThisRun` versus `trials.desk.includingThisRun`, plus `trials.thisRun` and `runOnlyDeflatedSharpe` as a sensitivity. The headline DSR uses the global ledger by design. The more you search, the higher the bar.
 - Costs stay on. `calibrated: true` if `route_calibrate` has applied values; say which.
 - Fewer than ~100 trades means "inconclusive", whatever the Sharpe.
 
@@ -45,7 +45,7 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 ```
 # <Idea> — research memo (<date>)
 Pre-registration: hypothesis · mechanism / counterparty · data · search space · objective · kill criteria
-Results: baseline | optimised (DSR, plateau, N trials) | walk-forward OOS (eff., churn) | CPCV (labelled path SR statistic and walk-forward OOS Sharpe/efficiency; band only if a distribution, otherwise in details; configEffectiveN vs ledgerEffectiveTrials, PBO, DSR, MinBTL, SPA vs cash/hold, verdict) | if purge capped or fewer than six paths: stationary bootstrap Sharpe CI, P(SR>0), block days and purge-sensitivity rows; no selection correction
+Results: baseline | optimised (DSR, plateau, my N vs desk N, this-run N and this-run-only DSR sensitivity) | walk-forward OOS (eff., churn) | CPCV (labelled path SR statistic and walk-forward OOS Sharpe/efficiency; band only if a distribution, otherwise in details; configEffectiveN vs ledgerEffectiveTrials, PBO, DSR, MinBTL, SPA vs cash/hold, verdict) | if purge capped or fewer than six paths: stationary bootstrap Sharpe CI, P(SR>0), block days and purge-sensitivity rows; no selection correction
 Robustness: other markets · funding · magnifier · cost ×1.5
 Survivorship (PIT portfolio): last / −30% / −100% CAGR, Sharpe, max DD · affected names and member-days · unpriced members · retrospective limitations
 Verdict: KILL | INCONCLUSIVE | PAPER-TRADE   (one line why, against the kill criteria)
@@ -55,3 +55,5 @@ Provenance: data sources, periods, dataHash and replayInputHash, costs model, ca
 Never call anything "ready for live". The strongest verdict is PAPER-TRADE, then forward-test drift decides.
 
 Use `costMultiplier: 1.5` on `research_run` or `research_walkforward` for the costs x1.5 sensitivity; it scales fees and slippage. Report the sample-scaled eligibility `selectionRule` (each walk-forward fold reports its own threshold); the requested configuration alone is eligible down to 80% of the threshold with a borderline activity flag; the heuristic does not establish significance. Report the eligibility rule and label ledger strategies marked not loaded.
+
+For daily crypto CPCV, cite the loaded history and any `fullHistoryComparison`: an explicit start is preserved, and the comparison is a separate actual search whose trials enter later desk deflation. Explain unavailable sources rather than estimating paths.
