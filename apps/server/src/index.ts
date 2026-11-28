@@ -339,7 +339,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     return { ok: true };
   });
 
-  registerDerivatives(app, { brokers, hub, bus, acct });
+  const derivatives = registerDerivatives(app, { brokers, hub, bus, acct });
 
   // execution algos (TWAP / VWAP)
   app.post('/api/algos', async (req: any) => {
@@ -407,7 +407,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       .map((x) => ({ symbol: x.split(':')[0], exposureUsd: Number(x.split(':')[1]) }))
       .filter((x) => x.symbol && Number.isFinite(x.exposureUsd));
     const positions = [...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty }));
-    return bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r));
+    const legs = b.account.mode === 'live' ? derivatives.optionLegs(b.account.id) : [];
+    return bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs);
   });
 
   // drawings

@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest';
+import { type OptionRiskLeg, legDelta, legPnl, portfolioRisk, vegaStress } from '../src/index.ts';
+
+const DAY = 86400;
+function history(n: number, seed = 3, vol = 0.03) {
+  let s = seed;
+  const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+  let p = 50000;
+  return Array.from({ length: n }, (_, i) => {
+    // fat-ish tails: a few big days
+    const z = (rnd() - 0.5) * 2 * vol * (rnd() < 0.05 ? 4 : 1);
+    p *= 1 + z;
+    return { time: 1_700_000_000 + i * DAY, open: p, high: p, low: p, close: p, volume: 1 };
+  });
+}
+const leg = (o: Partial<OptionRiskLeg>): OptionRiskLeg => ({ symbol: 'BTC-X', underlying: 'BTCUSDT', type: 'call', strike: 50000, T: 30 / 365, units: 1, S: 50000, sigma: 0.6, r: 0, style: 'crypto', ...o });
+
+describe('options in VaR (full revaluation)', () => {
+  it('a deep in-the-money call behaves like the underlying', () => {
+    const l = leg({ strike: 10000 });
+    expect(legDelta(l)).toBeCloseTo(1, 2);
+    expect(legPnl(l, 0.05)).toBeCloseTo(2500, -1);
+  });
+
+  it('a short straddle: delta says flat, full revaluation finds the tail', () => {
+    const h = history(400);
+    const legs = [leg({ symbol: 'C', type: 'call', units: -2 }), leg({ symbol: 'P', type: 'put', units: -2 })];
+    const r = portfolioRisk([], { BTCUSDT: h }, 100_000, legs);
+    expect(r.options).not.toBeNull();
+    expect(Math.abs(r.options!.groups[0].delta)).toBeLessThan(0.2); // ATM straddle ≈ delta-neutral
+    expect(r.options!.var99DeltaOnly).toBeLessThan(r.var99 * 0.3); // delta badly understates it
+    expect(r.var99).toBeGreaterThan(1000);
+    expect(r.warnings.join(' ')).toMatch(/fatter than delta says/);
+    expect(r.positions.map((p) => p.symbol)).toEqual(['BTCUSDT options']);
+  });
+
+  it('a long call cannot lose more than its premium on any scenario', () => {
+    const h = history(400, 9, 0.08);
+    const l = leg({ units: 3, T: 2 / 365 });
+    const r = portfolioRisk([], { BTCUSDT: h }, 100_000, [l]);
+    expect(-r.options!.groups[0].worst).toBeLessThanOrEqual(r.options!.groups[0].value + 1e-6);
+  });
+
+  it('a covered call is less risky than the stock alone, and the hedge shows in the book', () => {
+    const h = history(400);
+    const stock = portfolioRisk([{ symbol: 'BTCUSDT', exposureUsd: 50000 }], { BTCUSDT: h }, 100_000);
+    const covered = portfolioRisk([{ symbol: 'BTCUSDT', exposureUsd: 50000 }], { BTCUSDT: h }, 100_000, [leg({ units: -1, strike: 52000 })]);
+    expect(covered.var95).toBeLessThan(stock.var95);
+    expect(covered.netExposure).toBeLessThan(stock.netExposure);
+  });
+
+  it('vega stress: long options gain when vol rises, short lose; linear books are unchanged', () => {
+    expect(vegaStress([leg({ units: 1 })], 0.1)).toBeGreaterThan(0);
+    expect(vegaStress([leg({ units: -1 })], 0.1)).toBeLessThan(0);
+    const r = portfolioRisk([{ symbol: 'BTCUSDT', exposureUsd: 10000 }], { BTCUSDT: history(300) }, 100_000);
+    expect(r.options).toBeNull();
+  });
+
+  it('American equity puts are priced with early exercise (worth at least intrinsic)', () => {
+    const l = leg({ underlying: 'SPY', style: 'equity', type: 'put', strike: 700, S: 500, r: 0.05, sigma: 0.2, T: 0.5 });
+    expect(legPnl(l, 0)).toBeGreaterThan(-1); // one day of decay on a deep ITM American put is ~0
+    expect(legPnl(l, -0.01)).toBeCloseTo(5, 0); // and it moves 1:1 with the stock
+  });
+});

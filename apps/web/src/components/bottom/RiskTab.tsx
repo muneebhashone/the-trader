@@ -90,6 +90,12 @@ export function RiskTab() {
           {r.var99Fhs !== null && <> · FHS VaR 99% {fmtUsd(r.var99Fhs)} ({pct(r.var99Fhs)})</>}
         </div>
       )}
+      {r.options && (
+        <div className="mx-3 mb-2 text-[11px]" style={{ color: 'var(--muted)' }} title={`Options are repriced on every historical day: ${r.options.method}. Implied vol is held fixed inside VaR, so vega is shown as a separate stress.`}>
+          Options: {r.options.legs} leg(s), full revaluation · delta-only VaR 99% would be {fmtUsd(r.options.var99DeltaOnly)} · vega stress{' '}
+          {r.options.vegaStress.map((v) => `${v.volPoints > 0 ? '+' : ''}${v.volPoints}pt ${fmtUsd(v.pnl)}`).join(' / ')}
+        </div>
+      )}
       {r.warnings.length > 0 && (
         <div className="mx-3 mb-2 rounded p-2" style={{ background: 'var(--warn-soft)' }}>
           {r.warnings.map((w) => (

@@ -9,6 +9,7 @@ import type { Candle } from './types.ts';
 import { correlation, quantile } from './quant.ts';
 import { fixedQuoteUsd, resolveInstrument } from './instruments.ts';
 import { type VarValidation, validateVar } from './varbacktest.ts';
+import { type OptionRiskLeg, legDelta, legGamma, legPnl, legValue, vegaStress } from './option-risk.ts';
 
 export interface RiskPosition {
   symbol: string;
@@ -44,6 +45,20 @@ export interface PortfolioRisk {
   diversification: number | null;
   worstDays: { time: number; pnl: number; drivers: { symbol: string; pnl: number }[] }[];
   /**
+   * Option positions, when the book has any. They enter VaR by full revaluation on each historical day (not by
+   * delta). The delta-only VaR is shown beside it (the gap is gamma), and vega as a separate stress because
+   * implied vol is held fixed in the scenarios. In `positions` each underlying's options appear as
+   * "<underlying> options" with their delta-equivalent exposure.
+   */
+  options: {
+    method: string;
+    legs: number;
+    groups: { underlying: string; legs: number; value: number; delta: number; gamma: number; deltaUsd: number; standaloneVar95: number; standaloneVar95DeltaOnly: number; worst: number }[];
+    var95DeltaOnly: number;
+    var99DeltaOnly: number;
+    vegaStress: { volPoints: number; pnl: number }[];
+  } | null;
+  /**
    * The VaR model, backtested on this book's hypothetical P&L (rolling 250-day window): Kupiec coverage,
    * Christoffersen clustering and the Basel zone, for historical simulation and EWMA-filtered HS.
    */
@@ -67,49 +82,72 @@ export function dailyReturns(candles: Candle[]): Map<number, number> {
   return out;
 }
 
-export function portfolioRisk(positions: RiskPosition[], history: Record<string, Candle[]>, equity: number): PortfolioRisk {
+export function portfolioRisk(positions: RiskPosition[], history: Record<string, Candle[]>, equity: number, options: OptionRiskLeg[] = []): PortfolioRisk {
   const warnings: string[] = [];
   const live = positions.filter((p) => p.exposureUsd !== 0 && history[p.symbol]?.length);
   for (const p of positions) if (!history[p.symbol]?.length) warnings.push(`${p.symbol}: no daily history, left out`);
-  const rets = new Map(live.map((p) => [p.symbol, dailyReturns(history[p.symbol])]));
+  const legs = options.filter((l) => l.units !== 0 && history[l.underlying]?.length);
+  for (const l of options) if (!history[l.underlying]?.length) warnings.push(`${l.symbol}: no daily history for ${l.underlying}, option left out`);
+  const optUnders = [...new Set(legs.map((l) => l.underlying))];
+  const factors = [...new Set([...live.map((p) => p.symbol), ...optUnders])];
+  const rets = new Map(factors.map((s) => [s, dailyReturns(history[s])]));
   // align on days where every instrument traded (stocks skip weekends; crypto does not)
   let days: number[] = [];
-  if (live.length) {
-    days = [...rets.get(live[0].symbol)!.keys()].filter((d) => live.every((p) => rets.get(p.symbol)!.has(d))).sort((a, b) => a - b);
+  if (factors.length) days = [...rets.get(factors[0])!.keys()].filter((d) => factors.every((s) => rets.get(s)!.has(d))).sort((x, y) => x - y);
+  if (factors.length && days.length < 60) warnings.push(`only ${days.length} common trading days — the tail estimates are unreliable`);
+  const series = new Map(factors.map((s) => [s, days.map((d) => rets.get(s)!.get(d)!)]));
+
+  // components of the book's P&L: each linear position, then one options group per underlying (full revaluation)
+  interface Comp {
+    symbol: string;
+    exposureUsd: number;
+    ret: number[];
+    pnl: number[];
   }
-  if (live.length && days.length < 60) warnings.push(`only ${days.length} common trading days — the tail estimates are unreliable`);
-  const series = new Map(live.map((p) => [p.symbol, days.map((d) => rets.get(p.symbol)!.get(d)!)]));
-  const pnl = days.map((_, k) => live.reduce((a, p) => a + p.exposureUsd * series.get(p.symbol)![k], 0));
-  const losses = pnl.map((x) => -x).sort((a, b) => a - b);
+  const comps: Comp[] = live.map((p) => ({ symbol: p.symbol, exposureUsd: p.exposureUsd, ret: series.get(p.symbol)!, pnl: series.get(p.symbol)!.map((r) => p.exposureUsd * r) }));
+  const groups = optUnders.map((u) => {
+    const ls = legs.filter((l) => l.underlying === u);
+    const r = series.get(u)!;
+    const S = ls[0].S;
+    const delta = ls.reduce((x, l) => x + legDelta(l), 0);
+    const gamma = ls.reduce((x, l) => x + legGamma(l), 0);
+    const value = ls.reduce((x, l) => x + l.units * legValue(l, l.S, l.T, l.sigma), 0);
+    const pnl = r.map((x) => ls.reduce((acc, l) => acc + legPnl(l, x), 0));
+    return { u, ls, S, delta, gamma, value, pnl, deltaPnl: r.map((x) => delta * S * x), r };
+  });
+  for (const g of groups) comps.push({ symbol: `${g.u} options`, exposureUsd: g.delta * g.S, ret: g.r, pnl: g.pnl });
+
+  const pnl = days.map((_, k) => comps.reduce((a, c) => a + c.pnl[k], 0));
+  const tailVar = (xs: number[], q: number) => (xs.length ? Math.max(0, quantile(xs.map((x) => -x).sort((x, y) => x - y), q)) : 0);
+  const losses = pnl.map((x) => -x).sort((x, y) => x - y);
   const var95 = losses.length ? Math.max(0, quantile(losses, 0.95)) : 0;
   const var99 = losses.length ? Math.max(0, quantile(losses, 0.99)) : 0;
   const cut = losses.length ? quantile(losses, 0.975) : 0;
   const tailIdx = pnl.map((x, k) => ({ x, k })).filter((o) => -o.x >= cut - 1e-12).map((o) => o.k);
   const es975 = tailIdx.length ? -tailIdx.reduce((a, k) => a + pnl[k], 0) / tailIdx.length : 0;
-  const mean = pnl.length ? pnl.reduce((a, b) => a + b, 0) / pnl.length : 0;
+  const mean = pnl.length ? pnl.reduce((a, x) => a + x, 0) / pnl.length : 0;
   const sd = pnl.length > 1 ? Math.sqrt(pnl.reduce((a, x) => a + (x - mean) ** 2, 0) / (pnl.length - 1)) : 0;
-  const gross = live.reduce((a, p) => a + Math.abs(p.exposureUsd), 0);
-  const net = live.reduce((a, p) => a + p.exposureUsd, 0);
+  const gross = comps.reduce((a, c) => a + Math.abs(c.exposureUsd), 0);
+  const net = comps.reduce((a, c) => a + c.exposureUsd, 0);
   const annFactor = Math.sqrt(252);
 
-  const posOut = live.map((p) => {
-    const r = series.get(p.symbol)!;
-    const m = r.reduce((a, b) => a + b, 0) / Math.max(1, r.length);
+  const posOut = comps.map((c) => {
+    const r = c.ret;
+    const m = r.reduce((a, x) => a + x, 0) / Math.max(1, r.length);
     const s = r.length > 1 ? Math.sqrt(r.reduce((a, x) => a + (x - m) ** 2, 0) / (r.length - 1)) : 0;
-    const own = r.map((x) => -p.exposureUsd * x).sort((a, b) => a - b);
-    const tailShare = tailIdx.length && es975 !== 0 ? -tailIdx.reduce((a, k) => a + p.exposureUsd * r[k], 0) / tailIdx.length / es975 : 0;
+    const tailShare = tailIdx.length && es975 !== 0 ? -tailIdx.reduce((a, k) => a + c.pnl[k], 0) / tailIdx.length / es975 : 0;
     return {
-      symbol: p.symbol,
-      exposureUsd: p.exposureUsd,
-      weight: gross > 0 ? Math.abs(p.exposureUsd) / gross : 0,
+      symbol: c.symbol,
+      exposureUsd: c.exposureUsd,
+      weight: gross > 0 ? Math.abs(c.exposureUsd) / gross : 0,
       volAnn: s * annFactor,
-      standaloneVar95: own.length ? Math.max(0, quantile(own, 0.95)) : 0,
+      standaloneVar95: tailVar(c.pnl, 0.95),
       esContribution: tailShare,
     };
   });
   const corr: PortfolioRisk['correlations'] = [];
-  for (let i = 0; i < live.length; i++)
-    for (let j = i + 1; j < live.length; j++) corr.push({ a: live[i].symbol, b: live[j].symbol, rho: correlation(series.get(live[i].symbol)!, series.get(live[j].symbol)!) });
+  for (let i = 0; i < comps.length; i++)
+    for (let j = i + 1; j < comps.length; j++) corr.push({ a: comps[i].symbol, b: comps[j].symbol, rho: correlation(comps[i].ret, comps[j].ret) });
   corr.sort((x, y) => Math.abs(y.rho) - Math.abs(x.rho));
   const sumStandalone = posOut.reduce((a, p) => a + p.standaloneVar95, 0);
   const worst = pnl
@@ -119,8 +157,39 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     .map(({ x, k }) => ({
       time: days[k] * DAY,
       pnl: x,
-      drivers: live.map((p) => ({ symbol: p.symbol, pnl: p.exposureUsd * series.get(p.symbol)![k] })).sort((a, b) => a.pnl - b.pnl),
+      drivers: comps.map((c) => ({ symbol: c.symbol, pnl: c.pnl[k] })).sort((a, b) => a.pnl - b.pnl),
     }));
+
+  let optionsOut: PortfolioRisk['options'] = null;
+  if (groups.length) {
+    const linear = comps.filter((c) => !c.symbol.endsWith(' options'));
+    const deltaBook = days.map((_, k) => linear.reduce((a, c) => a + c.pnl[k], 0) + groups.reduce((a, g) => a + g.deltaPnl[k], 0));
+    const var99DeltaOnly = tailVar(deltaBook, 0.99);
+    optionsOut = {
+      method: "full revaluation (BSM on the forward for crypto, BAW American for equity) at S(1+r), one day on, implied vol held at today's (sticky strike)",
+      legs: legs.length,
+      groups: groups.map((g) => ({
+        underlying: g.u,
+        legs: g.ls.length,
+        value: g.value,
+        delta: g.delta,
+        gamma: g.gamma,
+        deltaUsd: g.delta * g.S,
+        standaloneVar95: tailVar(g.pnl, 0.95),
+        standaloneVar95DeltaOnly: tailVar(g.deltaPnl, 0.95),
+        worst: g.pnl.length ? Math.min(...g.pnl) : 0,
+      })),
+      var95DeltaOnly: tailVar(deltaBook, 0.95),
+      var99DeltaOnly,
+      vegaStress: [-0.1, -0.05, 0.05, 0.1].map((dVol) => ({ volPoints: Math.round(dVol * 100), pnl: vegaStress(legs, dVol) })),
+    };
+    if (var99 > 0 && Math.abs(var99 - var99DeltaOnly) / var99 > 0.2)
+      warnings.push(`options make the tail ${var99 > var99DeltaOnly ? 'fatter' : 'thinner'} than delta says: full-revaluation 99% VaR ${var99.toFixed(0)} vs ${var99DeltaOnly.toFixed(0)} delta-only (the gap is gamma)`);
+    const worstVega = Math.min(...optionsOut.vegaStress.map((v) => v.pnl));
+    if (equity > 0 && -worstVega / equity > 0.02)
+      warnings.push(`a 10-point move in implied vol costs ${(-worstVega).toFixed(0)} (${((-worstVega / equity) * 100).toFixed(1)}% of equity); VaR holds vol fixed, so this is on top`);
+  }
+
   const validation = validateVar(pnl);
   if (validation && validation.recommended === 'fhs' && validation.fhs99 && validation.hs99 && validation.fhs99.varNow > var99 * 1.2)
     warnings.push(`volatility is running above its 2-year average: the filtered (FHS) 99% VaR is ${validation.fhs99.varNow.toFixed(0)} vs ${var99.toFixed(0)} from plain history, and FHS is the model that passes its backtest`);
@@ -128,7 +197,7 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
   if (equity > 0 && es975 / equity > 0.05) warnings.push(`a bad day (ES 97.5%) costs ${((es975 / equity) * 100).toFixed(1)}% of equity — more than most risk desks allow (2–3%)`);
   for (const c of corr) if (Math.abs(c.rho) >= 0.8 && Math.sign(posOut.find((p) => p.symbol === c.a)!.exposureUsd) * Math.sign(posOut.find((p) => p.symbol === c.b)!.exposureUsd) * Math.sign(c.rho) > 0) warnings.push(`${c.a} and ${c.b} move together (ρ ${c.rho.toFixed(2)}) and are held the same way — that is one bet, sized twice`);
   const top = posOut.reduce((m, p) => (p.esContribution > (m?.esContribution ?? -Infinity) ? p : m), undefined as (typeof posOut)[number] | undefined);
-  if (top && live.length > 1 && top.esContribution > 0.6) warnings.push(`${top.symbol} drives ${(top.esContribution * 100).toFixed(0)}% of the tail risk`);
+  if (top && comps.length > 1 && top.esContribution > 0.6) warnings.push(`${top.symbol} drives ${(top.esContribution * 100).toFixed(0)}% of the tail risk`);
   return {
     days: days.length,
     from: days.length ? days[0] * DAY : 0,
@@ -144,6 +213,7 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     correlations: corr,
     diversification: var95 > 0 ? sumStandalone / var95 : null,
     worstDays: worst,
+    options: optionsOut,
     validation,
     var95Fhs: validation?.fhs95?.varNow ?? null,
     var99Fhs: validation?.fhs99?.varNow ?? null,
@@ -172,7 +242,7 @@ export async function usdPer(ccy: string, fetch: Fetch): Promise<number> {
   throw new Error(`no USD rate for ${ccy}`);
 }
 
-export async function bookRisk(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: Fetch, days = 500): Promise<PortfolioRisk> {
+export async function bookRisk(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: Fetch, days = 500, options: OptionRiskLeg[] = []): Promise<PortfolioRisk> {
   const history: Record<string, Candle[]> = {};
   const book: RiskPosition[] = [];
   for (const p of positions) {
@@ -189,6 +259,13 @@ export async function bookRisk(positions: { symbol: string; qty: number }[], ext
     if (have) have.exposureUsd += x.exposureUsd;
     else book.push({ symbol: inst.symbol, exposureUsd: x.exposureUsd });
   }
-  return portfolioRisk(book, history, equity);
+  for (const l of options) {
+    try {
+      history[l.underlying] ??= (await fetch(l.underlying, '1d', { limit: days + 1 })).candles;
+    } catch {
+      /* reported as "no daily history" */
+    }
+  }
+  return portfolioRisk(book, history, equity, options);
 }
 

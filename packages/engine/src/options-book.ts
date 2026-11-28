@@ -14,7 +14,7 @@
  * in-the-money option (≥ $0.01) is exercised or assigned into the stock through `broker.deliver`, at the strike.
  * Short equity calls may be assigned before an ex-dividend date when dividend data is available.
  */
-import { isMarketOpen, type OptionContract, type OptionQuote, type Side, americanPrice, earlyExerciseOptimal, bsm, nakedMargin, parseOption, yearsTo } from '@trader/shared';
+import { isMarketOpen, type OptionContract, type OptionRiskLeg, type OptionQuote, type Side, americanPrice, earlyExerciseOptimal, bsm, nakedMargin, parseOption, yearsTo } from '@trader/shared';
 import type { Broker } from './broker.ts';
 import { OrderError } from './broker.ts';
 
@@ -233,6 +233,21 @@ export class OptionsBook {
     const minAtExpiry = Math.min(...[0, ...ps.map((p) => p.contract.strike)].map(value));
     const markValue = ps.reduce((a, p) => a + units(p) * this.mark(p.contract), 0);
     return Math.max(0, Math.min(naive, markValue - minAtExpiry));
+  }
+
+  /** The legs for the book's VaR (full revaluation in packages/shared/src/option-risk.ts): today's spot, IV and time. */
+  riskLegs(): OptionRiskLeg[] {
+    const now = this.broker.now();
+    const out: OptionRiskLeg[] = [];
+    for (const p of this.positions.values()) {
+      const c = p.contract;
+      const q = this.market.quote(c.symbol);
+      const S = q?.underlyingPrice ?? this.spotOf(c);
+      if (!S || Math.abs(p.qty) < EPS) continue;
+      const crypto = c.style === 'crypto';
+      out.push({ symbol: c.symbol, underlying: c.underlying, type: c.type, strike: c.strike, T: yearsTo(c.expiry, now), units: p.qty * c.multiplier, S, sigma: q?.markIv ?? this.o.fallbackVol, r: crypto ? 0 : this.o.rate, style: crypto ? 'crypto' : 'equity' });
+    }
+    return out;
   }
 
   /** Book greeks per underlying (delta/gamma in units of underlying, vega per vol point, theta per day, USD). */

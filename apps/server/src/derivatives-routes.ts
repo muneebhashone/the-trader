@@ -194,4 +194,7 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     d.brokers.markDirty(id);
     return { order };
   });
+
+  /** option legs of an account for the book's VaR (none when the account has never traded options) */
+  return { optionLegs: (accountId: string) => (books.has(accountId) || repo.kvGet<OptionsState | null>(`options:${accountId}`, null)?.positions?.length ? bookFor(accountId).riskLegs() : []) };
 }
