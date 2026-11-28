@@ -12,6 +12,7 @@ import {
   atr,
   computeIndicator,
   computeReadiness,
+  psxCapitalGainsTax,
   computeStats,
   ema,
   rsi,
@@ -34,6 +35,7 @@ import { loadEdges } from '../../apps/server/src/content.ts';
 import { edgeData } from '../../apps/server/src/edgedata.ts';
 import { deskSnapshot, saveResolutions } from '../../apps/server/src/desk.ts';
 import { BACKTEST_HELP, backtestCommand } from './backtest.ts';
+import { PORTFOLIO_HELP, portfolioCommand } from './portfolio.ts';
 import { bookRisk, parseAdds, printRisk } from './risk.ts';
 
 const PORT = Number(process.env.PORT ?? 4317);
@@ -185,6 +187,7 @@ const HELP = `the-trader CLI (coach tools)
   paths                         Where everything lives
 
 ${BACKTEST_HELP}
+${PORTFOLIO_HELP}
 
 Add --json to any command for raw JSON. Accounts: --account <id|name|replay>.`;
 
@@ -282,7 +285,8 @@ async function main() {
       const notes = repo.allNotes();
       const s = computeStats(trades, a.startingBalance, (id) => notes.get(id)?.setup);
       const { equityCurve, ...rest } = s;
-      return out({ account: a.name, run: a.run, balance: a.balance, ...rest, equityCurvePoints: equityCurve.length }, () => {
+      const psxTax = psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx', !flags['non-filer']);
+      return out({ account: a.name, run: a.run, balance: a.balance, ...rest, psxTax, equityCurvePoints: equityCurve.length }, () => {
         console.log(`Account ${a.name} (${a.mode}) run ${a.run} — balance ${fmtUsd(a.balance)} (start ${fmtUsd(a.startingBalance)})`);
         console.log(`Trades ${s.trades}  W/L ${s.wins}/${s.losses}  win rate ${fmtPct(s.winRate, 1)}  net ${fmtUsd(s.netPnl, true)}  fees ${fmtUsd(s.fees)}  swap ${fmtUsd(s.swap)}`);
         console.log(`Avg win ${fmtUsd(s.avgWin)}  avg loss ${fmtUsd(s.avgLoss)}  PF ${s.profitFactor?.toFixed(2) ?? '—'}  expectancy ${fmtUsd(s.expectancy, true)}/trade  avg R ${s.avgR?.toFixed(2) ?? '—'} (${s.tradesWithR} with stops)`);
@@ -292,6 +296,12 @@ async function main() {
         table(s.bySymbol.map((g) => ({ symbol: g.key, trades: g.trades, win: fmtPct(g.winRate, 0), net: fmtUsd(g.netPnl, true), avgR: g.avgR?.toFixed(2) ?? '' })));
         console.log('\nBy setup:');
         table(s.bySetup.map((g) => ({ setup: g.key, trades: g.trades, win: fmtPct(g.winRate, 0), net: fmtUsd(g.netPnl, true), avgR: g.avgR?.toFixed(2) ?? '' })));
+        if (psxTax) {
+          console.log(`
+PSX after capital gains tax: P&L ${fmtUsd(psxTax.pnl, true)} − CGT ${fmtUsd(psxTax.tax)} = ${fmtUsd(psxTax.afterTax, true)}`);
+          table(psxTax.years.map((y) => ({ 'tax year': y.year, gains: fmtUsd(y.gains), losses: fmtUsd(y.losses), 'b/f loss used': fmtUsd(y.lossUsed), taxable: fmtUsd(y.taxable), tax: fmtUsd(y.tax), 'c/f loss': fmtUsd(y.carryForward) })));
+          console.log(psxTax.note);
+        }
       });
     }
 
@@ -835,6 +845,7 @@ ${r.next}`);
 
     default:
       if (await backtestCommand(cmd, pos, flags, () => (sym, tf, range) => hub().getCandles(sym, tf, range), out)) return;
+      if (await portfolioCommand(cmd, pos, flags, () => (sym, tf, range) => hub().getCandles(sym, tf, range), out)) return;
       console.error(`unknown command "${cmd}"\n`);
       console.log(HELP);
       process.exitCode = 1;

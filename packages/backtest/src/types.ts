@@ -132,6 +132,8 @@ export interface BacktestConfig {
   closeAtEnd?: boolean;
   /** skip the per-trade Monte Carlo and bootstrap (faster, used inside the optimiser) */
   fast?: boolean;
+  /** square-root market impact on taker fills for stocks/crypto, from causal 20-day ADV and volatility (default true) */
+  impact?: boolean;
 }
 
 export interface EquityPoint {
@@ -195,7 +197,7 @@ export interface BacktestResult {
   tf: string;
   from: number;
   to: number;
-  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread'>> & { spread: number; magnifier: boolean };
+  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread'>> & { spread: number; magnifier: boolean; financingSource?: string };
   metrics: BacktestMetrics;
   trades: BacktestTrade[];
   equity: EquityPoint[];

@@ -27,8 +27,11 @@ const WD: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri
 /**
  * PSX exchange holidays (weekdays only). Source: PSX holiday calendar notice of 20 Jan 2026
  * (psx.com.pk/psx/exchange/general/calendar-holidays), with Eid Milad-un-Nabi moved to 26 Aug by the
- * PSX notice of 20 Aug 2026. Islamic dates are moon-dependent and PSX can add ad-hoc closures; add
- * 2027 when PSX publishes it (usually late December).
+ * PSX notice of 20 Aug 2026. Islamic dates are moon-dependent and PSX can add ad-hoc closures.
+ *
+ * 2027: PSX publishes its calendar in January. Until then the fixed national days are certain and the
+ * Islamic ones are astronomical estimates for Karachi (see PSX_HOLIDAYS_ESTIMATED); replace them with
+ * the PSX notice when it is out.
  */
 export const PSX_HOLIDAYS = new Set<string>([
   '2026-02-05', // Kashmir Day
@@ -44,7 +47,37 @@ export const PSX_HOLIDAYS = new Set<string>([
   '2026-08-26', // Eid Milad-un-Nabi
   '2026-11-09', // Iqbal Day
   '2026-12-25', // Quaid Day
+  '2027-02-05', // Kashmir Day (Fri)
+  '2027-03-05', // Juma-tul-Wida (estimate)
+  '2027-03-10', // Eid-ul-Fitr (estimate)
+  '2027-03-11', // Eid-ul-Fitr (estimate)
+  '2027-03-12', // Eid-ul-Fitr (estimate)
+  '2027-03-23', // Pakistan Day (Tue)
+  '2027-05-17', // Eid-ul-Azha (estimate)
+  '2027-05-18', // Eid-ul-Azha (estimate)
+  '2027-05-19', // Eid-ul-Azha (estimate)
+  '2027-05-28', // Youm-e-Takbeer (Fri)
+  '2027-06-15', // Ashura (estimate)
+  '2027-06-16', // Ashura (estimate)
+  '2027-11-09', // Iqbal Day (Tue)
 ]);
+
+/** 2027 dates above that are moon-sighting estimates, not a PSX notice. */
+export const PSX_HOLIDAYS_ESTIMATED = new Set<string>(['2027-03-05', '2027-03-10', '2027-03-11', '2027-03-12', '2027-05-17', '2027-05-18', '2027-05-19', '2027-06-15', '2027-06-16']);
+
+/**
+ * Ramadan, when PSX trades shorter hours (notice PSX/N-209, 18 Feb 2026): Mon–Thu 09:17–13:30,
+ * Fri 09:17–12:30, pre-open 09:00–09:17. 1447 is confirmed (first fast 19 Feb, last 20 Mar 2026);
+ * 1448 is an astronomical estimate.
+ */
+export const PSX_RAMADAN: { from: string; to: string; estimated?: boolean }[] = [
+  { from: '2026-02-19', to: '2026-03-20' },
+  { from: '2027-02-08', to: '2027-03-09', estimated: true },
+];
+
+export function isPsxRamadan(date: string): boolean {
+  return PSX_RAMADAN.some((r) => date >= r.from && date <= r.to);
+}
 
 export interface ZonedParts {
   year: number;
@@ -142,11 +175,16 @@ export function marketPhase(session: SessionKind, tSec: number): MarketPhase {
     // PSX regular market, continuous trading (psx.com.pk trading hours, checked Nov 2026):
     //   Mon–Thu 09:32–15:30; Friday 09:17–12:00 and 14:32–16:30 (Juma break), Asia/Karachi.
     // The pre-open auctions (09:15–09:30, Fri 09:00–09:15 / 14:15–14:30) read as 'pre'.
-    // Ramadan hours (shorter, moon-dependent) are not modelled.
+    // Ramadan: 09:17–13:30 (Fri 12:30), pre-open from 09:00.
     const k = zonedParts(tSec, KHI);
     if (k.weekday === 0 || k.weekday === 6 || PSX_HOLIDAYS.has(ymd(k))) return 'closed';
     const km = k.hour * 60 + k.minute;
     const at = (h: number, m: number) => h * 60 + m;
+    if (isPsxRamadan(ymd(k))) {
+      if (km >= at(9, 17) && km < (k.weekday === 5 ? at(12, 30) : at(13, 30))) return 'open';
+      if (km >= at(9, 0) && km < at(9, 17)) return 'pre';
+      return 'closed';
+    }
     if (k.weekday === 5) {
       if ((km >= at(9, 17) && km < at(12, 0)) || (km >= at(14, 32) && km < at(16, 30))) return 'open';
       if ((km >= at(9, 0) && km < at(9, 17)) || (km >= at(14, 15) && km < at(14, 32))) return 'pre';
@@ -209,11 +247,14 @@ export function dayOrderExpiry(session: SessionKind, tSec: number): number {
   if (session === 'cbot_grains') return nextDaily(tSec, 13, 20, CHI, [1, 2, 3, 4, 5]);
   if (session === 'ice_softs') return nextDaily(tSec, 13, 30, NY, [1, 2, 3, 4, 5]);
   if (session === 'psx') {
-    // the session close: 15:30 Mon–Thu, 16:30 Friday; skips weekends and PSX holidays
+    // the session close: 15:30 Mon–Thu, 16:30 Friday (Ramadan 13:30 / 12:30); skips weekends and holidays
     let t = tSec;
     for (let i = 0; i < 15; i++) {
       const k = zonedParts(t, KHI);
-      const close = zonedToUtc(k.year, k.month, k.day, k.weekday === 5 ? 16 : 15, 30, KHI);
+      const ram = isPsxRamadan(ymd(k));
+      const close = ram
+        ? zonedToUtc(k.year, k.month, k.day, k.weekday === 5 ? 12 : 13, 30, KHI)
+        : zonedToUtc(k.year, k.month, k.day, k.weekday === 5 ? 16 : 15, 30, KHI);
       if (close > tSec && k.weekday !== 0 && k.weekday !== 6 && !PSX_HOLIDAYS.has(ymd(k))) return close;
       t = zonedToUtc(k.year, k.month, k.day, 12, 0, KHI) + 86400;
     }

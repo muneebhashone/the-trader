@@ -10,7 +10,14 @@
  */
 import { type Candle, deflatedSharpe, expectedMaxSharpe, moments } from '@trader/shared';
 import { defaultParams, runBacktest, type RunOptions, warmupBars } from './engine.ts';
-import type { BacktestMetrics, BacktestResult, Params, Strategy } from './types.ts';
+import { type PortfolioOptions, type PortfolioResult, type PortfolioStrategy, runPortfolioBacktest } from './portfolio.ts';
+import type { BacktestMetrics, BacktestResult, EquityPoint, ParamSpec, Params, Strategy } from './types.ts';
+
+/** anything with metrics and an equity curve: a single-symbol or a portfolio result */
+interface Scored {
+  metrics: BacktestMetrics;
+  equity: EquityPoint[];
+}
 
 export type Objective = 'sharpe' | 'sortino' | 'return' | 'calmar' | 'expectancy' | 'profit_factor';
 
@@ -38,7 +45,7 @@ export interface SearchSpace {
 }
 
 /** Grid from each parameter's min/max/step (fixed parameters stay at `fixed` or their default). */
-export function gridFromSpecs(s: Strategy<any>, only?: string[], fixed: Params = {}): SearchSpace {
+export function gridFromSpecs(s: { params: Record<string, ParamSpec> }, only?: string[], fixed: Params = {}): SearchSpace {
   const space: SearchSpace = {};
   for (const [k, spec] of Object.entries(s.params)) {
     if (k in fixed) {
@@ -102,13 +109,13 @@ export interface OptimizeOptions extends RunOptions {
   seed?: number;
 }
 
-export interface OptimizeResult {
+export interface OptimizeResult<R extends Scored = BacktestResult> {
   objective: Objective;
   trials: Trial[];
   tested: number;
   gridSize: number;
   best: Trial | null;
-  bestResult: BacktestResult | null;
+  bestResult: R | null;
   /** P(best's true Sharpe > best-of-N luck). Under ~0.95 means the winner is not distinguishable from noise. */
   deflatedSharpe: number | null;
   /** the annualised Sharpe the best of N worthless tries would reach by chance */
@@ -119,9 +126,26 @@ export interface OptimizeResult {
 }
 
 export function optimize(candles: Candle[], strategy: Strategy<any>, opts: OptimizeOptions): OptimizeResult {
+  const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
+  return search((p, fast) => runBacktest(candles, strategy, { ...opts, params: p, config: { ...opts.config, fast: fast || opts.config?.fast } }), { ...opts, space });
+}
+
+export interface PortfolioOptimizeOptions extends PortfolioOptions, Omit<SearchOptions, 'space'> {
+  space?: SearchSpace;
+}
+
+export function optimizePortfolio(data: Record<string, Candle[]>, strategy: PortfolioStrategy<any>, opts: PortfolioOptimizeOptions): OptimizeResult<PortfolioResult> {
+  const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
+  return search((p, fast) => runPortfolioBacktest(data, strategy, { ...opts, onProgress: undefined, params: p, config: { ...opts.config, fast: fast || opts.config?.fast } }), { ...opts, space });
+}
+
+type SearchOptions = Pick<OptimizeOptions, 'objective' | 'minTrades' | 'maxTrials' | 'maxDrawdown' | 'onProgress' | 'seed'> & { space: SearchSpace };
+
+/** The search itself, independent of what is being backtested. */
+function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: SearchOptions): OptimizeResult<R> {
   const objective = opts.objective ?? 'sharpe';
   const minTrades = opts.minTrades ?? 30;
-  const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
+  const space = opts.space;
   const gridSize = spaceSize(space);
   const maxTrials = opts.maxTrials ?? 2000;
   let sets = [...product(space)];
@@ -137,9 +161,9 @@ export function optimize(candles: Candle[], strategy: Strategy<any>, opts: Optim
   }
   const trials: Trial[] = [];
   sets.forEach((p, k) => {
-    let r: BacktestResult;
+    let r: R;
     try {
-      r = runBacktest(candles, strategy, { ...opts, params: p, config: { ...opts.config, fast: true } });
+      r = run(p, true);
     } catch {
       return;
     }
@@ -162,12 +186,12 @@ export function optimize(candles: Candle[], strategy: Strategy<any>, opts: Optim
   });
   trials.sort((a, b) => Number(b.valid) - Number(a.valid) || b.score - a.score);
   const best = trials.find((t) => t.valid) ?? null;
-  let bestResult: BacktestResult | null = null;
+  let bestResult: R | null = null;
   let dsr: number | null = null;
   let luck = 0;
   let plateau: number | null = null;
   if (best) {
-    bestResult = runBacktest(candles, strategy, { ...opts, params: best.params });
+    bestResult = run(best.params, false);
     const srVar = moments(trials.filter((t) => t.trades > 0).map((t) => t.srBar)).std ** 2;
     const eq = bestResult.equity.map((e) => e.equity);
     const rets = eq.slice(1).map((e, i) => (eq[i] > 0 ? e / eq[i] - 1 : 0));
@@ -252,12 +276,22 @@ export interface WalkForwardResult {
   verdict: string;
 }
 
-export function walkForward(candles: Candle[], strategy: Strategy<any>, opts: WalkForwardOptions): WalkForwardResult {
+interface WalkAdapter<R extends Scored> {
+  /** timeline length (bars) */
+  n: number;
+  warm: number;
+  timeAt(i: number): number;
+  /** optimise on bars [from, to], trading allowed from bar `tradeFrom` */
+  optimizeOn(from: number, to: number, tradeFrom: number): OptimizeResult<R>;
+  /** run fixed params on bars [from, to], trading only from bar `tradeFrom` */
+  runOn(from: number, to: number, tradeFrom: number, params: Params): R;
+}
+
+function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFraction?: number; anchored?: boolean; objective?: Objective; onProgress?: (d: number, t: number) => void }): WalkForwardResult {
   const folds = Math.max(2, opts.folds ?? 5);
   const oosFrac = Math.min(0.5, Math.max(0.05, opts.oosFraction ?? 0.25));
   const objective = opts.objective ?? 'sharpe';
-  const n = candles.length;
-  const warm = Math.max(warmupBars(strategy, defaultParams(strategy)), maxWarm(strategy, opts));
+  const { n, warm } = a;
   // windows: each fold = in-sample L bars then out-of-sample O bars, with L / (L + O) = 1 - oosFrac.
   // The OOS segments tile the end of the data, so every OOS bar is tested exactly once.
   const usable = n - warm;
@@ -278,16 +312,14 @@ export function walkForward(candles: Candle[], strategy: Strategy<any>, opts: Wa
     const oosTo = oosFrom + O - 1;
     const isTo = oosFrom - 1;
     const isFrom = opts.anchored ? 0 : Math.max(0, isTo - L + 1 - warm);
-    const isCandles = candles.slice(isFrom, isTo + 1);
-    const opt = optimize(isCandles, strategy, { ...opts, onProgress: undefined, config: { ...opts.config, tradeFrom: Math.min(warm, isCandles.length - 1) } });
-    const fold: Fold = { fold: f + 1, isFrom: candles[isFrom].time, isTo: candles[isTo].time, oosFrom: candles[oosFrom].time, oosTo: candles[oosTo].time, params: opt.best?.params ?? null, isScore: opt.best?.score ?? null, isReturnAnn: null, oos: null };
+    const opt = a.optimizeOn(isFrom, isTo, Math.min(isFrom + warm, isTo));
+    const fold: Fold = { fold: f + 1, isFrom: a.timeAt(isFrom), isTo: a.timeAt(isTo), oosFrom: a.timeAt(oosFrom), oosTo: a.timeAt(oosTo), params: opt.best?.params ?? null, isScore: opt.best?.score ?? null, isReturnAnn: null, oos: null };
     if (opt.best && opt.bestResult) {
       fold.isReturnAnn = opt.bestResult.metrics.cagr;
       isAnnSum += opt.bestResult.metrics.cagr;
       isAnnN++;
       // the OOS run gets warm-up history but may only trade from oosFrom
-      const from = Math.max(0, oosFrom - warm);
-      const r = runBacktest(candles.slice(from, oosTo + 1), strategy, { ...opts, params: opt.best.params, config: { ...opts.config, tradeFrom: oosFrom - from } });
+      const r = a.runOn(Math.max(0, oosFrom - warm), oosTo, oosFrom, opt.best.params);
       fold.oos = r.metrics;
       oosTrades += r.metrics.trades;
       const e = r.equity;
@@ -332,6 +364,50 @@ export function walkForward(candles: Candle[], strategy: Strategy<any>, opts: Wa
   };
   res.verdict = wfVerdict(res);
   return res;
+}
+
+export function walkForward(candles: Candle[], strategy: Strategy<any>, opts: WalkForwardOptions): WalkForwardResult {
+  const warm = Math.max(warmupBars(strategy, defaultParams(strategy)), maxWarm(strategy, opts));
+  return walk(
+    {
+      n: candles.length,
+      warm,
+      timeAt: (i) => candles[i].time,
+      optimizeOn: (from, to, tf) => optimize(candles.slice(from, to + 1), strategy, { ...opts, onProgress: undefined, config: { ...opts.config, tradeFrom: tf - from } }),
+      runOn: (from, to, tf, params) => runBacktest(candles.slice(from, to + 1), strategy, { ...opts, params, config: { ...opts.config, tradeFrom: tf - from } }),
+    },
+    opts,
+  );
+}
+
+export interface PortfolioWalkForwardOptions extends PortfolioOptimizeOptions {
+  folds?: number;
+  oosFraction?: number;
+  anchored?: boolean;
+}
+
+/** Walk-forward over the union timeline of a multi-symbol universe (windows are time ranges). */
+export function walkForwardPortfolio(data: Record<string, Candle[]>, strategy: PortfolioStrategy<any>, opts: PortfolioWalkForwardOptions): WalkForwardResult {
+  const times = [...new Set(Object.values(data).flatMap((cs) => cs.map((c) => c.time)))].sort((x, y) => x - y);
+  const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
+  const defaults: Params = Object.fromEntries(Object.entries(strategy.params).map(([k, v]) => [k, v.default]));
+  const maxes: Params = { ...defaults, ...Object.fromEntries(Object.entries(space).map(([k, v]) => [k, Math.max(...v)])) };
+  const warm = Math.max(1, ...[defaults, maxes].map((p) => Math.ceil(strategy.warmup?.(p as never) ?? 1)));
+  const slice = (from: number, to: number) => {
+    const lo = times[from];
+    const hi = times[to];
+    return Object.fromEntries(Object.entries(data).map(([s, cs]) => [s, cs.filter((c) => c.time >= lo && c.time <= hi)]));
+  };
+  return walk(
+    {
+      n: times.length,
+      warm,
+      timeAt: (i) => times[i],
+      optimizeOn: (from, to, tf) => optimizePortfolio(slice(from, to), strategy, { ...opts, space, onProgress: undefined, config: { ...opts.config, tradeFrom: times[tf] } }),
+      runOn: (from, to, tf, params) => runPortfolioBacktest(slice(from, to), strategy, { ...opts, onProgress: undefined, params, config: { ...opts.config, tradeFrom: times[tf] } }),
+    },
+    opts,
+  );
 }
 
 function maxWarm(s: Strategy<any>, opts: OptimizeOptions): number {

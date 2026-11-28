@@ -480,7 +480,8 @@ describe('PSX rules', () => {
     b.onQuote(psxQ(250, 250.1));
     const o = b.placeOrder({ symbol: 'OGDC', side: 'buy', type: 'market', qty: 1000 });
     expect(o.status).toBe('filled');
-    const pkr = (Math.max(250.1 * 1000 * 0.0015, 30) + 250.1 * 1000 * 0.0000415) * 1.15;
+    const v = 250.1 * 1000;
+    const pkr = (Math.max(v * 0.0015, 30) + v * (0.0000415 + 0.0000322) + Math.max(5, v * 0.000036)) * 1.15;
     expect(10000 - b.account.balance).toBeCloseTo(pkr / 280, 4);
   });
 

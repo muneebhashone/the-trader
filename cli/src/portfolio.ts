@@ -1,0 +1,217 @@
+/**
+ * Portfolio commands: multi-symbol backtests, optimisation and walk-forward on one shared account.
+ */
+import {
+  type CandleFetcher,
+  type Objective,
+  OBJECTIVES,
+  type PortfolioResult,
+  UNIVERSES,
+  conversionSeries,
+  tradedInstrument,
+  allPortfolioStrategies,
+  findPortfolioStrategy,
+  formatWalkForward,
+  gridFromSpecs,
+  loadHistory,
+  optimizePortfolio,
+  portfolioLookaheadAudit,
+  resolveUniverse,
+  runPortfolioBacktest,
+  spaceSize,
+  walkForwardPortfolio,
+} from '@trader/backtest';
+import { historicalFinancing } from '@trader/data';
+import { type Candle, resolveInstrument } from '@trader/shared';
+
+import { STRATEGY_DIR } from '../../apps/server/src/paths.ts';
+const asTraded = (s: string, flags: Flags) => tradedInstrument(s, { perp: !!flags.perp });
+
+export const PORTFOLIO_HELP = `
+Portfolio backtests (many symbols, one shared account and clock; each order fills at its own market's next open)
+  portfolio-strategies          Built-in and your own portfolio strategies (kind: 'portfolio' in strategies/*.ts)
+  universes                     Ready-made symbol lists: ${Object.keys(UNIVERSES).map((k) => '@' + k).join(' ')}
+  portfolio <STRATEGY> <@universe|A,B,C> [tf] [--from DATE] [--to DATE] [--set k=v] [--balance N]
+            [--slippage off|realistic|harsh] [--no-financing] [--no-impact] [--perp] [--min-trade 0.005] [--audit]
+                                Equity vs an equal-weight buy-and-hold of the same universe, per-symbol
+                                contribution, metrics (Sharpe, PSR, drawdown, Monte Carlo). Historical
+                                funding/carry is applied where free history exists.
+  portfolio-optimize <STRATEGY> <universe> [tf] [--only a,b] [--objective sharpe] [--max-trials 500]
+  portfolio-walkforward <STRATEGY> <universe> [tf] [--folds 4] [--oos 0.25] [--anchored]`;
+
+type Flags = Record<string, string | boolean>;
+
+const num = (flags: Flags, k: string) => (flags[k] === undefined || flags[k] === true ? undefined : Number(flags[k]));
+const time = (s: string | boolean | undefined) => (!s || s === true ? undefined : /^\d+$/.test(s) ? Number(s) : Math.floor(Date.parse(s) / 1000));
+function parseSet(s: string | boolean | undefined): Record<string, number> {
+  if (!s || s === true) return {};
+  return Object.fromEntries(s.split(',').map((p) => p.split('=')).map(([k, v]) => [k.trim(), Number(v)]));
+}
+
+async function pool<T, R>(items: T[], n: number, f: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let i = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(n, items.length) }, async () => {
+      while (i < items.length) {
+        const k = i++;
+        out[k] = await f(items[k]);
+      }
+    }),
+  );
+  return out;
+}
+
+async function loadUniverse(fetch: CandleFetcher, symbols: string[], tf: string, flags: Flags) {
+  const from = time(flags.from);
+  const to = time(flags.to);
+  const data: Record<string, Candle[]> = {};
+  const skipped: string[] = [];
+  const sources = new Set<string>();
+  await pool(symbols, 4, async (s) => {
+    try {
+      const r = await loadHistory(fetch, s, tf, { from, to, limit: from === undefined ? 3000 : undefined });
+      if (r.candles.length < 30) throw new Error(`${r.candles.length} bars`);
+      data[resolveInstrument(s).symbol] = r.candles;
+      r.sources.forEach((x) => sources.add(x));
+      if (!flags.json) process.stderr.write(`\r  loaded ${Object.keys(data).length}/${symbols.length}   `);
+    } catch (e) {
+      skipped.push(`${s} (${(e as Error).message.slice(0, 60)})`);
+    }
+  });
+  if (!flags.json) process.stderr.write('\n');
+  if (!Object.keys(data).length) throw new Error(`no data for any symbol: ${skipped.join(', ')}`);
+  // conversion series for non-USD quotes (e.g. PSX in PKR)
+  const span = Object.values(data).flat();
+  const conv = await conversionSeries(fetch, Object.keys(data), Math.min(...span.map((c) => c.time)), Math.max(...span.map((c) => c.time)));
+  const fx = conv.fx;
+  for (const q of conv.missing) skipped.push(`${q} conversion (P&L in ${q} converted at the catalog rate)`);
+  // historical financing per symbol (funding prints, policy-rate carry, margin rates)
+  const financing: NonNullable<Parameters<typeof runPortfolioBacktest>[2]['financing']> = {};
+  const notes: string[] = [];
+  if (!flags['no-financing']) {
+    await pool(Object.keys(data), 4, async (s) => {
+      const cs = data[s];
+      const h = await historicalFinancing(asTraded(s, flags), cs[0].time, cs[cs.length - 1].time).catch(() => null);
+      if (h) {
+        financing[s] = h;
+        notes.push(`${s}: ${h.source}`);
+      }
+    });
+  }
+  return { data, fx, financing, skipped, sources: [...sources], notes };
+}
+
+function pct(v: number | null | undefined, d = 1) {
+  return v === null || v === undefined || !Number.isFinite(v) ? '—' : `${(v * 100).toFixed(d)}%`;
+}
+
+export function formatPortfolio(r: PortfolioResult): string {
+  const m = r.metrics;
+  const hold = r.equity.length ? r.equity[r.equity.length - 1].hold / r.equity[0].hold - 1 : 0;
+  const lines = [
+    `${r.strategy} on ${r.symbols.length} symbols, ${r.tf}, ${new Date(r.from * 1000).toISOString().slice(0, 10)} → ${new Date(r.to * 1000).toISOString().slice(0, 10)} (${m.years.toFixed(1)} years)`,
+    `  params ${JSON.stringify(r.params)}`,
+    '',
+    `  Return ${pct(m.totalReturn)}  CAGR ${pct(m.cagr)}  vs equal-weight hold ${pct(hold)}`,
+    `  Sharpe ${m.sharpe.toFixed(2)}  Sortino ${m.sortino.toFixed(2)}  Calmar ${m.calmar?.toFixed(2) ?? '—'}  vol ${pct(m.annVol)}  PSR(SR>0) ${pct(m.psr, 0)}`,
+    `  Max drawdown ${pct(m.maxDrawdown)}  longest underwater ${m.maxDrawdownBars} bars  avg gross exposure ${pct(r.equity.reduce((a, e) => a + e.exposure, 0) / Math.max(1, r.equity.length), 0)}`,
+    `  Trades ${m.trades}  win ${pct(m.winRate, 0)}  fees ${m.fees.toFixed(2)}  financing ${m.financing.toFixed(2)}`,
+  ];
+  if (m.monteCarlo) lines.push(`  Monte Carlo (trade order): closed-trade max DD p95 ${pct(m.monteCarlo.maxDrawdown.p95)}, P(loss) ${pct(m.monteCarlo.probLoss, 0)}`);
+  lines.push('', '  Contribution by symbol:');
+  const rows = [...r.bySymbol].sort((a, b) => b.pnl - a.pnl);
+  for (const b of rows) lines.push(`    ${b.symbol.padEnd(10)} ${(b.pnl >= 0 ? '+' : '') + b.pnl.toFixed(2).padStart(11)}  trades ${String(b.trades).padStart(4)}  held ${pct(b.exposure, 0).padStart(4)} of the time at ~${pct(b.avgWeight, 0)}`);
+  if (r.warnings.length) lines.push('', '  Warnings:', ...r.warnings.slice(0, 12).map((w) => `    - ${w}`));
+  return lines.join('\n');
+}
+
+export async function portfolioCommand(cmd: string, pos: string[], flags: Flags, fetch: () => CandleFetcher, out: (obj: unknown, human?: () => void) => void): Promise<boolean> {
+  switch (cmd) {
+    case 'universes':
+      return (out(UNIVERSES, () => Object.entries(UNIVERSES).forEach(([k, u]) => console.log(`@${k.padEnd(11)} ${u.description}\n             ${u.symbols.slice(0, 16).join(' ')}${u.symbols.length > 16 ? ` … (${u.symbols.length})` : ''}`))), true);
+    case 'portfolio-strategies': {
+      const { strategies, errors } = await allPortfolioStrategies(STRATEGY_DIR);
+      return (
+        out({ strategies: strategies.map((s) => ({ name: s.name, description: s.description, params: s.params, builtin: !!(s as any).builtin })), errors }, () => {
+          for (const s of strategies) {
+            console.log(`${s.name}${(s as any).builtin ? '' : '  (yours)'}\n  ${s.description}`);
+            for (const [k, p] of Object.entries(s.params)) console.log(`    ${k.padEnd(10)} ${String(p.default).padEnd(6)} ${p.min !== undefined ? `[${p.min}…${p.max} step ${p.step ?? 1}]` : ''} ${p.label ?? ''}`);
+          }
+        }),
+        true
+      );
+    }
+    case 'portfolio':
+    case 'portfolio-optimize':
+    case 'portfolio-walkforward': {
+      const [name, uni, tf = '1d'] = pos;
+      if (!name || !uni) throw new Error(`usage: ${cmd} <STRATEGY> <@universe|A,B,C> [tf]  (see portfolio-strategies, universes)`);
+      const strategy = await findPortfolioStrategy(name, STRATEGY_DIR);
+      const symbols = resolveUniverse(uni);
+      const { data, fx, financing, skipped, sources, notes } = await loadUniverse(fetch(), symbols, tf, flags);
+      const slip = flags.slippage as 'off' | 'realistic' | 'harsh' | undefined;
+      const base = {
+        tf,
+        instruments: Object.fromEntries(Object.keys(data).map((s) => [s, asTraded(s, flags)])),
+        params: parseSet(flags.set),
+        fx,
+        financing,
+        config: { balance: num(flags, 'balance'), slippage: slip, financing: !flags['no-financing'], impact: !flags['no-impact'], minTrade: num(flags, 'min-trade') },
+      };
+      const header = () => {
+        console.log(`data: ${sources.join(', ')}${Object.keys(fx).length ? ` · fx ${Object.keys(fx).join(', ')}` : ''}`);
+        if (skipped.length) console.log(`skipped: ${skipped.join('; ')}`);
+        if (notes.length && flags.verbose) console.log(`financing: ${notes.join('; ')}`);
+        else if (notes.length) console.log(`historical financing for ${notes.length} symbol(s) (--verbose lists sources)`);
+      };
+      if (cmd === 'portfolio') {
+        const r = runPortfolioBacktest(data, strategy, base);
+        const audit = flags.audit ? portfolioLookaheadAudit(data, strategy, base) : undefined;
+        return (
+          out({ ...r, equity: flags.full ? r.equity : undefined, weights: flags.full ? r.weights : r.weights.slice(-1), audit, skipped }, () => {
+            header();
+            console.log(formatPortfolio(r));
+            if (audit) {
+              console.log(audit.ok ? `\nLookahead audit: PASS (${audit.checked} rebalances compared on truncated histories).` : '\nLookahead audit: FAIL — decisions change when future data is removed:');
+              for (const m of audit.mismatches) console.log(`  ${new Date(m.time * 1000).toISOString().slice(0, 10)}  full: ${m.full ?? '(none)'}  truncated: ${m.truncated ?? '(none)'}`);
+            }
+          }),
+          true
+        );
+      }
+      let space = gridFromSpecs(strategy, flags.only && flags.only !== true ? String(flags.only).split(',') : undefined, base.params);
+      const objective = (flags.objective as Objective | undefined) ?? 'sharpe';
+      if (!OBJECTIVES.includes(objective)) throw new Error(`--objective must be one of ${OBJECTIVES.join(', ')}`);
+      const sopts = {
+        ...base,
+        space,
+        objective,
+        minTrades: num(flags, 'min-trades') ?? 10,
+        maxTrials: num(flags, 'max-trials') ?? 300,
+        maxDrawdown: num(flags, 'max-dd'),
+        onProgress: (d: number, t: number) => !flags.json && process.stderr.write(`\r  ${cmd === 'portfolio-optimize' ? 'tested' : 'fold'} ${d}/${t}   `),
+      };
+      process.stderr.write(`${Object.keys(data).length} symbols; ${spaceSize(space)} parameter sets\n`);
+      if (cmd === 'portfolio-optimize') {
+        const o = optimizePortfolio(data, strategy, sopts);
+        process.stderr.write('\n');
+        return (
+          out({ ...o, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, weights: undefined } : null, trials: o.trials.slice(0, 30) }, () => {
+            header();
+            console.log(`Tested ${o.tested} of ${o.gridSize} sets by ${objective}. Luck Sharpe for this many tries: ${o.luckSharpe.toFixed(2)}.`);
+            for (const t of o.trials.slice(0, num(flags, 'top') ?? 10)) console.log(`  ${JSON.stringify(t.params).padEnd(50)} sharpe ${t.sharpe.toFixed(2).padStart(6)}  ret ${pct(t.totalReturn).padStart(8)}  dd ${pct(t.maxDrawdown).padStart(6)}  trades ${t.trades}${t.valid ? '' : '  (filtered)'}`);
+            console.log(`\n${o.verdict}  Deflated Sharpe ${pct(o.deflatedSharpe, 0)}, plateau ${o.plateau?.toFixed(2) ?? '—'}.`);
+            if (o.bestResult) console.log('\nBest set:\n' + formatPortfolio(o.bestResult));
+          }),
+          true
+        );
+      }
+      space = sopts.space;
+      const w = walkForwardPortfolio(data, strategy, { ...sopts, folds: num(flags, 'folds') ?? 4, oosFraction: num(flags, 'oos') ?? 0.25, anchored: !!flags.anchored });
+      process.stderr.write('\n');
+      return (out(w, () => (header(), console.log(formatWalkForward(w)))), true);
+    }
+  }
+  return false;
+}
