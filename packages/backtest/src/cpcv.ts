@@ -192,6 +192,7 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
   }
   const bestCol = cols.reduce((a, c) => (c.sharpe > a.sharpe ? c : a), cols[0]);
   const srVar = (prior ? statsVariance(mergeStats(prior, trialStats)) : null) ?? moments(cols.map((c) => c.srBar)).std ** 2;
+  // DSR deflates by the raw trial count (conservative: correlated trials are counted in full)
   const dsr = deflatedSharpe(Array.from(bestCol.rets.subarray(1)), Ntr, srVar);
   const luckSharpe = expectedMaxSharpe(Ntr, srVar) * ann;
   const haveYears = barsPerYear > 0 ? T / barsPerYear : 0;
@@ -210,7 +211,9 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
     }
   const effectiveConfigs = rho2 > 0 ? (cols.length * cols.length) / rho2 : cols.length;
   // prior ledger trials are scaled by the same redundancy (they searched the same kind of grid)
-  const nEff = Math.max(1, Math.round(effectiveConfigs + (prior?.n ?? 0) * (effectiveConfigs / Math.max(1, cols.length))));
+  // floored at the number of distinct configs the splits actually chose and at 2, so MinBTL can never round to 0 years
+  const distinctChosen = new Set(chosen.map((c) => JSON.stringify(c.params))).size;
+  const nEff = Math.max(2, distinctChosen, Math.round(effectiveConfigs + (prior?.n ?? 0) * (effectiveConfigs / Math.max(1, cols.length))));
   const minYears = minBacktestLength(nEff, bestCol.sharpe);
   const minBtl = bestCol.sharpe > 0 ? { years: minYears, haveYears, ok: haveYears >= minYears, effectiveTrials: nEff } : null;
   let spa: CpcvResult['spa'] = null;
@@ -230,8 +233,10 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
   const bestIdx = cols.indexOf(bestCol);
   let vsHold: CpcvResult['vsHold'] = null;
   try {
-    const r = hansenSpa(matrix.map((row, t) => row.map((x, j) => x - betas[j] * hold[t])), { B: 500, seed: (opts.seed ?? 7) + 1 });
-    vsHold = { holdSharpe, beta: betas[bestIdx], alphaSpaPValue: r.pValue, beats: r.pValue < 0.05 };
+    // OLS alpha with β re-fitted on every bootstrap draw. The hurdle applies to books that are net long the asset;
+    // a flat or short-biased book can't be "just holding it", so cash SPA governs there.
+    const r = hansenSpa(matrix, { B: 500, seed: (opts.seed ?? 7) + 1, regressor: hold });
+    vsHold = { holdSharpe, beta: betas[bestIdx], alphaSpaPValue: r.pValue, beats: betas[bestIdx] <= 0.1 || r.pValue < 0.05 };
   } catch {
     vsHold = { holdSharpe, beta: betas[bestIdx], alphaSpaPValue: null, beats: false };
   }
@@ -242,7 +247,7 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
   if (P !== null) reasons.push(`PBO ${(P * 100).toFixed(0)}%: the in-sample winner ranks below median out of sample in ${(P * 100).toFixed(0)}% of ${pboOut!.combinations} splits`);
   if (dsr !== null) reasons.push(`Deflated Sharpe ${(dsr * 100).toFixed(0)}% against ${Ntr} trials (luck alone reaches SR ${luckSharpe.toFixed(2)})`);
   reasons.push(`CPCV: median OOS Sharpe ${med.toFixed(2)} over ${paths.length} paths (5–95%: ${q(pathSharpes, 0.05).toFixed(2)} to ${q(pathSharpes, 0.95).toFixed(2)})`);
-  if (minBtl && !minBtl.ok) reasons.push(`MinBTL: ${Ntr} trials need ${minBtl.years.toFixed(1)} years of data for SR ${bestCol.sharpe.toFixed(2)} to mean anything; this sample has ${haveYears.toFixed(1)}`);
+  if (minBtl && !minBtl.ok) reasons.push(`MinBTL: ${nEff} effective trials (of ${Ntr} raw) need ${minBtl.years.toFixed(1)} years of data for SR ${bestCol.sharpe.toFixed(2)} to mean anything; this sample has ${haveYears.toFixed(1)}`);
   if (spa) reasons.push(`Hansen SPA p = ${spa.pValue.toFixed(2)} for "some config beats cash"`);
   if (vsHold) reasons.push(`buy & hold Sharpe ${holdSharpe.toFixed(2)}; best config β ${vsHold.beta.toFixed(2)}${vsHold.alphaSpaPValue !== null ? `; SPA on alpha (returns − β·asset) p = ${vsHold.alphaSpaPValue.toFixed(2)}` : ''}${vsHold.beats ? '' : ': no significant alpha over the asset, so the result may be market exposure, not skill'}`);
   // Verdict. Overfit needs evidence of it: OOS paths that lose, or a selection that fails out of sample (PBO > ½)

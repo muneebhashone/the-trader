@@ -593,6 +593,8 @@ export interface RouteGate {
 export class Router {
   venues: Venue[] = [new AlpacaVenue(), new OandaVenue()];
   gate?: RouteGate;
+  /** tests only: allow sends to paper venues without the OMS gate */
+  ungatedPaperForTests = false;
   /** tests: cap the wait between client-id lookups (ms) */
   lookupDelay?: number;
   constructor(private store: { get: () => ShadowRecord[]; set: (r: ShadowRecord[]) => void }) {}
@@ -600,6 +602,9 @@ export class Router {
   /** every order to a broker goes through here: limits, kill switch, audit */
   private async send(v: Venue, o: VenueOrder, source: 'direct' | 'shadow'): Promise<VenueFill> {
     const ready = prepare(o, v.id === 'oanda');
+    // fail closed: an order may only leave through the OMS gate (limits, kill switch, audit). A Router without one
+    // can only talk to paper venues, and only when a test asks for it explicitly.
+    if (!this.gate && !(this.ungatedPaperForTests && v.env === 'paper')) throw new Error('order refused: no OMS gate attached (limits, kill switch and audit are required)');
     await this.gate?.before(ready, v, source);
     try {
       const fill = await v.submit(ready);

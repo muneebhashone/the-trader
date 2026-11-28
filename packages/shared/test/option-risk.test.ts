@@ -32,6 +32,9 @@ describe('options in VaR (full revaluation)', () => {
     expect(r.var99).toBeGreaterThan(1000);
     expect(r.warnings.join(' ')).toMatch(/fatter than delta says/);
     expect(r.positions.map((p) => p.symbol)).toEqual(['BTCUSDT options']);
+    // gross counts each leg's delta: a short straddle is not a zero-exposure book
+    expect(r.grossExposure).toBeGreaterThan(80_000); // 4 legs × ~0.5 delta × 50k
+    expect(r.positions[0].volAnn).toBeLessThan(5); // P&L per gross delta dollar, not raw dollars
   });
 
   it('a long call cannot lose more than its premium on any scenario', () => {

@@ -192,28 +192,73 @@ function stationaryIndices(T: number, blockLen: number, rnd: () => number): Int3
 /**
  * Hansen SPA. `diffs` is T × M: strategy m's per-bar performance minus the benchmark's (e.g. returns minus 0 for
  * "beats cash", or minus buy-and-hold). H0: no strategy beats the benchmark in expectation.
+ * With `regressor` (a T-long benchmark return series), `diffs` are raw returns and each model's statistic is its
+ * OLS alpha against the regressor, α = r̄ − β̂·h̄, with β̂ re-estimated on every bootstrap draw, so the p-value
+ * carries the uncertainty in β instead of treating it as known.
  */
-export function hansenSpa(diffs: number[][], opts: { B?: number; blockLen?: number; seed?: number } = {}): SpaResult {
+export function hansenSpa(diffs: number[][], opts: { B?: number; blockLen?: number; seed?: number; regressor?: number[] } = {}): SpaResult {
   const T = diffs.length;
   const M = diffs[0]?.length ?? 0;
   if (T < 10 || M < 1) throw new Error('SPA needs ≥ 10 observations and ≥ 1 strategy');
   const B = opts.B ?? 1000;
   const L = opts.blockLen ?? Math.max(1, Math.round(T ** (1 / 3)));
   const rnd = seededRng(opts.seed ?? 7);
-  const dbar = Array.from({ length: M }, (_, m) => diffs.reduce((a, r) => a + r[m], 0) / T);
+  const h = opts.regressor;
+  if (h && h.length !== T) throw new Error('SPA regressor must have one value per observation');
+  // per-model statistic on a sample given by indices: the mean, or the OLS alpha on the regressor
+  const stats = (at: (t: number) => number): number[] => {
+    if (!h) {
+      return Array.from({ length: M }, (_, m) => {
+        let s = 0;
+        for (let t = 0; t < T; t++) s += diffs[at(t)][m];
+        return s / T;
+      });
+    }
+    let sh = 0, shh = 0;
+    for (let t = 0; t < T; t++) {
+      const x = h[at(t)];
+      sh += x;
+      shh += x * x;
+    }
+    const hm = sh / T;
+    const vh = shh / T - hm * hm;
+    return Array.from({ length: M }, (_, m) => {
+      let sr = 0, srh = 0;
+      for (let t = 0; t < T; t++) {
+        const i = at(t);
+        sr += diffs[i][m];
+        srh += diffs[i][m] * h[i];
+      }
+      const rm = sr / T;
+      const beta = vh > 1e-30 ? (srh / T - rm * hm) / vh : 0;
+      return rm - beta * hm;
+    });
+  };
+  const dbar = stats((t) => t);
   const boots = Array.from({ length: B }, () => {
     const idx = stationaryIndices(T, L, rnd);
-    return Array.from({ length: M }, (_, m) => {
-      let s = 0;
-      for (let t = 0; t < T; t++) s += diffs[idx[t]][m];
-      return s / T;
-    });
+    return stats((t) => idx[t]);
   });
+  // full-sample β per model (alpha mode): the studentising series is the residual r − β̂h
+  const fullBeta = h
+    ? Array.from({ length: M }, (_, m) => {
+        const hm = h.reduce((a, x) => a + x, 0) / T;
+        const rm = diffs.reduce((a, r) => a + r[m], 0) / T;
+        let c = 0, v = 0;
+        for (let t = 0; t < T; t++) {
+          c += (diffs[t][m] - rm) * (h[t] - hm);
+          v += (h[t] - hm) ** 2;
+        }
+        return v > 1e-30 ? c / v : 0;
+      })
+    : null;
   // ω_m² = Var(√T·d̄_m), estimated once on the original series with the stationary-bootstrap kernel
   // (Politis & Romano 1994): γ(0) + 2 Σ_i [(1 − i/T)(1 − q)^i + (i/T)(1 − q)^(T−i)] γ(i), q = 1 / blockLen
   const q = 1 / L;
   const omega = Array.from({ length: M }, (_, m) => {
-    const x = diffs.map((r) => r[m] - dbar[m]);
+    const raw = diffs.map((r, t) => (fullBeta ? r[m] - fullBeta[m] * h![t] : r[m]));
+    const mu = raw.reduce((a, x) => a + x, 0) / T;
+    const x = raw.map((v) => v - mu);
     const gamma = (i: number) => {
       let s = 0;
       for (let t = i; t < T; t++) s += x[t] * x[t - i];

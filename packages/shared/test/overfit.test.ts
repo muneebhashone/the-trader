@@ -79,4 +79,21 @@ describe('Hansen SPA', () => {
     expect(r.pLower).toBeLessThanOrEqual(r.pValue + 1e-9);
     expect(r.pUpper).toBeGreaterThanOrEqual(r.pValue - 1e-9);
   });
+
+  it('SPA alpha mode: pure beta is rejected at about its size; a real intercept is found (beta re-fitted per draw)', () => {
+    const make = (s0: number, a: number, b: number) => {
+      let seed = s0 * 7919;
+      const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296 - 0.5);
+      const h = Array.from({ length: 1500 }, () => 0.0006 + 0.03 * rnd());
+      return { h, r: h.map((x) => [b * x + a + 0.004 * rnd()]) };
+    };
+    let rej = 0;
+    for (let s = 1; s <= 40; s++) {
+      const { h, r } = make(s, 0, 1.2);
+      if (hansenSpa(r, { B: 200, regressor: h, seed: s }).pValue < 0.05) rej++;
+    }
+    expect(rej / 40).toBeLessThanOrEqual(0.125);
+    const { h, r } = make(3, 0.0015, 0.8);
+    expect(hansenSpa(r, { B: 300, regressor: h }).pValue).toBeLessThan(0.01);
+  });
 });

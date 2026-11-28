@@ -166,7 +166,22 @@ export class OptionsBook {
     return this.market.spot(c.underlying) ?? this.market.quote(c.symbol)?.indexPrice;
   }
 
+  /**
+   * The price the model starts from. Deribit quotes carry the forward and crypto legs are priced on it (b = 0);
+   * an equity quote's underlyingPrice is the forward too, but the American model wants spot and subtracts the
+   * dividends itself, so equity uses the index (spot) price.
+   */
+  private spotFor(c: OptionContract, q: ReturnType<OptionsMarket['quote']>): number | undefined {
+    return (c.style === 'crypto' ? q?.underlyingPrice : q?.indexPrice) ?? this.spotOf(c);
+  }
+
+  /** Cash dividends before expiry: the full schedule the chain solved this quote's IV with, else the next ex-date. */
   private dividends(c: OptionContract, now: number) {
+    const sched = this.market.quote(c.symbol)?.dividends;
+    if (sched?.length) {
+      const ds = sched.filter((d) => d.time > now && d.time <= c.expiry).map((d) => ({ t: yearsTo(d.time, now), amount: d.amount }));
+      return ds.length ? ds : undefined;
+    }
     const d = this.market.nextExDividend?.(c.root);
     return d && d.time > now && d.time <= c.expiry ? [{ t: yearsTo(d.time, now), amount: d.amount }] : undefined;
   }
@@ -176,7 +191,7 @@ export class OptionsBook {
     const q = this.market.quote(c.symbol);
     if (q?.mark != null && q.mark >= 0) return q.mark;
     if (q?.bid != null && q?.ask != null) return (q.bid + q.ask) / 2;
-    const S = q?.underlyingPrice ?? this.spotOf(c);
+    const S = this.spotFor(c, q);
     if (!S) return this.positions.get(c.symbol)?.avgPrice ?? 0;
     const T = yearsTo(c.expiry, this.broker.now());
     const crypto = c.style === 'crypto';
@@ -242,7 +257,7 @@ export class OptionsBook {
     for (const p of this.positions.values()) {
       const c = p.contract;
       const q = this.market.quote(c.symbol);
-      const S = q?.underlyingPrice ?? this.spotOf(c);
+      const S = this.spotFor(c, q);
       if (!S || Math.abs(p.qty) < EPS) continue;
       const crypto = c.style === 'crypto';
       out.push({ symbol: c.symbol, underlying: c.underlying, type: c.type, strike: c.strike, T: yearsTo(c.expiry, now), units: p.qty * c.multiplier, S, sigma: q?.markIv ?? this.o.fallbackVol, r: crypto ? 0 : this.o.rate, style: crypto ? 'crypto' : 'equity', dividends: crypto ? undefined : this.dividends(c, now) });
@@ -257,7 +272,7 @@ export class OptionsBook {
     for (const p of this.positions.values()) {
       const c = p.contract;
       const q = this.market.quote(c.symbol);
-      const S = q?.underlyingPrice ?? this.spotOf(c);
+      const S = this.spotFor(c, q);
       if (!S) continue;
       const crypto = c.style === 'crypto';
       const r = crypto ? 0 : this.o.rate;

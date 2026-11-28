@@ -139,6 +139,7 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
       spot: c.spot,
       rate: c.rate,
       dividendYield: c.dividendYield,
+      dividends: c.dividends,
       expiry: want,
       expiries,
       term: termStructure(c.quotes, now, c.rate).map(({ points, ...s }) => s),
@@ -163,8 +164,10 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     const legs = parseLegs(text, (k) => bySym.get(k.symbol)?.mark ?? undefined, spot);
     for (const l of legs) if (l.kind === 'option') l.iv ??= bySym.get(l.contract.symbol!)?.markIv ?? undefined;
     const rate = c?.rate ?? 0;
-    const b = c?.source === 'deribit' ? 0 : rate - (c?.dividendYield ?? 0);
-    const base = { spot, now, r: rate, b, iv: Number(iv) || 0.5, range: Number(range) || 0.4, steps: 160 };
+    // equity: the chain's projected cash dividends when it solved IVs with them (then b = r), else the continuous yield
+    const dividends = c?.source === 'yahoo' && c.dividends?.length ? c.dividends : undefined;
+    const b = c?.source === 'deribit' ? 0 : dividends ? rate : rate - (c?.dividendYield ?? 0);
+    const base = { spot, now, r: rate, b, dividends, iv: Number(iv) || 0.5, range: Number(range) || 0.4, steps: 160 };
     const at = days ? now + Number(days) * 86400 : undefined;
     const curve = payoff(legs, { ...base, at });
     // greeks are a property of the position now; the curve's greeks are at the `days` horizon. Return both, labelled.

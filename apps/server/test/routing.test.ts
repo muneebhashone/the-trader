@@ -112,6 +112,7 @@ describe('broker routing', () => {
     });
     let log: ShadowRecord[] = [];
     const r = new Router({ get: () => log, set: (x) => (log = x) });
+    r.ungatedPaperForTests = true;
     // sim: mid 1.09995, filled at its ask 1.1 → 0.45 bp of slippage
     const rec = await r.shadow('acc1', { symbol: 'EURUSD', side: 'buy', qty: 1000, price: 1.1, time: 1, simMid: 1.09995 });
     expect(rec.venue).toBe('oanda');
@@ -125,5 +126,21 @@ describe('broker routing', () => {
     expect(s.fills).toBe(1);
     expect(s.errors).toBe(1);
     expect(s.verdict).toMatch(/agree within/);
+  });
+
+  it('fails closed: a Router with no OMS gate refuses to send', async () => {
+    process.env.OANDA_TOKEN = 't';
+    let hit = false;
+    mockFetch({
+      'GET https://api-fxpractice.oanda.com/v3/accounts': () => ({ accounts: [{ id: '101-1' }] }),
+      'POST https://api-fxpractice.oanda.com/v3/accounts/101-1/orders': () => {
+        hit = true;
+        return {};
+      },
+    });
+    const r = new Router({ get: () => [], set: () => {} });
+    const rec = await r.shadow('acc1', { symbol: 'EURUSD', side: 'buy', qty: 1000, price: 1.1, time: 1, simMid: 1.1 });
+    expect(rec.error).toMatch(/no OMS gate/);
+    expect(hit).toBe(false);
   });
 });

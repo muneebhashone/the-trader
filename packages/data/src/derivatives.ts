@@ -7,7 +7,7 @@
  * Yahoo quotes in USD per share; its own impliedVolatility field is unreliable (deep in-the-money it shows 200%+),
  * so IVs are re-solved here from the bid/ask/mid with Black–Scholes at the given risk-free rate.
  */
-import { type FuturesQuote, type OptionQuote, futuresCarry, impliedVol, impliedVolAmerican, parseDeribit, parseOcc, yearsTo } from '@trader/shared';
+import { DIVIDEND_TREE_STEPS, type FuturesQuote, type OptionQuote, futuresCarry, impliedVol, impliedVolAmerican, parseDeribit, parseOcc, yearsTo } from '@trader/shared';
 
 import { yahooDividends } from './yahoo.ts';
 
@@ -32,7 +32,7 @@ export const DERIBIT_CURRENCIES = ['BTC', 'ETH', 'SOL', 'XRP'] as const;
 
 
 const deliveryCache = new Map<string, { at: number; value?: number }>();
-const dividendCache = new Map<string, { at: number; value?: { time: number; amount: number; estimated: true } }>();
+const dividendCache = new Map<string, { at: number; value?: { time: number; amount: number; gapDays: number; estimated: true } }>();
 
 const dvolCache = new Map<string, { at: number; value: Map<number, number> }>();
 
@@ -87,11 +87,11 @@ export async function deribitSettlement(root: string, expiry: number, f: Fetch =
 }
 
 /** Project a regular monthly or quarterly dividend from recent Yahoo ex-dates. */
-export async function estimatedNextDividend(root: string, f: Fetch = fetch, now = Date.now() / 1000): Promise<{ time: number; amount: number; estimated: true } | undefined> {
+export async function estimatedNextDividend(root: string, f: Fetch = fetch, now = Date.now() / 1000): Promise<{ time: number; amount: number; gapDays: number; estimated: true } | undefined> {
   const key = root.toUpperCase();
   const hit = dividendCache.get(key);
   if (hit && Date.now() - hit.at < 12 * 3600_000) return hit.value;
-  let value: { time: number; amount: number; estimated: true } | undefined;
+  let value: { time: number; amount: number; gapDays: number; estimated: true } | undefined;
   try {
     const rows = await yahooDividends(key, now - 3 * 365 * 86400, now, f);
     const recent = rows.slice(-5);
@@ -101,7 +101,7 @@ export async function estimatedNextDividend(root: string, f: Fetch = fetch, now 
       if ((gap >= 25 && gap <= 35) || (gap >= 75 && gap <= 105)) {
         let time = recent.at(-1)!.exTime + gap * 86400;
         while (time <= now) time += gap * 86400;
-        value = { time, amount: recent.at(-1)!.amount, estimated: true };
+        value = { time, amount: recent.at(-1)!.amount, gapDays: gap, estimated: true };
       }
     }
   } catch { /* no estimate */ }
@@ -234,6 +234,8 @@ export interface EquityChain {
   rate: number;
   /** continuous dividend yield used (trailing 12-month dividends ÷ price) */
   dividendYield: number;
+  /** projected cash dividends (unix s, $ per share) when the IVs were solved with them; empty = continuous yield */
+  dividends: { time: number; amount: number }[];
   expirations: number[];
   quotes: OptionQuote[];
 }
@@ -272,9 +274,8 @@ export async function yahooOptionChain(symbol: string, o: { expiries?: number; e
   const nextDiv = q > 0 ? await estimatedNextDividend(sym, f, now).catch(() => undefined) : undefined;
   const schedule: { time: number; amount: number }[] = [];
   if (nextDiv) {
-    const annual = div * spot;
-    const gap = annual > 0 && nextDiv.amount * 8 > annual ? 91 : 30; // quarterly unless the payout is monthly-sized
-    for (let t = nextDiv.time; t < now + 2 * 365 * 86400; t += gap * 86400) schedule.push({ time: t, amount: nextDiv.amount });
+    // step by the median gap measured from the ex-date history (monthly or quarterly)
+    for (let t = nextDiv.time; t < now + 2 * 365 * 86400; t += nextDiv.gapDays * 86400) schedule.push({ time: t, amount: nextDiv.amount });
   }
   const discrete = schedule.length > 0;
   const b = discrete ? rate : rate - q;
@@ -309,7 +310,7 @@ export async function yahooOptionChain(symbol: string, o: { expiries?: number; e
           const mark = bid !== null && ask !== null ? (bid + ask) / 2 : last;
           const T = yearsTo(c.expiry, now);
           const dividends = discrete ? divsFor(T) : undefined;
-          const iv = (px: number | null) => (px === null || T <= 0 ? null : impliedVolAmerican(px, c, { S: spot, T, r: rate, b, dividends, steps: dividends?.length ? 51 : undefined }));
+          const iv = (px: number | null) => (px === null || T <= 0 ? null : impliedVolAmerican(px, c, { S: spot, T, r: rate, b, dividends, steps: dividends?.length ? DIVIDEND_TREE_STEPS : undefined }));
           const pvDivs = (dividends ?? []).reduce((a, d) => a + d.amount * Math.exp(-rate * d.t), 0);
           quotes.push({
             contract: c,
@@ -321,6 +322,7 @@ export async function yahooOptionChain(symbol: string, o: { expiries?: number; e
             askIv: iv(ask),
             // the smile's forward: (S − PV(dividends))·e^{rT} with discrete dividends, S·e^{(r−q)T} with a yield
             underlyingPrice: (spot - pvDivs) * Math.exp(b * T),
+            dividends: dividends?.length ? schedule.filter((d) => d.time > now && d.time <= c.expiry) : undefined,
             indexPrice: spot,
             openInterest: x.openInterest ?? 0,
             volume: x.volume ?? 0,
@@ -329,7 +331,7 @@ export async function yahooOptionChain(symbol: string, o: { expiries?: number; e
           });
         }
   quotes.sort((a, b) => a.contract.expiry - b.contract.expiry || a.contract.strike - b.contract.strike);
-  return { symbol: sym, spot, rate, dividendYield: q, expirations: res.expirationDates, quotes };
+  return { symbol: sym, spot, rate, dividendYield: q, dividends: schedule, expirations: res.expirationDates, quotes };
 }
 
 // ---------------------------------------------------------------- Yahoo (exchange futures contract months)
@@ -430,16 +432,16 @@ export async function futuresCurve(root: string, o: { fetch?: Fetch; months?: nu
 export const isDeribitRoot = (root: string) => (DERIBIT_CURRENCIES as readonly string[]).includes(root.toUpperCase().replace(/USDT?$/, ''));
 
 /** One chain for any root: BTC/ETH/SOL/XRP from Deribit, anything else from Yahoo. */
-export async function optionChain(root: string, o: { expiries?: number; expiry?: number | string; rate?: number; fetch?: Fetch } = {}): Promise<{ root: string; spot: number; rate: number; dividendYield: number; source: 'deribit' | 'yahoo'; quotes: OptionQuote[] }> {
+export async function optionChain(root: string, o: { expiries?: number; expiry?: number | string; rate?: number; fetch?: Fetch } = {}): Promise<{ root: string; spot: number; rate: number; dividendYield: number; dividends: { time: number; amount: number }[]; source: 'deribit' | 'yahoo'; quotes: OptionQuote[] }> {
   const r = root.toUpperCase().replace(/USDT?$/, '');
   if (isDeribitRoot(r)) {
     const quotes = await deribitOptions(r, o.fetch);
     const exp = typeof o.expiry === 'string' ? Math.floor(Date.parse(`${o.expiry}T08:00:00Z`) / 1000) : o.expiry;
     const qs = exp ? quotes.filter((q) => q.contract.expiry === exp) : quotes;
-    return { root: r, spot: quotes[0]?.indexPrice ?? 0, rate: 0, dividendYield: 0, source: 'deribit', quotes: qs };
+    return { root: r, spot: quotes[0]?.indexPrice ?? 0, rate: 0, dividendYield: 0, dividends: [], source: 'deribit', quotes: qs };
   }
   const c = await yahooOptionChain(r, o);
-  return { root: r, spot: c.spot, rate: c.rate, dividendYield: c.dividendYield, source: 'yahoo', quotes: c.quotes };
+  return { root: r, spot: c.spot, rate: c.rate, dividendYield: c.dividendYield, dividends: c.dividends, source: 'yahoo', quotes: c.quotes };
 }
 
 /** Reset the cached Yahoo session (tests). */
