@@ -1,5 +1,5 @@
 import { CATALOG, type Candle, type Instrument, type Quote, isMarketOpen } from '@trader/shared';
-import { getJson, num } from './http.ts';
+import { getJson, num, UA } from './http.ts';
 import { type CandleRange, type MarketDataProvider, type SearchResult, ProviderError } from './provider.ts';
 
 const INTERVAL: Record<number, string> = { 60: '1m', 120: '2m', 300: '5m', 900: '15m', 1800: '30m', 3600: '60m', 86400: '1d', 604800: '1wk' };
@@ -121,7 +121,10 @@ export class YahooProvider implements MarketDataProvider {
  */
 export async function yahooDividends(yahooSymbol: string, from: number, to: number = Math.floor(Date.now() / 1000), f?: (url: string, init?: RequestInit) => Promise<Response>): Promise<{ exTime: number; amount: number }[]> {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?interval=1d&period1=${Math.floor(from)}&period2=${Math.floor(to)}&events=div`;
-  const j = f ? await (await f(url)).json() as any : await getJson<any>(url);
+  const response = f ? await f(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000) }) : undefined;
+  if (response && !response.ok) throw new Error(`Yahoo dividends: HTTP ${response.status}`);
+  const j = response ? await response.json() as any : await getJson<any>(url);
+  if (!j.chart || j.chart.error || !j.chart.result?.[0]) throw new Error('Yahoo dividends: invalid chart response');
   const ev = j.chart?.result?.[0]?.events?.dividends ?? {};
   return Object.values(ev as Record<string, { date: number; amount: number }>)
     .map((d) => ({ exTime: Number(d.date), amount: Number(d.amount) }))
