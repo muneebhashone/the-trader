@@ -26,7 +26,7 @@ describe('eventCalendar', () => {
       return new Response('not found', { status: 404 });
     };
     const result = await eventCalendar({ from, to, symbols: ['AAPL', 'BTCUSDT'] }, f);
-    for (const kind of ['cpi', 'employment', 'pce', 'gdp', 'fomc', 'earnings', 'ex-dividend', 'crypto-expiry']) expect(result.events.some((e) => e.kind === kind)).toBe(true);
+    for (const kind of ['cpi', 'employment', 'pce', 'gdp', 'fomc', 'boj', 'ecb', 'boe', 'earnings', 'ex-dividend', 'crypto-expiry']) expect(result.events.some((e) => e.kind === kind)).toBe(true);
     expect(result.events.find((e) => e.kind === 'earnings')).toMatchObject({ symbol: 'AAPL', time: t('2026-12-09T21:00:00Z'), estimated: true });
     expect(result.events.find((e) => e.kind === 'crypto-expiry')?.time).toBe(t('2026-12-25T08:00:00Z'));
     expect(result.coverage.find((c) => c.source.includes('bls.ics'))?.status).toBe('answered');
@@ -43,5 +43,45 @@ describe('eventCalendar', () => {
     expect(result.warnings.join(' ')).toContain('Yahoo earnings MSFT unavailable');
     expect(result.warnings.join(' ')).toContain('Yahoo dividends MSFT unavailable');
     expect(result.coverage.some((c) => c.status === 'unavailable')).toBe(true);
+  });
+  it('adds BoJ, ECB and BoE decision days as dated fallbacks, on the published clocks', async () => {
+    const f = async (url: string) => {
+      if (url.includes('bls.ics')) return new Response(ics);
+      if (url.includes('bea.gov')) return new Response(bea);
+      return new Response('no', { status: 404 });
+    };
+    const dec = await eventCalendar({ from, to, symbols: [] }, f);
+    const bank = (kind: string) => dec.events.filter((e) => e.kind === kind);
+    expect(bank('boj').map((e) => e.time)).toEqual([t('2026-12-18T00:00:00Z')]);
+    expect(bank('ecb').map((e) => e.time)).toEqual([t('2026-12-17T13:15:00Z')]);
+    expect(bank('boe').map((e) => e.time)).toEqual([t('2026-12-17T12:00:00Z')]);
+    for (const e of [...bank('boj'), ...bank('ecb'), ...bank('boe')]) {
+      expect(e.title).toContain('(dated fallback)');
+      expect(e.source).toContain('(dated fallback, as of 2026-11-29)');
+      expect(e.asOf).toBe('2026-11-29');
+      expect(e.estimated).toBe(false);
+      expect(e.importance).toBe('high');
+    }
+    expect(dec.coverage.find((c) => c.source.includes('boj.or.jp'))).toMatchObject({ status: 'fallback' });
+    expect(dec.coverage.find((c) => c.source.includes('ecb.europa.eu'))).toMatchObject({ status: 'fallback' });
+    expect(dec.coverage.find((c) => c.source.includes('bankofengland.co.uk'))).toMatchObject({ status: 'fallback' });
+    expect(dec.warnings).toEqual([]);
+
+    const july = await eventCalendar({ from: t('2026-07-01T00:00:00Z'), to: t('2026-07-31T23:59:59Z'), symbols: [] }, f);
+    expect(july.events.find((e) => e.kind === 'boe')?.time).toBe(t('2026-07-30T11:00:00Z'));
+    expect(july.events.find((e) => e.kind === 'boe')?.title).toContain('Monetary Policy Report');
+    expect(july.events.find((e) => e.kind === 'ecb')?.time).toBe(t('2026-07-23T12:15:00Z'));
+    expect(july.events.find((e) => e.kind === 'boj')?.time).toBe(t('2026-07-31T00:00:00Z'));
+
+    const onTheDay = await eventCalendar({ from: t('2026-12-18T12:00:00Z'), to: t('2026-12-18T23:00:00Z'), symbols: [] }, f);
+    expect(onTheDay.events.some((e) => e.kind === 'boj')).toBe(true);
+    expect(onTheDay.events.some((e) => e.kind === 'ecb' || e.kind === 'boe')).toBe(false);
+
+    const early = await eventCalendar({ from: t('2025-01-01T00:00:00Z'), to: t('2025-01-31T23:59:59Z'), symbols: [] }, f);
+    expect(early.events.some((e) => e.kind === 'boj' || e.kind === 'ecb' || e.kind === 'boe')).toBe(false);
+    const warn = early.warnings.join(' ');
+    expect(warn).toContain('BoJ fallback does not cover');
+    expect(warn).toContain('ECB fallback does not cover');
+    expect(warn).toContain('BoE fallback does not cover');
   });
 });

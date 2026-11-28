@@ -153,6 +153,31 @@ describe('trader-mcp tools', () => {
     expect(calls.map(c => c.method)).toEqual(['GET', 'POST', 'DELETE']);
     await client.close();
   });
+  it('asks the chain for a compact page around spot unless told otherwise', async () => {
+    const seen: URL[] = [];
+    const { f } = fakeServer({
+      'GET /api/options/chain': (_body, url) => {
+        seen.push(url);
+        return { root: url.searchParams.get('root'), quotes: [], total: 0, page: Number(url.searchParams.get('page')), fields: url.searchParams.get('fields') };
+      },
+    });
+    const { call } = await connect(new TraderApi('http://t', f));
+    const d = await call('deriv_chain', { root: 'BTC' });
+    expect(d.error).toBe(false);
+    expect(seen[0].searchParams.get('pct')).toBe('25');
+    expect(seen[0].searchParams.get('page')).toBe('1');
+    expect(seen[0].searchParams.get('limit')).toBe('40');
+    expect(seen[0].searchParams.get('fields')).toBe('compact');
+    expect(seen[0].searchParams.get('expiry')).toBeNull();
+    const full = await call('deriv_chain', { root: 'SPY', expiry: '2026-12-18', pct: 0, page: 2, limit: 10, fields: 'full' });
+    expect(full.error).toBe(false);
+    expect(seen[1].searchParams.get('root')).toBe('SPY');
+    expect(seen[1].searchParams.get('expiry')).toBe('2026-12-18');
+    expect(seen[1].searchParams.get('pct')).toBe('0');
+    expect(seen[1].searchParams.get('page')).toBe('2');
+    expect(seen[1].searchParams.get('limit')).toBe('10');
+    expect(seen[1].searchParams.get('fields')).toBe('full');
+  });
   it('exposes the desk toolset, and nothing that sends an order to a real broker', async () => {
     const { client } = await connect(new TraderApi('http://t', fakeServer({}).f));
     const names = (await client.listTools()).tools.map((t) => t.name);

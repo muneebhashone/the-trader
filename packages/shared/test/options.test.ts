@@ -4,6 +4,8 @@ import {
   blackScholes,
   bsm,
   buildSmile,
+  termSummary,
+  volSurface,
   futuresCarry,
   impliedVol,
   nakedMargin,
@@ -177,6 +179,21 @@ describe('smile, term structure, carry, margin', () => {
     expect(s.atmIv).toBeCloseTo(0.5, 6);
     expect(s.rr25!).toBeLessThan(0); // puts richer
     expect(s.bf25!).toBeGreaterThan(0); // a smile, not a frown
+    expect(s.expectedMove).toBeCloseTo(s.atmIv! * Math.sqrt(s.days / 365), 12);
+  });
+
+  it('gives the surface the same ATM, 25Δ and expected move as the chain term, per expiry', () => {
+    const later = now + 120 * 86400;
+    const wing = (expiry: number, atm: number) => [70, 80, 90, 95, 100, 105, 110, 120, 140].flatMap((K) => [
+      { ...row('call', K, atm + 0.0005 * Math.abs(K - 100)), contract: { ...row('call', K, atm).contract, expiry } },
+      { ...row('put', K, atm + 0.004 * Math.abs(K - 100)), contract: { ...row('put', K, atm).contract, expiry } },
+    ]);
+    const quotes = [...wing(exp, 0.5), ...wing(later, 0.4)];
+    const term = termSummary(quotes, now, 0);
+    const surface = volSurface(quotes, now, undefined, 0);
+    expect(term).toHaveLength(2);
+    expect(surface.rows.map(({ iv, ...s }) => s)).toEqual(term);
+    for (const s of term) expect(s.rr25).not.toBeNull();
   });
 
   it('futures carry annualises the basis', () => {

@@ -62,7 +62,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   tool('alerts_delete', 'Delete a price alert.', { id: z.string() }, { readOnlyHint: false }, async ({ id }) => text(envelope('DELETE /api/price-alerts', await api.del(`price-alerts/${encodeURIComponent(id)}`))));
 
   // ------------------------------------------------------------------ account / market
-  tool('market_events', 'Scheduled macro events, earnings, projected dividends and crypto expiries; defaults to the active book and next 14 days. Check coverage and warnings.', { from: z.string().optional().describe('YYYY-MM-DD or unix seconds'), to: z.string().optional(), symbols: z.array(z.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
+  tool('market_events', 'Scheduled macro events (FOMC, BoJ, ECB, BoE, CPI, jobs, GDP/PCE), earnings, projected dividends and crypto expiries; defaults to the active book and next 14 days. Central-bank dates are dated fallbacks. Check coverage, asOf and warnings.', { from: z.string().optional().describe('YYYY-MM-DD or unix seconds'), to: z.string().optional(), symbols: z.array(z.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
     const result = await api.get('events', { from, to, symbols: symbols ? symbols.join(',') || ',' : undefined, accountId });
     return text(envelope('GET /api/events', result));
   });
@@ -173,8 +173,20 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   );
 
   // ------------------------------------------------------------------ derivatives
-  tool('deriv_chain', 'Option chain for one expiry: bid/ask, IV, OI and greeks. Deribit for BTC/ETH/SOL/XRP; Yahoo (delayed) for US stocks/ETFs.', { root: z.string().describe('BTC, ETH, SPY, AAPL…'), expiry: z.string().optional().describe('YYYY-MM-DD; default the first expiry > 7 days') }, RO, async ({ root, expiry }) =>
-    text(envelope('GET /api/options/chain', await api.get('options/chain', { root, expiry }), { max: 200 })),
+  tool(
+    'deriv_chain',
+    'Option chain for one expiry. Defaults to strikes within ±25% of spot, compact fields (strike, type, bid, ask, mark, markIv, delta, oi), and one page with total. Set fields to "full" for every quote field, pct to 0 for every strike. Deribit for BTC/ETH/SOL/XRP; Yahoo (delayed) for US stocks/ETFs.',
+    {
+      root: z.string().describe('BTC, ETH, SPY, AAPL…'),
+      expiry: z.string().optional().describe('YYYY-MM-DD; default the first expiry > 7 days'),
+      pct: z.number().min(0).max(1000).default(25).describe('Keep strikes within ± this percent of spot. 0 keeps every strike.'),
+      page: z.number().int().min(1).default(1),
+      limit: z.number().int().min(1).max(500).default(40),
+      fields: z.enum(['compact', 'full']).default('compact').describe('compact: strike, type, bid, ask, mark, markIv, delta, oi. full: the whole quote.'),
+    },
+    RO,
+    async ({ root, expiry, pct = 25, page = 1, limit = 40, fields = 'compact' }) =>
+      text(envelope('GET /api/options/chain', await api.get('options/chain', { root, expiry, pct, page, limit, fields }), { max: 200 })),
   );
   tool('deriv_surface', 'Smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure and the vol surface.', { root: z.string() }, RO, async ({ root }) =>
     text(envelope('GET /api/options/surface', await api.get('options/surface', { root }), { max: 80 })),
