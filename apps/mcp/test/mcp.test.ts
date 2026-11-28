@@ -63,12 +63,12 @@ describe('confirmation tokens', () => {
 
 /** A fake Trader server: records requests, answers from a table. */
 function fakeServer(routes: Record<string, (body: any, url: URL) => unknown>) {
-  const calls: { method: string; path: string; body: any }[] = [];
+  const calls: { method: string; path: string; body: any; headers?: Record<string, string> }[] = [];
   const f = (async (input: any, init?: any) => {
     const url = new URL(String(input));
     const method = init?.method ?? 'GET';
     const body = init?.body ? JSON.parse(init.body) : undefined;
-    calls.push({ method, path: url.pathname, body });
+    calls.push({ method, path: url.pathname, body, headers: init?.headers });
     const h = routes[`${method} ${url.pathname}`];
     if (!h) return new Response(JSON.stringify({ error: 'no route' }), { status: 404 });
     return new Response(JSON.stringify(h(body, url)), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -150,6 +150,33 @@ describe('trader-mcp tools', () => {
     expect(result.error).toBe(false);
     expect(result.json.provenance.sources).toContain('BLS');
     expect(result.json.provenance.warnings).toContain('Yahoo unavailable');
+    await client.close();
+  });
+  it('returns edge-live positioning from any folder, with no credentials', async () => {
+    const seen: URL[] = [];
+    const { f, calls } = fakeServer({
+      'GET /api/edge-data': (_body, url) => {
+        seen.push(url);
+        return { cot: { asOf: '2026-11-24', rows: [{ market: 'GOLD', net: 1 }] }, threshold: { count: 2 }, ftd: { total: 3 }, psx: { indices: [] }, notes: [] };
+      },
+    });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const spec = (await client.listTools()).tools.find((tool) => tool.name === 'market_positioning');
+    expect(spec?.description).toMatch(/no API key/i);
+    expect(spec?.description).toMatch(/no credentials/i);
+    expect(spec?.description).toMatch(/CFTC/);
+    expect(JSON.stringify(spec?.inputSchema ?? {})).not.toMatch(/api_key|apiKey|secret|password/);
+    const result = await call('market_positioning');
+    expect(result.error).toBe(false);
+    expect(result.json.provenance.endpoint).toBe('GET /api/edge-data');
+    expect(result.json.data.cot.asOf).toBe('2026-11-24');
+    expect(seen[0].pathname).toBe('/api/edge-data');
+    expect(seen[0].search).not.toMatch(/api_key|apiKey|token|secret/i);
+    expect(seen[0].searchParams.get('refresh')).toBeNull();
+    expect(calls[0].headers?.authorization).toBeUndefined();
+    const again = await call('market_positioning', { refresh: true });
+    expect(again.error).toBe(false);
+    expect(seen[1].searchParams.get('refresh')).toBe('1');
     await client.close();
   });
   it('sets, lists and deletes price alerts without an order confirmation token', async () => {
