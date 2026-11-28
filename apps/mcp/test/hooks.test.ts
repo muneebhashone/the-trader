@@ -1,8 +1,10 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import http from 'node:http';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const GUARD = path.resolve(__dirname, '../../../.claude/hooks/desk-guard.mjs');
+const BRIEF = path.resolve(__dirname, '../../../.claude/hooks/desk-brief.mjs');
 
 function guard(ev: unknown, env: Record<string, string> = {}) {
   const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify(ev), encoding: 'utf8', env: { ...process.env, TRADER_ALLOW_ROUTE: '', TRADER_DESK_AUTOCONFIRM: '', ...env } });
@@ -59,5 +61,63 @@ describe('desk guard (PreToolUse hook)', () => {
 
   it('never stands between Claude and the kill switch', () => {
     expect(guard({ tool_name: 'mcp__trader__route_kill', tool_input: {} })).toBeNull();
+  });
+});
+
+function brief(env: Record<string, string>) {
+  return new Promise<string>((resolve, reject) => {
+    const child = spawn(process.execPath, [BRIEF], { env: { ...process.env, ...env } });
+    let out = '';
+    let err = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error(err || `desk-brief exited ${code}`))));
+  });
+}
+
+function serve(desk: unknown) {
+  return new Promise<{ url: string; close: () => Promise<void> }>((resolve) => {
+    const server = http.createServer((req, res) => {
+      const p = req.url?.split('?')[0];
+      const body = p === '/api/desk' ? desk
+        : p === '/api/accounts' ? { active: 'paper', accounts: [{ accountId: 'paper', account: { name: 'Paper', mode: 'paper', settings: { rules: { enabled: false } } }, summary: { equity: 10000, unrealizedPnl: 0, freeMargin: 10000 }, positions: [], orders: [] }] }
+        : p === '/api/health' ? { feeds: {} }
+        : p === '/api/route/status' ? { killed: false, venues: [] }
+        : null;
+      if (!body) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      resolve({ url: `http://127.0.0.1:${port}`, close: () => new Promise((done) => server.close(() => done())) });
+    });
+  });
+}
+
+describe('desk brief (SessionStart hook)', () => {
+  it('prints Desk contradictions when the snapshot has any, and stays quiet when it does not', async () => {
+    const hit = await serve({
+      calls: [],
+      contradictions: [{ claim: 'US 10y above 5%', file: 'views.json', view: 'TLT', board: 'US10Y 4.94%', asOf: '2026-11-29T00:00:00.000Z' }],
+    });
+    const quiet = await serve({ calls: [], contradictions: [] });
+    try {
+      const out = await brief({ TRADER_URL: hit.url });
+      expect(out).toContain('Desk contradictions: US 10y above 5% (views.json TLT) vs US10Y 4.94% as of 2026-11-29T00:00:00.000Z.');
+      expect(await brief({ TRADER_URL: quiet.url })).not.toContain('Desk contradictions:');
+    } finally {
+      await hit.close();
+      await quiet.close();
+    }
+  });
+
+  it('does not print a contradictions line when the server is down', async () => {
+    const out = await brief({ TRADER_URL: 'http://127.0.0.1:9' });
+    expect(out).not.toContain('Desk contradictions:');
+    expect(out).toMatch(/not running/);
   });
 });

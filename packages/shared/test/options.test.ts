@@ -154,6 +154,18 @@ describe('payoff builder', () => {
     expect(r.maxLoss).toBeCloseTo(-97, 9);
   });
 
+  it('marks a 100-multiplier option in USD and names the per-share price', () => {
+    const contract = { type: 'call' as const, strike: 100, expiry: exp, multiplier: 100 };
+    const probe = payoff([{ kind: 'option', contract, qty: 1, price: 0 }], { spot: 100, now, r: 0.01, b: 0.01, iv: 0.2 });
+    const per = probe.greeks.valuePerUnit[0];
+    const r = payoff([{ kind: 'option', contract, qty: 1, price: per }], { spot: 100, now, r: 0.01, b: 0.01, iv: 0.2 });
+    expect(per).toBeGreaterThan(1);
+    expect(r.netPremium).toBeCloseTo(r.greeks.value, 6);
+    expect(r.greeks.value).toBeGreaterThan(100);
+    expect(Math.abs(r.greeks.pnl)).toBeLessThan(1);
+    expect(r.greeks.value).toBeCloseTo(r.greeks.valuePerUnit[0] * 100, 6);
+  });
+
   it('parses a leg string, converting BTC-quoted premiums', () => {
     const legs = parseLegs('long 1 BTC-27DEC26-100000-C @0.02, short 2 BTC-27DEC26-110000-C, long 0.5 BTC @60000', (c) => (c.strike === 110000 ? 300 : undefined), 60000);
     expect(legs).toHaveLength(3);

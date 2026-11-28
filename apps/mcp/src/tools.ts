@@ -11,10 +11,31 @@
  * Every result is a provenance envelope (see provenance.ts).
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { isMarketOpen, resolveInstrument } from '@trader/shared';
 import { z } from 'zod';
 import { TraderApi, TraderHttpError, TraderOffline } from './api.ts';
 import { ConfirmStore } from './confirm.ts';
 import { envelope } from './provenance.ts';
+
+const FX_MAJORS = new Set(['EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD']);
+
+/** Bid/ask plus session and spread flags. `closedMarket` is true outside the regular open (pre, post, or shut). `wideSpread` is an equity/ETF over 100bp or a major FX pair over 30bp. */
+export function annotateQuote<T extends { symbol?: string; bid: number; ask: number; time?: number }>(q: T, now: number) {
+  const bid = Number(q.bid);
+  const ask = Number(q.ask);
+  const mid = (bid + ask) / 2;
+  const spreadBp = bid > 0 && Number.isFinite(mid) && mid > 0 ? ((ask - bid) / mid) * 1e4 : null;
+  let closedMarket = false;
+  let wideSpread = false;
+  try {
+    const inst = resolveInstrument(String(q.symbol ?? ''));
+    closedMarket = !isMarketOpen(inst.session, now);
+    const equity = inst.market === 'stock' && inst.session === 'us_equity';
+    const major = FX_MAJORS.has(inst.symbol);
+    wideSpread = spreadBp != null && ((equity && spreadBp > 100) || (major && spreadBp > 30));
+  } catch { /* an unreadable symbol is not a flag */ }
+  return { ...q, mid, spreadBp, ageSec: Math.round(now - (q.time ?? now)), closedMarket, wideSpread };
+}
 
 /** Deribit (BTC-27DEC26-100000-C) or OCC (SPY261218C00600000) option symbols */
 const isOptionSymbol = (s: string) => /^[A-Z]+-\d{1,2}[A-Z]{3}\d{2}-[\d.]+-[CP]$/i.test(s) || /^[A-Z.]{1,6}\d{6}[CP]\d{8}$/i.test(s);
@@ -62,7 +83,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   tool('alerts_delete', 'Delete a price alert.', { id: z.string() }, { readOnlyHint: false }, async ({ id }) => text(envelope('DELETE /api/price-alerts', await api.del(`price-alerts/${encodeURIComponent(id)}`))));
 
   // ------------------------------------------------------------------ account / market
-  tool('market_events', 'Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends and Deribit crypto expiries; defaults to the active book and next 14 days. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Check coverage, asOf, estimated and warnings.', { from: z.string().optional().describe('YYYY-MM-DD or unix seconds'), to: z.string().optional(), symbols: z.array(z.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
+  tool('market_events', 'Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends and Deribit crypto expiries; defaults to the active book and next 14 days. Each event has iso (UTC), local (wall clock in its own timezone, e.g. 2026-12-09 14:00 America/New_York) and inDays. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Check coverage, asOf, estimated and warnings.', { from: z.string().optional().describe('YYYY-MM-DD or unix seconds'), to: z.string().optional(), symbols: z.array(z.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
     const result = await api.get('events', { from, to, symbols: symbols ? symbols.join(',') || ',' : undefined, accountId });
     return text(envelope('GET /api/events', result));
   });
@@ -84,7 +105,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
 
   tool(
     'market_quotes',
-    'Live bid/ask quotes with source, spread in bp and age in seconds. Omit symbols for every streamed symbol.',
+    'Live bid/ask quotes with source, spread in bp and age in seconds. closedMarket is set when that instrument\'s session is not in its regular open (pre-market, after-hours, or shut). wideSpread is set when an equity or ETF spread is over 100bp, or a major FX pair (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD) is over 30bp. Either flag means the quote is not a tradable price. Omit symbols for every streamed symbol.',
     { symbols: z.array(z.string()).optional().describe('e.g. ["BTCUSDT","EURUSD","SPY","XAUUSD"]') },
     RO,
     async ({ symbols }) => {
@@ -93,7 +114,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       const now = Date.now() / 1000;
       const rows = all
         .filter((q) => !want || want.includes(q.symbol))
-        .map((q) => ({ ...q, mid: (q.bid + q.ask) / 2, spreadBp: q.bid > 0 ? ((q.ask - q.bid) / ((q.bid + q.ask) / 2)) * 1e4 : null, ageSec: Math.round(now - q.time) }));
+        .map((q) => annotateQuote(q, now));
       const missing = want?.filter((s: string) => !rows.some((r) => r.symbol === s)) ?? [];
       return text(envelope('GET /api/quotes', rows, { notes: missing.length ? [`Not streaming yet: ${missing.join(', ')}. Use market_bars or add them to the watchlist.`] : undefined }));
     },
@@ -209,7 +230,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   );
   tool(
     'deriv_payoff',
-    'Payoff and greeks of a multi-leg structure at expiry and on a chosen date (`greeks` are as of now; with `days`, the curve and `greeksAtHorizon` are at that date). Legs like "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C, long 0.5 BTCUSDT".',
+    'Payoff and greeks of a multi-leg structure at expiry and on a chosen date (`greeks` are as of now; with `days`, the curve and `greeksAtHorizon` are at that date). greeks.value is the structure\'s current mark in USD. greeks.pnl is that mark minus the entry premium, in USD. greeks.valuePerUnit is each leg\'s model price per share or coin, before the contract multiplier. Legs like "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C, long 0.5 BTCUSDT".',
     { legs: z.string(), iv: z.number().optional().describe('override IV (fraction)'), days: z.number().optional().describe('evaluate N days from now'), range: z.number().optional().describe('price range ± fraction'), spot: z.number().optional() },
     RO,
     async (a) => text(envelope('POST /api/options/payoff', await api.post('options/payoff', a), { max: 150 })),
@@ -552,7 +573,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   );
 
   // ------------------------------------------------------------------ desk
-  tool('desk_snapshot', "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record.", { fresh: z.boolean().default(false) }, RO, async ({ fresh }) =>
+  tool('desk_snapshot', "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).", { fresh: z.boolean().default(false) }, RO, async ({ fresh }) =>
     text(envelope('GET /api/desk', await api.get('desk', { fresh: fresh ? 1 : undefined }, 120_000))),
   );
   tool('desk_app_state', 'What the trader is looking at in the app right now (symbol, timeframe, drawings, indicators, open panels), as the bridge state.', {}, RO, async () => text(envelope('GET /api/state', await api.get('state'))));

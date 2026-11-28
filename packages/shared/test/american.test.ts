@@ -68,8 +68,8 @@ describe('payoff with discrete dividends', () => {
     const iv = impliedVolAmerican(28.91, c, { S: 728.32, T, r: 0.04, b: 0.04, dividends, steps: 101 })!;
     const legs = [{ kind: 'option' as const, qty: 1, price: 28.91, iv, contract: c }];
     const withDivs = payoff(legs, { spot: 728.32, now, r: 0.04, b: 0.04, dividends: divs });
-    expect(Math.abs(withDivs.greeks.value)).toBeLessThan(5); // ≈ $0 of P&L on one contract (×100)
+    expect(Math.abs(withDivs.greeks.pnl)).toBeLessThan(5); // ≈ $0 of P&L on one contract (×100)
     const without = payoff(legs, { spot: 728.32, now, r: 0.04, b: 0.04 });
-    expect(Math.abs(without.greeks.value)).toBeGreaterThan(50); // ignoring the ex-date misprices it
+    expect(Math.abs(without.greeks.pnl)).toBeGreaterThan(50); // ignoring the ex-date misprices it
   });
 });
