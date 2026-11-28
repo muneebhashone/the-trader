@@ -69,7 +69,8 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 
 | # | Requirement | Check | Status |
 |---|---|---|---|
-| A1 | VaR / ES / correlations / tail share / what-if | Risk tab | ✅ |
+| A1 | VaR / ES / correlations / tail share / what-if | Risk tab | ✅ historical simulation, plus EWMA-filtered HS. The model is backtested on the book (Kupiec POF, Christoffersen independence, Basel zone) and the one that passes is recommended |
+| A6 | Options in the book's VaR by full revaluation, not delta | short-straddle test: delta-only understates the 99% VaR | ✅ every option is repriced on every historical day (BSM on the forward for crypto, BAW American for equity), with delta-only VaR beside it and a ±5/10-point vega stress. Implied vol is held fixed inside VaR (there is no free history of IV surfaces), and the report says so |
 | A2 | **Transaction-cost analysis**: shortfall vs arrival, spread paid, impact, by symbol/size/hour | `trader tca` | ✅ delay / half-spread / impact / fees per fill. The broker now records the arrival mid, fill mid and spread; older fills are estimated from 1m bars and counted separately |
 | A3 | Benchmark-relative performance: alpha, beta, tracking error, information ratio, up/down capture | Stats | ✅ account (realised equity) vs an SPY/BTC blend or any symbol; every backtest gets `vsHold` |
 | A4 | Tax lots (FIFO / LIFO / HIFO), US wash-sale detection, PSX CGT | `trader tax` | ✅ FIFO/LIFO/HIFO, short/long-term, stock wash sales (±30 days, basis and holding period carried over), PSX CGT. "Substantially identical" = same symbol only |
@@ -94,6 +95,9 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 | G2 | Every new module has tests; broker changes need a test that would fail without them | review rule | 🟡 |
 | G3 | Every external API is mocked in tests; no test touches the network or places an order | tests pass offline | ✅ |
 | G4 | Docs: README, coach skill and this file updated in the same PR as the feature | review rule | ✅ |
+| G5 | Reproducible research: every Lab run has a manifest (code commit + hash, data hash, result hash, data snapshot) and replays bit for bit | `trader lab-replay <id>` → MATCH | ✅ `data/runs/`, `/api/lab-runs`, MCP `research_runs` / `research_replay`; a mismatch says whether the code changed or determinism broke |
+| G6 | Exact-money invariants under random order flow | property tests | ✅ fast-check, 500 random sequences: cash = start + ledger, every fee in the ledger, realised P&L reconciles, position = Σ signed fills, equity = balance + unrealised. Arithmetic is IEEE doubles to a 1e-6 USD tolerance, not decimal |
+| G7 | Crash recovery: a restart mid-algo or straight after a trade neither loses nor repeats state | recovery drills | ✅ found and fixed: algo progress and the daily trade counter were saved on a 500 ms debounce, so a crash could resurrect a half-filled TWAP with no algo or reset the trade limit; they are now written in the same tick as the fill |
 
 ---
 
