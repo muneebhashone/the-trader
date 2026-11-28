@@ -25,6 +25,16 @@ describe('cpcv', () => {
     expect(r.pbo).not.toBeNull();
   }, 120_000);
 
+  it('names current effective configurations and ledger-effective trials accurately in warnings', () => {
+    const r = cpcv(walk(500, 5), donchian, { symbol: 'BTCUSDT', tf: '1d', space: {}, minTrades: 0, purge: 10000, priorTrials: { n: 500, sum: 0, sumSq: 1 } });
+    const warning = r.warnings.find(x => x.includes('OOS band is not a distribution'))!;
+    expect(warning).toContain(`configEffectiveN ${r.configEffectiveN.toFixed(2)}`);
+    expect(warning).toContain(`ledgerEffectiveTrials ${r.ledgerEffectiveTrials}`);
+    expect(warning).not.toMatch(/effective configurations \(\d/);
+    expect(r.runOnlyDeflatedSharpe?.rawTrials).toBeLessThan(r.cumulativeTrials);
+    expect(r.runOnlyDeflatedSharpe?.label).toMatch(/global ledger by design/);
+  });
+
   it('on a strongly rising market, beating cash is not enough: it must beat buy & hold', () => {
     const r = cpcv(walk(1200, 3, 0.002), donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 30 });
     expect(r.vsHold).not.toBeNull();
