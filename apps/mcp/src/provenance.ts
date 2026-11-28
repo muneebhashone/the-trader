@@ -101,6 +101,9 @@ export function compact(data: unknown, opts: { max?: number; drop?: string[] } =
       }
       return out;
     }
+    // 8 significant digits keeps prices and ratios exact enough and the response small; timestamp-sized values
+    // (unix seconds, with milliseconds) keep full precision so events can still be ordered
+    if (typeof v === 'number' && Number.isFinite(v) && !Number.isInteger(v) && Math.abs(v) < 1e8) return Number(v.toPrecision(8));
     return v;
   };
   const out = walk(data, '');
