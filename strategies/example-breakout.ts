@@ -12,6 +12,11 @@
  *  - size with { stop, risk } (fraction of equity lost at the stop) or { notional } (fraction of equity).
  *  - ctx.ind.* are causal indicators. For your own, use ctx.ind.custom(name, candles => series) and run
  *    the backtest with --audit: it fails if the series repaints (changes its past when new bars arrive).
+ *  - Params can be numbers (default), enum ({ type: 'enum', options: ['a', 'b'], default: 'a' }),
+ *    or bool ({ type: 'bool', default: false }). The optimiser searches enum options and both booleans.
+ *  - Declare assets: ['SPY'] to load another symbol. ctx.asset('SPY') exposes bars, OHLCV,
+ *    highest/lowest and indicators, limited to bars closed by this bar's close. Check .bars first.
+ *    These views are read-only; orders still trade the main symbol. See the pairs-zscore built-in.
  */
 import type { Strategy } from '@trader/backtest';
 

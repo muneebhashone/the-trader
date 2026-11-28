@@ -57,6 +57,7 @@ import type {
   Params,
   PositionView,
   Strategy,
+  AssetView,
 } from './types.ts';
 
 export interface RunOptions {
@@ -65,6 +66,9 @@ export interface RunOptions {
   /** instrument override (e.g. with live financing applied); default the catalog instrument */
   inst?: Instrument;
   params?: Partial<Params>;
+  /** Additional symbols, with timestamps representing bar opens at `tf`. */
+  assets?: Record<string, Candle[]>;
+  pythonTimeoutMs?: number;
   config?: BacktestConfig;
   /** conversion series (e.g. USDJPY daily) so non-USD quotes convert at the rate of the day, not 1:1 */
   fx?: Record<string, Candle[]>;
@@ -141,6 +145,13 @@ export function warmupBars(s: Strategy<any>, p: Params): number {
 type Action = () => void;
 
 export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: RunOptions): BacktestResult {
+  const lifecycle = strategy as Strategy<any> & { beginRun?: (opts: RunOptions) => void; endRun?: () => void };
+  lifecycle.beginRun?.(opts);
+  try { return runBacktestInner(candles, strategy, opts); }
+  finally { lifecycle.endRun?.(); }
+}
+
+function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunOptions): BacktestResult {
   const cfg = {
     balance: opts.config?.balance ?? 10000,
     risk: opts.config?.risk ?? 0.01,
@@ -217,6 +228,40 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
 
   // ---- data accessors
   const { ind, idx } = seriesView(candles, () => bar, opts.onCustom);
+  const assetViews = new Map<string, AssetView>();
+  for (const [symbol, cs] of Object.entries(opts.assets ?? {})) {
+    for (let i = 1; i < cs.length; i++) if (cs[i].time <= cs[i - 1].time) throw new Error(`${symbol}: asset timestamps must be strictly increasing`);
+    // Binary search the latest asset bar whose close is no later than the main close.
+    const barOf = () => {
+      const cutoff = candles[bar].time + tfSec;
+      let lo = 0, hi = cs.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (cs[mid].time + tfSec <= cutoff) lo = mid + 1; else hi = mid; }
+      return lo - 1;
+    };
+    const get = (back = 0) => {
+      if (!Number.isInteger(back) || back < 0) throw new Error('lookahead: back must be a non-negative integer');
+      const k = barOf() - back;
+      if (k < 0) throw new Error(`${symbol}: no closed bar ${back} back yet`);
+      return cs[k];
+    };
+    const sv = seriesView(cs, barOf);
+    // Unlike the main series, an asset has a different clock; custom functions receive
+    // only its closed prefix so they cannot inspect later asset bars.
+    sv.ind.custom = (_name, compute, back = 0) => {
+      if (!Number.isInteger(back) || back < 0) throw new Error('lookahead: back must be a non-negative integer');
+      const end = barOf() + 1;
+      return end - back > 0 ? compute(cs.slice(0, end).map(c => ({ ...c })))[end - back - 1] ?? null : null;
+    };
+    assetViews.set(symbol, {
+      get bars() { return barOf() + 1; },
+      open: b => get(b).open, high: b => get(b).high, low: b => get(b).low,
+      close: b => get(b).close, volume: b => get(b).volume,
+      candle: b => ({ ...get(b) }),
+      highest: (n, b = 0) => { if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer'); return Math.max(...Array.from({ length: Math.min(n, Math.max(0, barOf() - b + 1)) }, (_, j) => get(b + j).high)); },
+      lowest: (n, b = 0) => { if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer'); return Math.min(...Array.from({ length: Math.min(n, Math.max(0, barOf() - b + 1)) }, (_, j) => get(b + j).low)); },
+      ind: sv.ind,
+    });
+  }
 
   // ---- orders
   let queue: Action[] = [];
@@ -323,16 +368,23 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     volume: (b) => candles[idx(b)].volume,
     candle: (b) => candles[idx(b)],
     highest: (len, b = 0) => {
+      if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer');
       let h = -Infinity;
       for (let j = Math.max(0, bar - b - len + 1); j <= bar - b; j++) h = Math.max(h, candles[j].high);
       return h;
     },
     lowest: (len, b = 0) => {
+      if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer');
       let l = Infinity;
       for (let j = Math.max(0, bar - b - len + 1); j <= bar - b; j++) l = Math.min(l, candles[j].low);
       return l;
     },
     ind,
+    asset: (symbol) => {
+      const view = assetViews.get(symbol);
+      if (!view) throw new Error(`asset ${symbol} was not supplied`);
+      return view;
+    },
     get position() {
       return positionView();
     },

@@ -15,6 +15,20 @@ export interface ParamSpec {
 
 export type Params = Record<string, number | string | boolean>;
 
+/** A read-only series of closed bars for another symbol. */
+export interface AssetView {
+  readonly bars: number;
+  open(back?: number): number;
+  high(back?: number): number;
+  low(back?: number): number;
+  close(back?: number): number;
+  volume(back?: number): number;
+  candle(back?: number): Readonly<Candle>;
+  highest(n: number, back?: number): number;
+  lowest(n: number, back?: number): number;
+  readonly ind: Indicators;
+}
+
 export interface EntryRequest {
   /** units to trade; if omitted, size comes from `risk` (needs `stop`) or from `notional` */
   qty?: number;
@@ -61,6 +75,7 @@ export interface BarContext<P extends Params = Params> {
   lowest(n: number, back?: number): number;
   /** causal indicator values at bar `i - back` (null during warm-up) */
   ind: Indicators;
+  asset(symbol: string): AssetView;
   readonly position: PositionView | null;
   readonly equity: number;
   readonly balance: number;
@@ -105,6 +120,8 @@ export interface Strategy<P extends Params = Params> {
   name: string;
   description: string;
   params: { [K in keyof P]: ParamSpec };
+  /** Additional symbols to load at the same timeframe. */
+  assets?: string[];
   /** bars needed before the first signal (default: the largest period-like parameter + 1) */
   warmup?: (p: P) => number;
   onBar: (ctx: BarContext<P>) => void;
