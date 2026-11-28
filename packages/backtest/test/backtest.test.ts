@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { type Candle, resolveInstrument, deflatedSharpe, expectedMaxSharpe, normCdf, normInv, probabilisticSharpe, seededRng, bootstrapMeanCI, monteCarloTrades } from '@trader/shared';
 import {
   BUILTIN_STRATEGIES,
@@ -6,10 +9,14 @@ import {
   donchianBreakout,
   gridFromSpecs,
   liquidityModel,
+  loadCsv,
+  findPython,
+  loadPythonStrategy,
   lookaheadAudit,
   optimize,
   runBacktest,
   smaCross,
+  pairsZscore,
   spaceSize,
   walkForward,
   type Strategy,
@@ -17,6 +24,69 @@ import {
 
 const DAY = 86400;
 const T0 = Date.UTC(2020, 0, 1) / 1000;
+
+const python = findPython();
+it.skipIf(!python)(`Python SMA cross matches TypeScript trades${python ? '' : ' (Python not found)'}`, () => {
+  const candles = walk(300, { seed: 14 });
+  const params = { fast: 5, slow: 20, atrStop: 3, shorts: 1 };
+  const opts = { symbol: 'AAPL', tf: '1d', params, config: { fast: true } };
+  const py = loadPythonStrategy(path.resolve('strategies/sma_cross.py'));
+  const actual = runBacktest(candles, py, opts);
+  const expected = runBacktest(candles, smaCross, opts);
+  expect(expected.trades.length).toBeGreaterThan(0);
+  expect(actual.trades).toEqual(expected.trades);
+  expect(lookaheadAudit(candles, py, opts, [0.5]).ok).toBe(true);
+});
+
+it.skipIf(!python)('stops a Python strategy that does not respond', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-python-'));
+  const file = path.join(dir, 'hang.py');
+  try {
+    fs.writeFileSync(file, 'import sys, json, time\nif "--describe" in sys.argv:\n print(json.dumps({"name":"hang","params":{}}))\nelse:\n time.sleep(60)\n');
+    const strategy = loadPythonStrategy(file);
+    expect(() => runBacktest(walk(4), strategy, { symbol: 'AAPL', tf: '1d', pythonTimeoutMs: 300, config: { fast: true } })).toThrow(/timed out after 300ms/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('reports CSV quality and refuses duplicate or unsorted timestamps', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-csv-'));
+  const file = path.join(dir, 'bars.csv');
+  try {
+    const header = 'time,open,high,low,close,volume\n';
+    fs.writeFileSync(file, header + '2020-01-01T00:00:00Z,1,2,1,2,10\n1578009600,0,1,2,1,10\n');
+    const data = loadCsv(file, '1d');
+    expect(data.source).toBe(`csv:${file}`);
+    expect(data.warnings[0]).toContain('1 gaps');
+    expect(data.warnings[0]).toContain('1 rows with non-positive');
+    expect(data.warnings[0]).toContain('1 rows with high < low');
+    fs.writeFileSync(file, header + '1,1,2,1,2,10\n1,1,2,1,2,10\n');
+    expect(() => loadCsv(file, '1d')).toThrow(/duplicate/);
+    fs.writeFileSync(file, header + '2,1,2,1,2,10\n1,1,2,1,2,10\n');
+    expect(() => loadCsv(file, '1d')).toThrow(/unsorted/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('exposes only asset bars closed by the main bar close', () => {
+  const main = walk(12);
+  const other = walk(12).map(c => ({ ...c, time: c.time + DAY / 2 }));
+  const seen: number[] = [];
+  const strategy: Strategy<{}> = { name: 'clock', description: '', params: {}, warmup: () => 1, onBar(ctx) {
+    const a = ctx.asset('SPY');
+    seen.push(a.bars ? a.candle().time : -1);
+    if (a.bars) expect(a.candle().time + DAY).toBeLessThanOrEqual(ctx.time + DAY);
+  } };
+  runBacktest(main, strategy, { symbol: 'SPY', tf: '1d', assets: { SPY: other }, config: { fast: true } });
+  expect(seen[0]).toBe(-1);
+  expect(seen[1]).toBe(other[0].time);
+});
+
+it('runs and audits the pairs example', () => {
+  const main = walk(100, { seed: 1 });
+  const assets = { SPY: walk(100, { seed: 2 }) };
+  const opts = { symbol: 'AAPL', tf: '1d', assets, config: { fast: true } };
+  expect(runBacktest(main, pairsZscore, opts).plots.zscore.some(x => x !== null)).toBe(true);
+  expect(lookaheadAudit(main, pairsZscore, opts).ok).toBe(true);
+});
 
 it('builds typed parameter grids and respects fixed values', () => {
   const strategy = { params: {
@@ -161,7 +231,7 @@ describe('lookahead audit', () => {
   it('passes every built-in strategy', () => {
     const c = walk(700, { seed: 21, drift: 0.0003 });
     for (const s of BUILTIN_STRATEGIES) {
-      const a = lookaheadAudit(c, s, base);
+      const a = lookaheadAudit(c, s, { ...base, assets: { SPY: walk(700, { seed: 22 }) } });
       expect(a.ok, `${s.name}: ${JSON.stringify(a.mismatches)}`).toBe(true);
     }
   });

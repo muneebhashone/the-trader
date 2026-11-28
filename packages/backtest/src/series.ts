@@ -31,6 +31,7 @@ export function seriesView(
     return v;
   };
   const at = (s: Series, back = 0): number | null => {
+    if (!Number.isInteger(back) || back < 0) throw new Error('lookahead: back must be a non-negative integer');
     const k = barOf() - back;
     return k >= 0 && k < s.length ? s[k] : null;
   };
@@ -74,6 +75,7 @@ export function seriesView(
         b,
       ),
     donchian: (len, b = 0) => {
+      if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer');
       const end = barOf() - b - 1; // the channel of the bars *before* the reference bar
       if (end - len + 1 < 0) return null;
       let hi = -Infinity;

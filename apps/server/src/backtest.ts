@@ -7,6 +7,9 @@ import {
   conversionSeries,
   gridFromSpecs,
   loadHistory,
+  loadCsv,
+  loadStrategyAssets,
+  findStrategy,
   type Objective,
   OBJECTIVES,
   type Params,
@@ -40,6 +43,7 @@ export interface BacktestJob {
   inst?: Instrument;
   financing?: FinancingPayload;
   fx?: Record<string, Candle[]>;
+  assets?: Record<string, Candle[]>;
   dividends?: { exTime: number; amount: number }[];
   dividendsBySymbol?: Record<string, { exTime: number; amount: number }[]>;
   strategy: string;
@@ -49,6 +53,7 @@ export interface BacktestJob {
   params: Params;
   config: BacktestConfig;
   candles: Candle[];
+  dataWarnings?: string[];
   magnifier?: Candle[];
   audit?: boolean;
   space?: SearchSpace;
@@ -79,6 +84,7 @@ export interface BacktestRequest {
   tf?: string;
   from?: number;
   to?: number;
+  data?: { path: string };
   params?: Params;
   config?: Omit<BacktestConfig, 'magnifier' | 'tradeFrom' | 'fast'>;
   magnify?: string;
@@ -272,8 +278,11 @@ export class BacktestService {
     if (!req.strategy || !req.symbol) throw new Error('strategy and symbol required');
     const inst = resolveInstrument(req.symbol);
     const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
-    const { candles, sources } = await loadHistory(fetch, inst.symbol, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 5000 : undefined });
-    if (candles.length < 50) throw new Error(`only ${candles.length} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
+    const own = req.data ? loadCsv(req.data.path, tf) : undefined;
+    const { candles, sources } = own ? { candles: own.candles.filter(c => (req.from === undefined || c.time >= req.from) && (req.to === undefined || c.time <= req.to)), sources: [own.source] } : await loadHistory(fetch, inst.symbol, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 5000 : undefined });
+    if (candles.length < (own ? 2 : 50)) throw new Error(`only ${candles.length} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
+    const strategy = await findStrategy(req.strategy, STRATEGY_DIR);
+    const assets = await loadStrategyAssets(fetch, strategy, tf, candles);
     let magnifier: Candle[] | undefined;
     if (req.magnify) {
       if (!(tfSeconds(req.magnify) < tfSeconds(tf))) throw new Error('the magnifier timeframe must be lower than the test timeframe');
@@ -303,6 +312,8 @@ export class BacktestService {
       params: req.params ?? {},
       config: { ...(req.config ?? {}), calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined },
       candles,
+      dataWarnings: own?.warnings,
+      assets,
       magnifier,
       audit: req.audit,
       space,
@@ -319,7 +330,7 @@ export class BacktestService {
     const out = await this.spawn(job, id);
     const manifest = this.record(id, req, job, out, sources);
     if (mode !== 'backtest') recordTrials([inst.symbol], tf, req.strategy, mode, ...range, out?.result?.trialStats);
-    return { id, manifest, sources, bars: candles.length, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
+    return { id, manifest, sources, source: own?.source, warnings: own?.warnings, bars: candles.length, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
   }
 }
 
