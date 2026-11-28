@@ -19,6 +19,16 @@ import { envelope } from './provenance.ts';
 
 const FX_MAJORS = new Set(['EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD']);
 
+/**
+ * What the tools and the brief say. Stored `live` is the paper book on live prices.
+ * The database value is left as `live` so the engine and the UI chip keep working.
+ */
+export function accountModeLabel(mode: unknown): string {
+  if (mode === 'live') return 'paper (live market data)';
+  if (mode === 'replay') return 'replay';
+  return typeof mode === 'string' && mode ? mode : '?';
+}
+
 /** Bid/ask plus session and spread flags. `closedMarket` is true outside the regular open (pre, post, or shut). `wideSpread` is an equity/ETF over 100bp or a major FX pair over 30bp. */
 export function annotateQuote<T extends { symbol?: string; bid: number; ask: number; time?: number }>(q: T, now: number) {
   const bid = Number(q.bid);
@@ -89,18 +99,29 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   });
   tool(
     'market_positioning',
-    'Positioning and plumbing from public sources, no API key and no credentials: CFTC COT (gold, silver, WTI, BTC, ES) with crowding percentiles, the Reg SHO threshold list, SEC fails-to-deliver, and the PSX snapshot. Same payload as edge-live, from any folder. Cite the CFTC report date (Tuesday data, published Friday). Legacy non-commercial is not managed money.',
-    { refresh: z.boolean().optional().describe('Bypass the 6h cache') },
+    'Positioning and plumbing from public sources, no API key and no credentials: CFTC COT (gold, silver, WTI, BTC, ES) and Traders in Financial Futures (CME bitcoin and ether: asset managers, leveraged funds, dealers) with crowding percentiles, CFTC freshness (current, delayed-by-holiday, or stale), spot crypto ETF daily net flows in US$ millions, the Reg SHO threshold list, SEC fails-to-deliver, and the PSX snapshot. relevant is the book and the watchlist; other is the rest. Same payload as edge-live, from any folder. Cite cot.freshness (Tuesday data, normally released Friday 15:30 America/New_York; a federal holiday delays it). Legacy non-commercial is not managed money.',
+    {
+      refresh: z.boolean().optional().describe('Bypass the 6h cache'),
+      relevantTo: z.array(z.string()).optional().describe('Symbols to rank first. Omit for the active book plus the watchlist'),
+    },
     RO,
-    async ({ refresh }) => text(envelope('GET /api/edge-data', await api.get('edge-data', refresh ? { refresh: 1 } : undefined, 120_000))),
+    async ({ refresh, relevantTo }) => {
+      const query: Record<string, string | number> = {};
+      if (refresh) query.refresh = 1;
+      if (relevantTo?.length) query.relevantTo = relevantTo.join(',');
+      return text(envelope('GET /api/edge-data', await api.get('edge-data', Object.keys(query).length ? query : undefined, 120_000)));
+    },
   );
-  tool('account_state', 'The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, the options book (legs, marks, greeks, realised P&L and fees since the last reset), the last reset, and the trading rules in force. Start here.', { accountId: acctId }, RO, async ({ accountId }) => {
+  tool('account_state', 'The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, the options book (legs, marks, greeks, realised P&L and fees since the last reset), the last reset, and the trading rules in force. mode is the label: paper (live market data) or replay. storedMode is the database value and is never real money. Start here.', { accountId: acctId }, RO, async ({ accountId }) => {
     const all = await api.get('accounts');
     const id = accountId ?? all.active;
     const a = all.accounts.find((x: any) => x.accountId === id);
     if (!a) throw new Error(`No account ${id}`);
-    const others = all.accounts.filter((x: any) => x.accountId !== id).map((x: any) => ({ id: x.accountId, name: x.account.name, mode: x.account.mode, equity: x.summary.equity }));
-    return text(envelope('GET /api/accounts', { active: id, ...a, otherAccounts: others }));
+    const storedMode = a.account?.mode;
+    const modeLabel = accountModeLabel(storedMode);
+    const others = all.accounts.filter((x: any) => x.accountId !== id).map((x: any) => ({ id: x.accountId, name: x.account.name, mode: accountModeLabel(x.account.mode), storedMode: x.account.mode, equity: x.summary.equity }));
+    const notes = storedMode === 'live' ? ["storedMode 'live' is paper on live prices, not real money."] : undefined;
+    return text(envelope('GET /api/accounts', { active: id, ...a, account: { ...a.account, mode: modeLabel, storedMode }, modeLabel, otherAccounts: others }, { notes }));
   });
 
   tool(

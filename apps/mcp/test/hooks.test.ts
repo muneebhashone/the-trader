@@ -77,13 +77,15 @@ function brief(env: Record<string, string>) {
   });
 }
 
-function serve(desk: unknown) {
+function serve(desk: unknown, opts: { mode?: string; health?: unknown } = {}) {
+  const mode = opts.mode ?? 'paper';
+  const health = opts.health ?? { feeds: {} };
   return new Promise<{ url: string; close: () => Promise<void> }>((resolve) => {
     const server = http.createServer((req, res) => {
       const p = req.url?.split('?')[0];
       const body = p === '/api/desk' ? desk
-        : p === '/api/accounts' ? { active: 'paper', accounts: [{ accountId: 'paper', account: { name: 'Paper', mode: 'paper', settings: { rules: { enabled: false } } }, summary: { equity: 10000, unrealizedPnl: 0, freeMargin: 10000 }, positions: [], orders: [] }] }
-        : p === '/api/health' ? { feeds: {} }
+        : p === '/api/accounts' ? { active: 'paper', accounts: [{ accountId: 'paper', account: { name: 'Paper', mode, settings: { rules: { enabled: false } } }, summary: { equity: 10000, unrealizedPnl: 0, freeMargin: 10000 }, positions: [], orders: [] }] }
+        : p === '/api/health' ? health
         : p === '/api/route/status' ? { killed: false, venues: [] }
         : null;
       if (!body) { res.writeHead(404); res.end(); return; }
@@ -119,5 +121,36 @@ describe('desk brief (SessionStart hook)', () => {
     const out = await brief({ TRADER_URL: 'http://127.0.0.1:9' });
     expect(out).not.toContain('Desk contradictions:');
     expect(out).toMatch(/not running/);
+  });
+
+  it('calls a stored live account paper on live prices, and a replay account replay', async () => {
+    const live = await serve({ calls: [] }, { mode: 'live' });
+    const replay = await serve({ calls: [] }, { mode: 'replay' });
+    try {
+      const liveOut = await brief({ TRADER_URL: live.url });
+      expect(liveOut).toContain('paper (live market data)');
+      expect(liveOut).not.toContain('(live, paper)');
+      const replayOut = await brief({ TRADER_URL: replay.url });
+      expect(replayOut).toContain('(replay)');
+      expect(replayOut).not.toContain('paper (live market data)');
+    } finally {
+      await live.close();
+      await replay.close();
+    }
+  });
+
+  it('prints an instrument the venue does not offer once, and does not call that a feed outage', async () => {
+    const srv = await serve(
+      { calls: [] },
+      { health: { feeds: { providers: { oanda: { ok: true, active: true } }, unavailable: [{ source: 'oanda', status: 'unavailable', detail: 'USDPKR (USD_PKR is not offered)' }] } } },
+    );
+    try {
+      const out = await brief({ TRADER_URL: srv.url });
+      expect(out.match(/Unavailable:/g)).toEqual(['Unavailable:']);
+      expect(out).toContain('Unavailable: USDPKR (USD_PKR is not offered).');
+      expect(out).not.toMatch(/DOWN: oanda/);
+    } finally {
+      await srv.close();
+    }
   });
 });
