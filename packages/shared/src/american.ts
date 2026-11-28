@@ -1,6 +1,9 @@
 import { bsm, ncdf, type Greeks, type OptionContract, type PriceInputs } from './options.ts';
 
 export interface CashDividend { t: number; amount: number }
+/** Leisen–Reimer steps used wherever a dividend tree prices an option: chain IVs, marks, payoff and VaR agree. */
+export const DIVIDEND_TREE_STEPS = 101;
+
 export interface TreeOptions { steps?: number; dividends?: CashDividend[]; /** record the early-exercise boundary (slower) */ boundary?: boolean }
 const payoff = (p: PriceInputs, S: number) => Math.max(0, p.type === 'call' ? S - p.K : p.K - S);
 
@@ -122,7 +125,8 @@ export function americanPrice(contract: Pick<OptionContract, 'type' | 'strike'>,
   const { steps, dividends, ...rest } = inputs;
   const p: PriceInputs = { ...rest, K: contract.strike, type: contract.type };
   const tree = dividends?.some((d) => d.t > 0 && d.t <= p.T && d.amount > 0);
-  const price = (v: PriceInputs) => tree ? binomialAmerican(v, { steps, dividends }).price : baw(v);
+  // `shift` years of time passing moves every dividend that much closer (paid ones drop out)
+  const price = (v: PriceInputs, shift = 0) => tree ? binomialAmerican(v, { steps, dividends: shift ? dividends!.map((d) => ({ t: d.t - shift, amount: d.amount })).filter((d) => d.t > 0) : dividends }).price : baw(v);
   const value = price(p);
   const h = Math.max(p.S * 1e-3, 1e-4), v = Math.max(1e-5, Math.min(1e-4, p.sigma / 2)), rate = 1e-4;
   const up = price({ ...p, S: p.S + h }), down = price({ ...p, S: p.S - h });
@@ -131,7 +135,7 @@ export function americanPrice(contract: Pick<OptionContract, 'type' | 'strike'>,
   const bumpedRate = (dr: number) => ({ ...p, r: p.r + dr, b: p.b === undefined ? undefined : p.b });
   return { price: value, delta: greeks?.delta ?? (up - down) / (2 * h), gamma: greeks?.gamma ?? (up - 2 * value + down) / h ** 2,
     // theta by bump-and-reprice for both pricers: one consistent definition (value change per year of time passing)
-    theta: dt > 0 ? (price({ ...p, T: p.T - dt }) - value) / dt : 0,
+    theta: dt > 0 ? (price({ ...p, T: p.T - dt }, dt) - value) / dt : 0,
     vega: p.sigma > v ? (price({ ...p, sigma: p.sigma + v }) - price({ ...p, sigma: p.sigma - v })) / (2 * v) : 0,
     rho: (price(bumpedRate(rate)) - price(bumpedRate(-rate))) / (2 * rate) };
 }

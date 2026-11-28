@@ -199,7 +199,7 @@ describe('settlement and projected dividends', () => {
     const dates = ['2025-03-01', '2025-05-31', '2025-08-30', '2025-11-29'].map((x) => Date.parse(x + 'T14:30:00Z') / 1000);
     const { f, calls } = fake({ 'finance/chart/TEST': () => ({ body: { chart: { result: [{ events: { dividends: Object.fromEntries(dates.map((date) => [date, { date, amount: 1.25 }])) } }] } } }) });
     const now = Date.parse('2025-12-01T00:00:00Z') / 1000;
-    expect(await estimatedNextDividend('TEST', f, now)).toEqual({ time: dates[3] + 91 * 86400, amount: 1.25, estimated: true });
+    expect(await estimatedNextDividend('TEST', f, now)).toEqual({ time: dates[3] + 91 * 86400, amount: 1.25, gapDays: 91, estimated: true });
     await estimatedNextDividend('TEST', f, now);
     expect(calls).toHaveLength(1);
   });

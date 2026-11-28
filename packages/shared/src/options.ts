@@ -1,4 +1,4 @@
-import { americanPrice } from './american.ts';
+import { americanPrice, DIVIDEND_TREE_STEPS } from './american.ts';
 /**
  * Options: pricing, greeks, implied volatility, contract parsing, smiles / term structure / surface, and a
  * multi-leg payoff builder. Pure functions, no I/O.
@@ -270,6 +270,8 @@ export interface OptionQuote {
   underlyingPrice: number;
   /** spot / index price */
   indexPrice: number;
+  /** equity: the projected cash dividends (unix s, $/share) inside this option's life that its IVs were solved with */
+  dividends?: { time: number; amount: number }[];
   openInterest: number;
   volume: number;
   source: 'deribit' | 'yahoo';
@@ -435,6 +437,8 @@ export interface PayoffOptions {
   /** price range as a fraction of spot (default ±50%) */
   range?: number;
   steps?: number;
+  /** equity: projected cash dividends (unix s, $/share). When given, American legs use the dividend tree and b should be r */
+  dividends?: { time: number; amount: number }[];
 }
 
 export interface PayoffResult {
@@ -459,12 +463,17 @@ export function payoff(legs: Leg[], o: PayoffOptions): PayoffResult {
   const expiry = optionLegs.length ? Math.min(...optionLegs.map((l) => l.contract.expiry)) : null;
   const at = o.at ?? o.now;
   const units = (l: Leg) => (l.kind === 'option' ? l.qty * l.contract.multiplier : l.qty);
+  // cash dividends still to come at valuation time t, inside a life of T years (the same schedule the chain's IVs used)
+  const divs = (t: number, T: number) => {
+    const ds = (o.dividends ?? []).map((d) => ({ t: yearsTo(d.time, t), amount: d.amount })).filter((d) => d.t > 0 && d.t <= T);
+    return ds.length ? { dividends: ds, steps: DIVIDEND_TREE_STEPS } : {};
+  };
   const netPremium = legs.reduce((a, l) => a + (l.kind === 'option' ? units(l) * l.price : 0), 0);
 
   const legValue = (l: Leg, S: number, t: number): number => {
     if (l.kind === 'underlying') return l.qty * (S - l.price);
     const T = yearsTo(l.contract.expiry, t);
-    const inputs = { S: Math.max(S, 1e-9), T, r, b, sigma: l.iv ?? sigma };
+    const inputs = { S: Math.max(S, 1e-9), T, r, b, sigma: l.iv ?? sigma, ...divs(t, T) };
     const v = T > 0 ? (l.contract.style === 'equity' ? americanPrice(l.contract, inputs).price : bsm({ ...inputs, K: l.contract.strike, type: l.contract.type }).price) : intrinsic(l.contract.type, S, l.contract.strike);
     return units(l) * (v - l.price);
   };
@@ -506,7 +515,7 @@ export function payoff(legs: Leg[], o: PayoffOptions): PayoffResult {
       continue;
     }
     const T = yearsTo(l.contract.expiry, at);
-    const inputs = { S: o.spot, T, r, b, sigma: l.iv ?? sigma };
+    const inputs = { S: o.spot, T, r, b, sigma: l.iv ?? sigma, ...divs(at, T) };
     const g = l.contract.style === 'equity' ? americanPrice(l.contract, inputs) : bsm({ ...inputs, K: l.contract.strike, type: l.contract.type });
     const u = units(l);
     greeks.delta += u * g.delta;

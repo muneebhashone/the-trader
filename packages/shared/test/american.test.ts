@@ -56,3 +56,20 @@ it('prices equity payoff legs with the American model', () => {
   const expected = americanPrice(c, { S: 600, T: yearsTo(c.expiry, now), r: 0.04, b: 0.04, sigma: 0.4 });
   expect(result.greeks.value).toBeCloseTo(expected.price * 100, 6);
 });
+
+describe('payoff with discrete dividends', () => {
+  it('reprices an equity put at the mid its IV was solved from when given the same dividends', async () => {
+    const { payoff, parseOcc, impliedVolAmerican } = await import('../src/index.ts');
+    const now = Date.parse('2026-11-28T18:00:00Z') / 1000;
+    const c = parseOcc('SPY261231P00750000')!;
+    const divs = [{ time: Date.parse('2026-12-18T14:30:00Z') / 1000, amount: 1.889 }];
+    const T = (c.expiry - now) / (365 * 86400);
+    const dividends = divs.map((d) => ({ t: (d.time - now) / (365 * 86400), amount: d.amount }));
+    const iv = impliedVolAmerican(28.91, c, { S: 728.32, T, r: 0.04, b: 0.04, dividends, steps: 101 })!;
+    const legs = [{ kind: 'option' as const, qty: 1, price: 28.91, iv, contract: c }];
+    const withDivs = payoff(legs, { spot: 728.32, now, r: 0.04, b: 0.04, dividends: divs });
+    expect(Math.abs(withDivs.greeks.value)).toBeLessThan(5); // ≈ $0 of P&L on one contract (×100)
+    const without = payoff(legs, { spot: 728.32, now, r: 0.04, b: 0.04 });
+    expect(Math.abs(without.greeks.value)).toBeGreaterThan(50); // ignoring the ex-date misprices it
+  });
+});

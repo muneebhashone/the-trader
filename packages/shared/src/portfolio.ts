@@ -46,9 +46,10 @@ export interface PortfolioRisk {
   worstDays: { time: number; pnl: number; drivers: { symbol: string; pnl: number }[] }[];
   /**
    * Option positions, when the book has any. They enter VaR by full revaluation on each historical day (not by
-   * delta). The delta-only VaR is shown beside it (the gap is gamma), and vega as a separate stress because
-   * implied vol is held fixed in the scenarios. In `positions` each underlying's options appear as
-   * "<underlying> options" with their delta-equivalent exposure.
+   * delta). The delta-only VaR is shown beside it (the gap is convexity net of time decay, not gamma alone), and
+   * vega as a separate stress. In `positions` each underlying's options appear as "<underlying> options": exposure
+   * is net delta dollars; weight uses gross delta dollars (Σ |leg delta|·S, so a short straddle is not "zero");
+   * volAnn is the P&L's annualised stdev per gross delta dollar, comparable with the linear rows.
    */
   options: {
     method: string;
@@ -108,6 +109,8 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
   interface Comp {
     symbol: string;
     exposureUsd: number;
+    /** gross delta dollars (options): sum of |leg delta| x S */
+    grossUsd?: number;
     /** what correlations use: the asset's returns for a linear position, the group's own P&L for options */
     ret: number[];
     pnl: number[];
@@ -143,7 +146,10 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     const theta = ls.reduce((acc, l) => acc + legPnl(l, 0, 0, 1 / 365), 0);
     return { u, ls, S, delta, gamma, value, theta, pnl, deltaPnl: r.map((x) => delta * S * x), r, coShocked };
   });
-  for (const g of groups) comps.push({ symbol: `${g.u} options`, exposureUsd: g.delta * g.S, ret: g.pnl, pnl: g.pnl, sgn: 1 });
+  for (const g of groups) {
+    const grossUsd = g.ls.reduce((a, l) => a + Math.abs(legDelta(l)) * l.S, 0);
+    comps.push({ symbol: `${g.u} options`, exposureUsd: g.delta * g.S, grossUsd, ret: g.pnl.map((x) => (grossUsd > 0 ? x / grossUsd : 0)), pnl: g.pnl, sgn: 1 });
+  }
 
   const pnl = days.map((_, k) => comps.reduce((a, c) => a + c.pnl[k], 0));
   const tailVar = (xs: number[], q: number) => (xs.length ? Math.max(0, quantile(xs.map((x) => -x).sort((x, y) => x - y), q)) : 0);
@@ -155,7 +161,8 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
   const es975 = tailIdx.length ? -tailIdx.reduce((a, k) => a + pnl[k], 0) / tailIdx.length : 0;
   const mean = pnl.length ? pnl.reduce((a, x) => a + x, 0) / pnl.length : 0;
   const sd = pnl.length > 1 ? Math.sqrt(pnl.reduce((a, x) => a + (x - mean) ** 2, 0) / (pnl.length - 1)) : 0;
-  const gross = comps.reduce((a, c) => a + Math.abs(c.exposureUsd), 0);
+  const grossOf = (c: Comp) => c.grossUsd ?? Math.abs(c.exposureUsd);
+  const gross = comps.reduce((a, c) => a + grossOf(c), 0);
   const net = comps.reduce((a, c) => a + c.exposureUsd, 0);
   const annFactor = Math.sqrt(252);
 
@@ -167,7 +174,7 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     return {
       symbol: c.symbol,
       exposureUsd: c.exposureUsd,
-      weight: gross > 0 ? Math.abs(c.exposureUsd) / gross : 0,
+      weight: gross > 0 ? grossOf(c) / gross : 0,
       volAnn: s * annFactor,
       standaloneVar95: tailVar(c.pnl, 0.95),
       esContribution: tailShare,

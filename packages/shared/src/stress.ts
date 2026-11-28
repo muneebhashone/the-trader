@@ -185,7 +185,10 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
       series.push(ser);
       const proxied = used !== resolveInstrument(u).symbol;
       if (proxied) proxiedAny.add(`${label}→${used}`);
-      positions.push({ symbol: label, exposureUsd: deltaUsd, used, proxied, ret: wp.px[wp.px.length - 1] / wp.px[0] - 1, pnl: valueAt(wp.days.length - 1) });
+      const end = valueAt(wp.days.length - 1);
+      const premium = Math.abs(ls.reduce((a, l, j) => a + l.units * v0[j], 0));
+      // an option row's return is its P&L over the premium at risk, not the underlying's move
+      positions.push({ symbol: label, exposureUsd: deltaUsd, used, proxied, ret: premium > 0 ? end / premium : null, pnl: end });
     }
     const pnl = positions.reduce((a, x) => a + x.pnl, 0);
     const days = [...new Set(series.flatMap((m) => [...m.keys()]))].sort((a, b) => a - b);

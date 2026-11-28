@@ -235,3 +235,20 @@ describe('options book: risk', () => {
     expect(again.greeks()[0].delta).toBeGreaterThan(100); // 3 contracts ≈ 0.5 delta × 300
   });
 });
+
+describe('options book: risk legs', () => {
+  it('equity legs start from spot (not the forward) and carry the quote dividend schedule', () => {
+    const { book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_P580, 4.9, 5.1);
+    book.placeOrder({ symbol: SPY_P580, side: 'buy', qty: 1 });
+    // a chain quote: underlyingPrice is the forward, two dividends inside the life
+    const q = (book as any).market.quote(SPY_P580) as OptionQuote;
+    q.underlyingPrice = 598.2;
+    q.indexPrice = 600;
+    q.dividends = [{ time: T0 + 5 * 86400, amount: 1.9 }, { time: T0 + 12 * 86400, amount: 1.9 }];
+    const [leg] = book.riskLegs();
+    expect(leg.S).toBe(600);
+    expect(leg.dividends).toHaveLength(2);
+  });
+});

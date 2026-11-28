@@ -8,10 +8,11 @@
  *     between full and delta-only is not all gamma;
  *   - implied vol does not move with spot in the scenarios (no free history of IV surfaces for most of the book),
  *     so a crash comes without its vol spike. Vega is shown as a separate stress (±5 / ±10 vol points);
- *   - equity legs carry their discrete dividends (escrowed in the tree), crypto legs are priced on the forward
+ *   - equity legs carry the same projected dividend schedule the chain solved their IV with (escrowed in the
+ *     tree, same step count), and S is spot, not the forward; crypto legs are priced on the forward
  *     with b = 0, r = 0, the same as the book's own marks.
  */
-import { baw, binomialAmerican } from './american.ts';
+import { DIVIDEND_TREE_STEPS, baw, binomialAmerican } from './american.ts';
 import { bsm } from './options.ts';
 
 export interface OptionRiskLeg {
@@ -45,7 +46,7 @@ export function legValue(leg: OptionRiskLeg, S: number, T: number, sigma: number
   const dividends = leg.dividends?.map((d) => ({ t: d.t - shift, amount: d.amount })).filter((d) => d.t > 0 && d.t <= T);
   const p = { S, K: leg.strike, T, r: leg.r, sigma: s, type: leg.type };
   // value only (revaluation runs this hundreds of times): BAW, or the Leisen–Reimer tree when a dividend falls before expiry
-  return dividends?.length ? binomialAmerican(p, { steps: 201, dividends }).price : baw(p);
+  return dividends?.length ? binomialAmerican(p, { steps: DIVIDEND_TREE_STEPS, dividends }).price : baw(p);
 }
 
 /** P&L of a leg (USD) when the underlying returns `ret` over `dt` years, vol shifted by `dVol` (0.05 = 5 points). */
