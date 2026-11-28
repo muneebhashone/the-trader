@@ -1,3 +1,4 @@
+import type { BenchmarkStats } from '@trader/shared';
 import type { Candle, Instrument, Trade } from '@trader/shared';
 import type { MonteCarloResult } from '@trader/shared';
 
@@ -182,6 +183,8 @@ export interface BacktestMetrics {
   expectancyRCI: { lo: number; hi: number } | null;
   monteCarlo: MonteCarloResult | null;
   rejectedOrders: number;
+  /** benchmark-relative stats vs the buy-and-hold column (null in fast mode or with < 20 days) */
+  vsHold?: BenchmarkStats | null;
 }
 
 export interface BacktestTrade extends Trade {

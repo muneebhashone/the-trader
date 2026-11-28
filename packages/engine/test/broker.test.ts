@@ -679,3 +679,18 @@ describe('fitted calibration', () => {
     expect(run('off', { crypto: 10 }).c).toBe(run('off').c);
   });
 });
+
+describe('fills carry quote context for TCA', () => {
+  it('records arrival mid, fill mid and quoted spread', () => {
+    const { b, events } = makeBroker();
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    // a resting limit placed now (arrival mid 50005), filled later when the market trades through it
+    b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'limit', price: 49900, qty: 0.1 });
+    b.onQuote(q('BTCUSDT', 49880, 49890, 60));
+    const f = events.filter((e) => e.type === 'fill').map((e) => (e as any).fill).at(-1);
+    expect(f.arrivalMid).toBe(50005);
+    expect(f.mid).toBe(49885);
+    expect(f.spread).toBe(10);
+    expect(f.orderType).toBe('limit');
+  });
+});

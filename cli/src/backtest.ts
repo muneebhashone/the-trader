@@ -265,3 +265,14 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
   }
   return false;
 }
+
+/** Run one backtest from CLI-style arguments (used by `attribution --backtest`). */
+export async function backtestFromArgs(pos: string[], flags: Flags, fetch: CandleFetcher): Promise<BacktestResult> {
+  const [name, symbol, tf = '1d'] = pos;
+  if (!name || !symbol) throw new Error('usage: --backtest <STRATEGY> <SYMBOL> [tf]');
+  const strategy = await findStrategy(name, STRATEGY_DIR);
+  const { candles } = await data(fetch, symbol, tf, flags);
+  const inst = resolveInstrument(symbol);
+  const fin = await financingFor(fetch, symbol, candles, flags);
+  return runBacktest(candles, strategy, { symbol: inst.symbol, tf, params: parseSet(flags.set), inst: fin.inst, financing: fin.financing, fx: fin.fx, config: configFrom(flags) });
+}

@@ -31,6 +31,7 @@ import { Router, type ShadowRecord, type VenueOrder } from './routing.ts';
 import { Oms, type RouteLimits } from './oms.ts';
 import { Alerts } from './alerts.ts';
 import { StrategyRunner } from './runner.ts';
+import { registerAnalyticsRoutes } from './analytics-routes.ts';
 import { Bus } from './bus.ts';
 import { FinancingService } from './financing.ts';
 import { BrokerManager } from './brokers.ts';
@@ -381,6 +382,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const notes = repo.allNotes();
     return { accountId, run, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
   });
+
+  // TCA, benchmark, factor attribution, tax lots, crisis stress (analytics-routes.ts)
+  registerAnalyticsRoutes(app, { acct, broker: (id) => brokers.get(id) as any, run: (id) => brokers.run(id), getCandles: (s, tf, r) => hub.getCandles(s, tf, r) });
 
   // portfolio risk of the open book (historical VaR / ES, correlations, worst days); ?add=SYM:usd,… tests a trade
   app.get('/api/risk', async (req: any) => {

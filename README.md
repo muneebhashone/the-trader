@@ -84,6 +84,13 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - It shows the book's historical 1-day VaR (95/99%), expected shortfall (97.5%), the correlation matrix, each position's share of the tail loss, and the worst real days replayed against today's positions.
 - `--add BTCUSDT:3000` tests a trade before you place it. The output warns when two positions are really one bet.
 - In the app it is the **Risk** tab under the chart, with a what-if box.
+- **Crisis stress test** (Risk tab, `trader risk --stress`): today's book replayed through the 2008 crisis, the 2015 China devaluation, the Covid crash, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes. Instruments that didn't exist yet use a labelled proxy (an alt-coin → BTC, a stock → its sector ETF or SPY).
+
+**Pro analytics** (Stats tab, or the CLI)
+- **Transaction-cost analysis** (`trader tca`): every fill's implementation shortfall against the arrival price, split into delay, half-spread, impact and fees, by symbol, size vs daily volume, order type, maker/taker and hour. The report also covers algo shortfalls and the shadow gap between simulated and real broker fills.
+- **Versus the market** (`trader benchmark`): alpha with its t-stat, beta, tracking error, information ratio, and up/down capture against SPY, BTC or any symbol. Every backtest reports the same against its own buy-and-hold.
+- **Factor attribution** (`trader attribution`, `--backtest STRATEGY SYMBOL`): a Fama–French 5-factor + momentum regression on Ken French's free daily data, with Newey–West t-stats. It shows how much of a return is cheap market, size, value or momentum exposure, and whether any alpha is left.
+- **Tax lots** (`trader tax`): FIFO, LIFO or HIFO lot matching, short- vs long-term gains, and US wash sales, with the disallowed loss carried into the replacement shares. PSX CGT is under `--jurisdiction psx`.
 
 **Bar Replay**
 - Pick a date, hide the future, and trade candle by candle on a separate Replay account.
@@ -166,6 +173,10 @@ npm run -s trader -- portfolio xs-momentum @crypto 1d --from 2021-01-01 --audit
 npm run -s trader -- portfolio-walkforward risk-parity @allweather 1d --from 2008-01-01
 npm run -s trader -- algo BTCUSDT buy 2 --style vwap --minutes 60
 npm run -s trader -- route status   # Alpaca / OANDA paper connection
+npm run -s trader -- tca           # what your fills really cost
+npm run -s trader -- attribution --backtest donchian-breakout SPY 1d --from 2005-01-01
+npm run -s trader -- tax --method hifo
+npm run -s trader -- risk --stress --hypothetical --equity 25000 --add BTCUSDT:5000,SPY:10000
 ```
 
 ## Folders

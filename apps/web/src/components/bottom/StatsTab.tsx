@@ -3,6 +3,7 @@ import { AreaSeries, ColorType, LineStyle, createChart, type IChartApi, type ISe
 import { type GroupStat, type PsxTaxReport, type Readiness, type Stats, fmtDuration, fmtPct, zonedParts } from '@trader/shared';
 import { get } from '../../lib/api';
 import { effectiveAccountId, useStore } from '../../lib/store';
+import { AttributionCard, BenchmarkCard, ExecutionCostsCard, TaxLotsCard } from './AnalyticsCards';
 import { cssVar, flagChipClass, flagLabel, flagText, fmtR, pnlClass, useAsync, usd } from './util';
 
 type Period = 'run' | 'all' | '7d' | '30d';
@@ -66,6 +67,7 @@ export function StatsTab() {
         )}
         {s?.readiness && <ReadinessCard r={s.readiness} />}
         {s?.psxTax && <PsxTaxCard t={s.psxTax} />}
+        {s && s.trades > 0 && (<><ExecutionCostsCard accountId={accountId} refresh={tradesVersion} /><BenchmarkCard qs={qs} refresh={tradesVersion} /><AttributionCard qs={qs} /><TaxLotsCard accountId={accountId} refresh={tradesVersion} /></>)}
         {s && s.trades > 0 && <StatsBody s={s} />}
       </div>
     </div>
