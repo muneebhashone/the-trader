@@ -21,6 +21,9 @@ const COT_DATASET = 'https://publicreporting.cftc.gov/resource/6dca-aqww.json';
 const TFF_DATASET = 'https://publicreporting.cftc.gov/resource/gpe5-46if.json';
 const FARSIDE_BTC = 'https://farside.co.uk/btc/';
 const FARSIDE_ETH = 'https://farside.co.uk/eth/';
+const NINJA_BTC = 'https://ninjatools.io/tools/bitcoin-etf-flows';
+const NINJA_ETH = 'https://ninjatools.io/tools/ethereum-etf-flows';
+const BITBO_BTC = 'https://bitbo.io/treasuries/etf-flows/';
 const THRESHOLD_URL = (ymd: string) => `https://www.nasdaqtrader.com/dynamic/symdir/shorthalts/shorthalts${ymd}.txt`;
 const COT_TTL_MS = 6 * 3600_000;
 const THRESHOLD_TTL_MS = 6 * 3600_000;
@@ -702,7 +705,9 @@ function cellText(html: string): string {
   return html
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
-    .replace(/&#8211;|&ndash;/g, '-')
+    .replace(/&#8211;|&ndash;|&#8212;|&mdash;/g, '-')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -749,6 +754,180 @@ export function parseEtfFlows(html: string): { unit: string; rows: EtfFlowDay[] 
     rows.push({ date, byTicker, total });
   }
   return { unit, rows };
+}
+
+function htmlRows(html: string): string[][][] {
+  return [...html.matchAll(/<table\b[\s\S]*?<\/table>/gi)].map((table) =>
+    [...table[0].matchAll(/<tr\b[\s\S]*?<\/tr>/gi)].map((tr) => [...tr[0].matchAll(/<t[dh]\b[\s\S]*?<\/t[dh]>/gi)].map((c) => c[0])),
+  );
+}
+
+function monthIndex(name: string): number {
+  return MONTHS.findIndex((m) => m.toLowerCase() === name.slice(0, 3).toLowerCase());
+}
+
+function isoFromParts(year: number, monthName: string, day: number): string | null {
+  const mi = monthIndex(monthName);
+  if (mi < 0 || day < 1 || day > 31) return null;
+  return `${year}-${String(mi + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function dateOfCell(cell: string): string | null {
+  const dt = /datetime="(\d{4}-\d{2}-\d{2})"/.exec(cell);
+  if (dt) return dt[1];
+  const text = cellText(cell);
+  let m = /^(\d{1,2}) ([A-Za-z]{3,9}) (\d{4})$/.exec(text);
+  if (m) return isoFromParts(Number(m[3]), m[2], Number(m[1]));
+  m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})$/.exec(text);
+  if (m) return isoFromParts(Number(m[3]), m[1], Number(m[2]));
+  return null;
+}
+
+/**
+ * A flow cell in US$ millions. Parentheses or a leading minus are outflows.
+ * `M` is already millions, `B` is billions, `K` is thousands. An em dash or "not reported" is null, not zero.
+ * A bare number (Bitbo) is already millions. Do not assume a missing suffix means something else.
+ */
+function flowMillions(raw: string): number | null {
+  const text = cellText(raw);
+  if (!text || /^[-–—]$/.test(text) || /not reported/i.test(text)) return null;
+  const paren = /^\(.*\)$/.test(text);
+  const flat = text.replace(/[()$,]/g, '').replace(/\s+/g, '');
+  const m = /^([+-]?)(\d+(?:\.\d+)?)([BMK])?$/i.exec(flat);
+  if (!m) return null;
+  let n = Number(m[2]);
+  const suf = (m[3] ?? '').toUpperCase();
+  if (suf === 'B') n *= 1000;
+  else if (suf === 'K') n /= 1000;
+  if (m[1] === '-' || paren) n = -Math.abs(n);
+  return n;
+}
+
+function chronological(rows: EtfFlowDay[]): EtfFlowDay[] {
+  return [...rows].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * NinjaTools daily table. Caption is "Last 15 trading days by fund (USD)"; cells are `-$389.00M` (millions).
+ * Newest first on the page. "Other funds" is kept as Other. The price column is not a flow.
+ */
+export function parseNinjaFlows(html: string): { unit: string; rows: EtfFlowDay[] } {
+  const unit = 'US$m';
+  for (const rows of htmlRows(html)) {
+    const headerIdx = rows.findIndex((cells) => cells.some((c) => /net flow/i.test(cellText(c))));
+    if (headerIdx < 0) continue;
+    const headers = rows[headerIdx].map((c) => cellText(c));
+    const out: EtfFlowDay[] = [];
+    for (const cells of rows.slice(headerIdx + 1)) {
+      const date = dateOfCell(cells[0] ?? '');
+      if (!date) continue;
+      const byTicker: Record<string, number | null> = {};
+      let total: number | null = null;
+      for (let i = 1; i < cells.length; i++) {
+        const name = headers[i] ?? '';
+        if (/price/i.test(name)) continue;
+        const n = flowMillions(cells[i] ?? '');
+        if (/net flow|^total/i.test(name)) total = n;
+        else if (/other funds/i.test(name)) byTicker.Other = n;
+        else if (name) byTicker[name] = n;
+      }
+      out.push({ date, byTicker, total });
+    }
+    if (out.length) return { unit, rows: chronological(out) };
+  }
+  return { unit, rows: [] };
+}
+
+/**
+ * Bitbo bitcoin table. The heading is "Bitcoin ETF Flow (US$m)" and the cells are already signed millions, newest first.
+ * There is no public ether table on this site.
+ */
+export function parseBitboFlows(html: string): { unit: string; rows: EtfFlowDay[] } {
+  const unit = 'US$m';
+  if (!/US\$m/.test(html) && !/stats-table/.test(html)) return { unit, rows: [] };
+  for (const rows of htmlRows(html)) {
+    const headerIdx = rows.findIndex((cells) => {
+      const names = cells.map((c) => cellText(c));
+      return names.some((c) => /^date$/i.test(c)) && names.some((c) => /^(IBIT|Totals|Total)$/i.test(c));
+    });
+    if (headerIdx < 0) continue;
+    const headers = rows[headerIdx].map((c) => cellText(c));
+    const out: EtfFlowDay[] = [];
+    for (const cells of rows.slice(headerIdx + 1)) {
+      const date = dateOfCell(cells[0] ?? '');
+      if (!date) continue;
+      const byTicker: Record<string, number | null> = {};
+      let total: number | null = null;
+      for (let i = 1; i < cells.length; i++) {
+        const name = headers[i] ?? '';
+        if (!name || /price/i.test(name)) continue;
+        const n = flowMillions(cells[i] ?? '');
+        if (/^totals?$/i.test(name)) total = n;
+        else byTicker[name] = n;
+      }
+      out.push({ date, byTicker, total });
+    }
+    if (out.length) return { unit, rows: chronological(out) };
+  }
+  return { unit, rows: [] };
+}
+
+type EtfGetter = (url: string) => Promise<string>;
+
+async function loadEtfTable(
+  asset: 'bitcoin' | 'ether',
+  tries: { url: string; parse: (html: string) => { unit: string; rows: EtfFlowDay[] } }[],
+  get: EtfGetter,
+): Promise<EtfFlowTable> {
+  const errors: string[] = [];
+  for (const attempt of tries) {
+    try {
+      const html = await get(attempt.url);
+      const parsed = attempt.parse(html);
+      if (!parsed.rows.length) throw new Error(`no dated flow rows at ${attempt.url}`);
+      const recent = parsed.rows.slice(-15);
+      const latest = recent[recent.length - 1] ?? null;
+      return { asset, source: attempt.url, unit: parsed.unit || 'US$m', asOf: latest?.date ?? null, latest, recent, error: null };
+    } catch (e) {
+      errors.push(`${attempt.url}: ${(e as Error).message}`);
+    }
+  }
+  return { asset, source: tries[0]?.url ?? '', unit: 'US$m', asOf: null, latest: null, recent: [], error: errors.join('; ') };
+}
+
+/**
+ * Farside first. When that page is blocked, NinjaTools for bitcoin and ether, then Bitbo's HTML table for bitcoin only.
+ * The first source that yields dated rows wins. Each table keeps that source and its as-of date.
+ */
+export async function loadEtfFlows(get: EtfGetter): Promise<NonNullable<EdgeData['etfFlows']>> {
+  const plans = [
+    {
+      asset: 'bitcoin' as const,
+      tries: [
+        { url: FARSIDE_BTC, parse: parseEtfFlows },
+        { url: NINJA_BTC, parse: parseNinjaFlows },
+        { url: BITBO_BTC, parse: parseBitboFlows },
+      ],
+    },
+    {
+      asset: 'ether' as const,
+      tries: [
+        { url: FARSIDE_ETH, parse: parseEtfFlows },
+        { url: NINJA_ETH, parse: parseNinjaFlows },
+      ],
+    },
+  ];
+  const tables = await Promise.all(plans.map((plan) => loadEtfTable(plan.asset, plan.tries, get)));
+  const asOf = tables.reduce((max, t) => (t.asOf && t.asOf > max ? t.asOf : max), '');
+  const sources = [...new Set(tables.filter((t) => !t.error && t.source).map((t) => t.source))];
+  const failed = tables.filter((t) => t.error);
+  return {
+    source: sources.length ? sources.join(', ') : 'https://farside.co.uk',
+    unit: 'US$m',
+    asOf: asOf || null,
+    tables,
+    error: failed.length === tables.length ? failed.map((t) => `${t.asset}: ${t.error}`).join('; ') : null,
+  };
 }
 
 // ------------------------------------------------------------------ fetch layer
@@ -909,37 +1088,8 @@ async function buildTff(): Promise<EdgeData['tff']> {
   return { asOf: latest.slice(0, 10), rows, error: null };
 }
 
-async function buildEtfTable(asset: 'bitcoin' | 'ether', url: string): Promise<EtfFlowTable> {
-  const html = await getText(url, 25000, { 'user-agent': BROWSER_UA, accept: 'text/html' });
-  const parsed = parseEtfFlows(html);
-  if (!parsed.rows.length) throw new Error(`no dated flow rows at ${url}`);
-  const recent = parsed.rows.slice(-15);
-  const latest = recent[recent.length - 1] ?? null;
-  return { asset, source: url, unit: parsed.unit, asOf: latest?.date ?? null, latest, recent, error: null };
-}
-
 async function buildEtfFlows(): Promise<NonNullable<EdgeData['etfFlows']>> {
-  const tables = await Promise.all(
-    (
-      [
-        ['bitcoin', FARSIDE_BTC],
-        ['ether', FARSIDE_ETH],
-      ] as const
-    ).map(([asset, url]) =>
-      buildEtfTable(asset, url).catch(
-        (e) => ({ asset, source: url, unit: 'US$m', asOf: null, latest: null, recent: [], error: (e as Error).message }) satisfies EtfFlowTable,
-      ),
-    ),
-  );
-  const asOf = tables.reduce((max, t) => (t.asOf && t.asOf > max ? t.asOf : max), '');
-  const failed = tables.filter((t) => t.error);
-  return {
-    source: 'https://farside.co.uk',
-    unit: 'US$m',
-    asOf: asOf || null,
-    tables,
-    error: failed.length === tables.length ? failed.map((t) => `${t.asset}: ${t.error}`).join('; ') : null,
-  };
+  return loadEtfFlows((url) => getText(url, 25000, { 'user-agent': BROWSER_UA, accept: 'text/html' }));
 }
 
 async function buildThreshold(): Promise<EdgeData['threshold']> {
@@ -1041,7 +1191,7 @@ export class EdgeDataService {
       'CFTC reports are as of Tuesday and published Friday at 15:30 America/New_York. A federal holiday in that week (Thanksgiving, Christmas, Veterans Day) delays the release, usually to Monday. The freshness line says current, delayed-by-holiday, or stale.',
       'Percentiles compare today against the contract\'s own history in this dataset (max 170 weeks).',
       'Legacy COT "non-commercial" is not the disaggregated "managed money" and not a TFF category. TFF splits CME bitcoin and ether into dealers, asset managers and leveraged funds.',
-      'Spot crypto ETF rows are daily net creations in US$ millions from Farside Investors (farside.co.uk). A negative number is an outflow. The source page is the as-of.',
+      'Spot crypto ETF rows are daily net creations in US$ millions. Farside Investors (farside.co.uk) is tried first; if that page is blocked, NinjaTools supplies bitcoin and ether, then Bitbo\'s HTML table supplies bitcoin. Each table names its source and as-of. A negative number is an outflow.',
       'The threshold list is regulatory evidence of settlement failures, not proof of manipulation.',
       'Fails-to-deliver are summed per symbol across every settlement date in the latest SEC half-month file, so a single stock appears once with a cumulative quantity — not one row per fail.',
       'PSX figures are read from the data portal page as rendered: the last available snapshot, not a guaranteed tick-by-tick feed.',
