@@ -108,6 +108,7 @@ export interface Trial {
   expectancyR: number | null;
   profitFactor: number | null;
   valid: boolean;
+  borderlineActivity: boolean;
 }
 
 export interface OptimizeOptions extends RunOptions {
@@ -135,30 +136,35 @@ export interface SelectionRule {
   activity: 'closed trades' | 'orders';
   basis: 'user' | 'sample duration';
   sampleYears: number;
+  borderlineMinimum: number;
+  tolerance: number;
   explanation: string;
 }
 export function selectionRuleFor(times: number[], minTrades: number | undefined, maxDrawdown: number | undefined, activity: SelectionRule['activity']): SelectionRule {
   const sampleYears = times.length > 1 ? Math.max(0, (times[times.length - 1] - times[0]) / (365.25 * 86400)) : 0;
   const minimum = minTrades ?? Math.max(5, Math.ceil(3 * sampleYears));
-  return { minTrades: minimum, maxDrawdown: maxDrawdown ?? null, activity, basis: minTrades === undefined ? 'sample duration' : 'user', sampleYears, explanation: minTrades === undefined ? `Default: max(5, ceil(3 ${activity} per year × ${sampleYears.toFixed(2)} sample years)); a low-turnover screening heuristic, not evidence of significance.` : `User-specified minimum of ${minimum} ${activity}.` };
+  const borderlineMinimum = minimum > 0 ? Math.max(1, Math.ceil(minimum * 0.8 - 1e-9)) : 0;
+  return { minTrades: minimum, borderlineMinimum, tolerance: 0.2, maxDrawdown: maxDrawdown ?? null, activity, basis: minTrades === undefined ? 'sample duration' : 'user', sampleYears, explanation: minTrades === undefined ? `Default: max(5, ceil(3 ${activity} per year × ${sampleYears.toFixed(2)} sample years)); requested config with at least ${borderlineMinimum} ${activity} is borderline eligible (20% tolerance); a low-turnover screening heuristic, not evidence of significance.` : `User-specified minimum of ${minimum} ${activity}; requested config with at least ${borderlineMinimum} is borderline eligible (20% tolerance).` };
 }
 
 export interface RequestedConfig {
   label: string;
   params: Params;
   eligible: boolean;
+  borderlineActivity: boolean;
   reason: string | null;
   metrics: BacktestMetrics | null;
   activity: number | null;
 }
 export function assessRequested(params: Params, result: { metrics: BacktestMetrics; activity?: number } | null, rule: SelectionRule, error?: string): RequestedConfig {
-  if (!result) return { label: 'requested config (failed)', params, eligible: false, reason: error ?? 'backtest failed', metrics: null, activity: null };
+  if (!result) return { label: 'requested config (failed)', params, eligible: false, borderlineActivity: false, reason: error ?? 'backtest failed', metrics: null, activity: null };
   const count = result.activity ?? result.metrics.trades;
   const reasons = [];
-  if (count < rule.minTrades) reasons.push(`${count} ${rule.activity} < ${rule.minTrades} required`);
+  const borderlineActivity = count < rule.minTrades && count >= rule.borderlineMinimum && count > 0;
+  if (count < rule.minTrades && !borderlineActivity) reasons.push(`${count} ${rule.activity} < ${rule.minTrades} required`);
   if (rule.maxDrawdown !== null && result.metrics.maxDrawdown > rule.maxDrawdown) reasons.push(`max drawdown ${(result.metrics.maxDrawdown * 100).toFixed(2)}% > ${(rule.maxDrawdown * 100).toFixed(2)}% allowed`);
   const reason = reasons.join('; ') || null;
-  return { label: reason ? `requested config (ineligible: ${reason})` : 'requested config (eligible)', params, eligible: !reason, reason, metrics: result.metrics, activity: count };
+  return { label: reason ? `requested config (ineligible: ${reason})` : borderlineActivity ? `requested config (borderline activity: ${count} of ${rule.minTrades})` : 'requested config (eligible)', params, eligible: !reason, borderlineActivity, reason, metrics: result.metrics, activity: count };
 }
 
 export interface OptimizeResult<R extends Scored = BacktestResult> {
@@ -226,6 +232,7 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
   const requestedConfig = assessRequested(opts.requestedParams, requestedResult, opts.selectionRule, requestedError);
   const sameRequested = (p: Params) => Object.keys(opts.requestedParams).every(k => (p[k] ?? opts.strategyDefaults[k]) === opts.requestedParams[k]);
   const requestedExtra = requestedResult !== null && !sets.some(sameRequested);
+  if (requestedExtra && requestedConfig.eligible && requestedConfig.borderlineActivity) sets.push(opts.requestedParams);
   const trials: Trial[] = [];
   sets.forEach((p, k) => {
     let r: R;
@@ -235,7 +242,8 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
       return;
     }
     const m = r.metrics;
-    const valid = (r.activity ?? m.trades) >= minTrades && (opts.maxDrawdown === undefined || m.maxDrawdown <= opts.maxDrawdown);
+    const borderlineActivity = sameRequested(p) && requestedConfig.borderlineActivity;
+    const valid = ((r.activity ?? m.trades) >= minTrades || borderlineActivity) && (opts.maxDrawdown === undefined || m.maxDrawdown <= opts.maxDrawdown);
     const s = score(m, objective);
     trials.push({
       params: p,
@@ -248,6 +256,7 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
       expectancyR: m.expectancyR,
       profitFactor: m.profitFactor,
       valid,
+      borderlineActivity,
     });
     opts.onProgress?.(k + 1, sets.length);
   });
@@ -258,10 +267,11 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
   let luck = 0;
   let plateau: number | null = null;
   const active = trials.filter((t) => t.trades > 0 && Number.isFinite(t.srBar));
+  const separateRequested = requestedExtra && !sets.some(sameRequested);
   const requestedSr = requestedResult && (requestedResult.activity ?? requestedResult.metrics.trades) > 0 && requestedResult.metrics.barsPerYear > 0 ? requestedResult.metrics.sharpe / Math.sqrt(requestedResult.metrics.barsPerYear) : null;
-  const trialStats = best ? statsOf([...active.map((t) => t.srBar), ...(requestedExtra && requestedSr !== null ? [requestedSr] : [])]) : emptyStats();
+  const trialStats = best ? statsOf([...active.map((t) => t.srBar), ...(separateRequested && requestedSr !== null ? [requestedSr] : [])]) : emptyStats();
   const prior = opts.priorTrials && opts.priorTrials.n > 0 ? opts.priorTrials : undefined;
-  const tested = trials.length + (requestedExtra ? 1 : 0);
+  const tested = trials.length + (separateRequested ? 1 : 0);
   const N = (best ? tested : 0) + (prior?.n ?? 0);
   if (best) {
     bestResult = run(best.params, false);
