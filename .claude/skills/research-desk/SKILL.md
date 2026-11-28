@@ -16,7 +16,7 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 
 ## Pipeline
 1. `research_strategies`: pick or confirm the strategy (or write `strategies/<name>.ts`; see `strategies/example-breakout.ts` for the API). Check `audit: true` passes for custom code (lookahead/repaint).
-   External strategies can live in `TRADER_STRATEGIES`, or by default in `<TRADER_ROOT>/strategies` (otherwise `~/.the-trader/strategies`). They may override a repo strategy of the same name. Cite the manifest's strategy file path and hash; changes to that external file do not make the repository dirty.
+   Write new strategies outside the repo, in the folder the **server** reads: its `TRADER_STRATEGIES`, else `<server TRADER_ROOT>/strategies`, else `~/.the-trader/strategies` (the strategies listing returns these as `dirs`: use the last one; never write into the repo's `strategies/`). They may override a repo strategy of the same name. Cite the manifest's strategy file path and hash; changes to that external file do not make the repository dirty.
 2. **Baseline:** `research_run` mode `backtest` with default params over the full period. Note trades, CAGR, Sharpe, max DD, PSR, exposure, `vsHold`, and every warning.
 3. **Search:** mode `optimize` with `optimize: [...]` over the pre-registered ranges. Record the DSR, the plateau score (is the winner a lone spike?) and N trials.
 4. **Out of sample:** mode `walkforward` (anchored or rolling, ≥5 folds). Report OOS Sharpe/return, walk-forward efficiency and parameter churn. This is where most ideas die; say so if it dies.
