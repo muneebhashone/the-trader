@@ -9,7 +9,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+// the desk folder: TRADER_ROOT, else the plugin's data dir when installed as a plugin, else this repo
+const ROOT = process.env.TRADER_ROOT ?? process.env.CLAUDE_PLUGIN_DATA ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CACHE = path.join(ROOT, 'bridge', 'desk', 'status.json');
 const BASE = process.env.TRADER_URL ?? `http://127.0.0.1:${process.env.PORT ?? 4317}`;
 const get = async (p, ms = 800) => {

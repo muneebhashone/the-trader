@@ -14,7 +14,7 @@ import { ConfirmStore } from './confirm.ts';
 import { type PendingExec, registerTools } from './tools.ts';
 
 /** bridge/desk/: pending confirmations (read by the PreToolUse hook) and the log of orders placed through Claude */
-const DESK = path.join(process.env.TRADER_ROOT ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..'), 'bridge', 'desk');
+const DESK = path.join(process.env.TRADER_ROOT ?? process.env.CLAUDE_PLUGIN_DATA ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..'), 'bridge', 'desk');
 fs.mkdirSync(DESK, { recursive: true });
 const write = (file: string, data: string) => {
   try {

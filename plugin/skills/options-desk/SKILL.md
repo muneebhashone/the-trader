@@ -1,0 +1,34 @@
+---
+name: options-desk
+description: Options and futures desk in The Trader. Use when the user asks about implied vol, the smile or skew, the term structure, the futures curve, basis or carry, expected moves, or wants an options structure (spread, straddle, collar, condor, covered call), greeks, a payoff, or to paper-trade options. Reads the surface, proposes structures that express the view, shows greeks and scenarios, and paper-trades on confirmation.
+---
+
+# Options desk
+
+Data: Deribit (BTC, ETH, SOL, XRP; real-time, Black-76) and Yahoo (US stocks/ETFs; delayed, IVs re-solved from mids). Equity options are American: priced with Barone-Adesi–Whaley, or a Leisen–Reimer tree when a discrete dividend falls before expiry. Say which model priced each leg, and say when a quote is delayed or stale.
+
+## Read the market first
+1. `deriv_surface <root>`: ATM IV per expiry, 25Δ risk reversal (skew direction) and butterfly (wings), term-structure slope, expected move to each expiry.
+2. Realised vs implied: `market_bars` daily, compute 20-day realised vol; IV − RV is the variance premium you'd be selling or paying.
+3. `deriv_curve <root>`: basis and annualised carry. Contango vs backwardation, and whether the perp funds positive.
+
+## Express the view
+Pick the structure from the view on **direction, vol and time**, not from a menu:
+| View | Typical structure |
+|---|---|
+| Up, IV cheap | long call / call spread |
+| Up, IV rich | short put spread / risk reversal (if skew pays) |
+| Big move, either way, IV cheap vs expected | long straddle / strangle |
+| Range, IV rich | short strangle with wings (iron condor) |
+| Own the stock, want income or protection | covered call / collar |
+Then `deriv_chain` for the expiry, and `deriv_payoff` with the legs (`"long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C"`): P&L at expiry and at a date, net greeks, breakevens, max profit/loss.
+
+## Present
+```
+View: <direction / vol / horizon>  ·  Why now: <IV vs RV, skew, term structure, carry>
+Structure: <legs, debit/credit, max loss, max gain, breakevens>
+Greeks: Δ Γ ν Θ (per 1% / per day)  ·  Model per leg
+Scenarios: spot ±1/2 expected moves × IV ±5 vol, at expiry and in N days
+Risks: pin, early assignment (short ITM calls before ex-div), liquidity (bid/ask as % of premium), delayed quotes
+```
+Paper-trade only on confirmation (`npm run -s trader -- option-order …` or the Options panel), then check `deriv_book` for margin and greeks by underlying.
