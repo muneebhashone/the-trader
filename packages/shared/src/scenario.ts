@@ -49,9 +49,11 @@ export interface ScenarioResult {
 export interface ScenarioReport { equity: number; scenarios: ScenarioResult[]; warnings: string[] }
 
 export const BUILTIN_SCENARIOS: ScenarioShock[] = [
-  { name: 'equities -5%', moves: { SPY: -0.05 } },
-  { name: 'equities -10%', moves: { SPY: -0.10 } },
-  { name: 'equities -20%', moves: { SPY: -0.20 } },
+  // equity selloffs come with a vol spike on every book (modelled: roughly VIX's move in past selloffs, applied to
+  // all option IVs, crypto included); the ivShift is in the name so it is never a hidden assumption
+  { name: 'equities -5%, IV +3 points', moves: { SPY: -0.05 }, ivShift: 3 },
+  { name: 'equities -10%, IV +7 points', moves: { SPY: -0.10 }, ivShift: 7 },
+  { name: 'equities -20%, IV +15 points', moves: { SPY: -0.20 }, ivShift: 15 },
   { name: 'rates: TLT -5%', moves: { TLT: -0.05 } },
   { name: 'USD: UUP +3%', moves: { UUP: 0.03 } },
   { name: 'crude +15%', moves: { USOIL: 0.15 } },

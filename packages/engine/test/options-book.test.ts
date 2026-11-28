@@ -312,3 +312,35 @@ describe('options book: proposed legs for what-ifs', () => {
     expect(book.positions.size).toBe(0);
   });
 });
+
+describe('options book: TCA and greeks attribution', () => {
+  it('records the mid, spot and IV at each fill; TCA charges the half-spread paid plus fees', () => {
+    const { book, set, spot } = setup();
+    spot.set('BTCUSDT', 60000);
+    set(BTC_C, 2900, 3000, undefined, 0.5);
+    book.placeOrder({ symbol: BTC_C, side: 'buy', qty: 1 });
+    const f = book.fills.at(-1)!;
+    expect(f).toMatchObject({ mid: 2950, spot: 60000, iv: 0.5 });
+    const t = book.tca();
+    expect(t.fills).toBe(1);
+    expect(t.spreadPaidUsd).toBeCloseTo(50, 9); // bought at 3000 vs 2950 mid
+    expect(t.totalCostUsd).toBeCloseTo(50 + f.fee, 9);
+    expect(t.costPctOfPremium).toBeCloseTo((50 + f.fee) / 3000, 9);
+  });
+  it('splits an open leg’s P&L into delta, gamma, vega, theta and a residual that adds back up', () => {
+    const { book, set, spot } = setup();
+    spot.set('BTCUSDT', 60000);
+    set(BTC_C, 2900, 3000, undefined, 0.5);
+    book.placeOrder({ symbol: BTC_C, side: 'buy', qty: 1 });
+    spot.set('BTCUSDT', 62000);
+    set(BTC_C, 4000, 4100, undefined, 0.55);
+    const a = book.attribution();
+    expect(a.missing).toEqual([]);
+    const leg = a.legs[0];
+    expect(leg.delta).toBeGreaterThan(0); // long call, spot up
+    expect(leg.vega).toBeGreaterThan(0); // long vol, IV up
+    expect(leg.gamma).toBeGreaterThan(0);
+    expect(leg.delta + leg.gamma + leg.vega + leg.theta + leg.residual).toBeCloseTo(leg.pnl, 6);
+    expect(leg.pnl).toBeCloseTo(4050 - 3000, 6);
+  });
+});

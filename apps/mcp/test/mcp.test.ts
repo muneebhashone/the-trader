@@ -270,5 +270,8 @@ describe('provenance: observation time, sample, assumptions, gaps', () => {
   it('macro and FX rows without a bid are still flagged stale', () => {
     const p = provenance('GET /api/macro', { board: [{ symbol: 'DXY', last: 104, time: now - 22 * 3600 }, { symbol: 'EURUSD', price: 1.08, ageSec: 90000 }, { symbol: 'BTCUSDT', last: 1, time: now - 5 }] }, now);
     expect(p.stale.map((s) => s.symbol).sort()).toEqual(['DXY', 'EURUSD']);
+    // the macro board keys rows by `key`; fills are events, not quotes
+    const m = provenance('GET /api/tv/macro', { rows: [{ key: 'US10Y', last: 4.9, ageSec: 80000 }], fills: [{ symbol: 'BTC-1', side: 'buy', price: 5, fee: 1, time: now - 7000 }] }, now);
+    expect(m.stale.map((s) => s.symbol)).toEqual(['US10Y']);
   });
 });

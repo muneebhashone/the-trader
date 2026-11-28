@@ -58,6 +58,10 @@ export interface OptionFill {
   note?: string;
   reason?: string;
   settlementMethod?: 'twap' | 'spot-fallback';
+  /** at the fill (trades): the option's mid, the underlying's spot and the mark IV, for TCA and P&L attribution */
+  mid?: number;
+  spot?: number;
+  iv?: number;
 }
 
 export interface OptionsState {
@@ -327,6 +331,71 @@ export class OptionsBook {
     return { symbol: c.symbol, underlying: c.underlying, type: c.type, strike: c.strike, T: yearsTo(c.expiry, now), units: qty * c.multiplier, S, sigma: q?.markIv ?? this.o.fallbackVol, r: crypto ? 0 : this.o.rate, style: crypto ? 'crypto' : 'equity', dividends: crypto ? undefined : this.dividends(c, now), q: crypto || q?.dividends?.length ? undefined : q?.dividendYield, source: q?.source, quoteTime: q?.time };
   }
 
+  /**
+   * Transaction costs of option trades: spread paid vs the mid at the fill (premium × contracts × multiplier) and
+   * fees, in USD and as a share of premium. Fills recorded before mids were kept are counted in fees only.
+   */
+  tca(since = 0) {
+    const fills = this.fills.filter((f) => f.kind === 'trade' && f.time > since);
+    const rows = fills.map((f) => {
+      const c = parseOption(f.symbol)!;
+      const units = f.qty * (c?.multiplier ?? 1);
+      const spreadUsd = f.mid != null ? (f.side === 'buy' ? 1 : -1) * (f.price - f.mid) * units : null;
+      return { symbol: f.symbol, side: f.side, qty: f.qty, price: f.price, mid: f.mid ?? null, premiumUsd: f.price * units, spreadUsd, feeUsd: f.fee, time: f.time };
+    });
+    const priced = rows.filter((r) => r.spreadUsd != null);
+    const premium = rows.reduce((a, r) => a + r.premiumUsd, 0);
+    const spread = priced.reduce((a, r) => a + r.spreadUsd!, 0);
+    const fees = rows.reduce((a, r) => a + r.feeUsd, 0);
+    return {
+      fills: rows.length,
+      premiumUsd: premium,
+      spreadPaidUsd: spread,
+      feesUsd: fees,
+      totalCostUsd: spread + fees,
+      costPctOfPremium: premium > 0 ? (spread + fees) / premium : null,
+      withoutMid: rows.length - priced.length,
+      rows: rows.slice(-50),
+    };
+  }
+
+  /**
+   * Greeks attribution of each open leg's P&L since it was opened (Taylor expansion at the opening fill's spot and
+   * IV): delta·ΔS + ½·gamma·ΔS² + vega·Δσ + theta·Δt, and the residual (higher-order terms, the spread at entry,
+   * greeks changing along the way). Legs whose opening fill has no recorded spot/IV are listed without it.
+   */
+  attribution() {
+    const now = this.broker.now();
+    const out: { symbol: string; pnl: number; delta: number; gamma: number; vega: number; theta: number; residual: number; from: { spot: number; iv: number; time: number }; to: { spot: number; iv: number } }[] = [];
+    const missing: string[] = [];
+    for (const p of this.positions.values()) {
+      const c = p.contract;
+      const open = [...this.fills].reverse().find((f) => f.symbol === p.symbol && f.kind === 'trade' && f.time >= p.openedAt - 1e-6 && f.spot != null && f.iv != null);
+      const q = this.market.quote(c.symbol);
+      const S1 = this.spotFor(c, q);
+      const iv1 = q?.markIv;
+      const mark = this.mark(c);
+      if (!open || !S1 || iv1 == null || mark == null) {
+        missing.push(p.symbol);
+        continue;
+      }
+      const crypto = c.style === 'crypto';
+      const r = crypto ? 0 : this.o.rate;
+      const g = bsm({ S: open.spot!, K: c.strike, T: yearsTo(c.expiry, open.time), r, b: crypto ? 0 : r, sigma: open.iv!, type: c.type });
+      const u = p.qty * c.multiplier;
+      const dS = S1 - open.spot!;
+      const dVolPts = (iv1 - open.iv!) * 100;
+      const dDays = (now - open.time) / 86400;
+      const pnl = u * (mark - p.avgPrice);
+      const delta = u * g.delta * dS;
+      const gamma = 0.5 * u * g.gamma * dS * dS;
+      const vega = (u * g.vega * dVolPts) / 100;
+      const theta = (u * g.theta * dDays) / 365;
+      out.push({ symbol: p.symbol, pnl, delta, gamma, vega, theta, residual: pnl - delta - gamma - vega - theta, from: { spot: open.spot!, iv: open.iv!, time: open.time }, to: { spot: S1, iv: iv1 } });
+    }
+    return { legs: out, missing, method: 'Taylor expansion at the opening fill (BSM greeks at its spot and IV); residual = higher-order terms + spread paid at entry + greeks drifting along the path' };
+  }
+
   /** Book greeks per underlying (delta/gamma in units of underlying, vega per vol point, theta per day, USD). */
   greeks() {
     const now = this.broker.now();
@@ -498,7 +567,10 @@ export class OptionsBook {
     o.fillPrice = price;
     o.updatedAt = now;
     this.orders.delete(o.id);
-    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side: o.side, qty: o.qty, price, fee, realized, time: now, kind });
+    const q = this.market.quote(c.symbol);
+    const mid = q?.bid != null && q?.ask != null && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : q?.mark ?? undefined;
+    const spot = this.spotFor(c, q) ?? undefined;
+    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side: o.side, qty: o.qty, price, fee, realized, time: now, kind, ...(kind === 'trade' ? { mid: mid ?? undefined, spot, iv: q?.markIv ?? undefined } : {}) });
     this.emit({ type: 'option_order', order: o });
   }
 

@@ -12,6 +12,8 @@ export interface ReadinessCheck {
   id: string;
   label: string;
   pass: boolean;
+  /** pass / fail, or no-data when there is nothing yet to judge (not a failure of the trader) */
+  status?: 'pass' | 'fail' | 'no-data';
   /** 0..1 progress toward passing */
   progress: number;
   value: string;
@@ -160,5 +162,9 @@ export function computeReadiness(all: Trade[], startingBalance: number, opts: Re
     : firstFail!.id === 'sample'
       ? `Keep trading the same method: ${minTrades - n} more trades before the statistics mean anything.`
       : `Next: ${firstFail!.label.toLowerCase()} (${firstFail!.value}; target ${firstFail!.target}).`;
+  for (const c of checks) {
+    c.status = c.pass ? 'pass' : n === 0 && c.id !== 'sample' ? 'no-data' : 'fail';
+    if (c.status === 'no-data') c.value = `no closed trades yet (${c.value})`;
+  }
   return { ready, passed, total: checks.length, checks, next };
 }

@@ -41250,8 +41250,9 @@ function provenance(endpoint, data, nowSec = Date.now() / 1e3) {
       const sym = typeof o.symbol === "string" ? o.symbol : typeof parent?.symbol === "string" ? parent.symbol : void 0;
       if (sym && (o.synthSpread === true || o.syntheticSpread === true || o.synthetic === true)) synth.add(sym);
       if (sym && typeof o.delayedSec === "number" && o.delayedSec > 0) delayed.set(sym, o.delayedSec);
-      const priced = ["bid", "last", "price", "mid", "value"].some((k) => typeof o[k] === "number");
-      if (sym && priced && typeof o.ageSec === "number" && o.ageSec > STALE_SEC) stale.set(sym, Math.round(o.ageSec));
+      const priced = ["bid", "last", "price", "mid", "value"].some((k) => typeof o[k] === "number") && !("side" in o) && !("fee" in o);
+      const qsym = sym ?? (typeof o.key === "string" ? o.key : void 0);
+      if (qsym && priced && typeof o.ageSec === "number" && o.ageSec > STALE_SEC) stale.set(qsym, Math.round(o.ageSec));
       else if (sym && priced && typeof o.time === "number" && o.time > 1e9) {
         const t = o.time > 1e12 ? o.time / 1e3 : o.time;
         const age = nowSec - t;
@@ -41451,7 +41452,13 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     RO,
     async ({ symbol: symbol2 }) => text(envelope("GET /api/tv/technicals", await api.get(`tv/technicals/${encodeURIComponent(symbol2)}`)))
   );
-  tool("market_macro", "The macro board: indices, yields, dollar, volatility, commodities, from TradingView.", {}, RO, async () => text(envelope("GET /api/tv/macro", await api.get("tv/macro"))));
+  tool("market_macro", "The macro board: indices, yields, dollar, volatility, commodities, from TradingView. Rows older than 15 minutes carry closedSince (their market is shut or the feed is behind): never quote those as live.", {}, RO, async () => {
+    const m = await api.get("tv/macro");
+    const now = Date.now() / 1e3;
+    const rows = (m.rows ?? []).map((r) => typeof r.ageSec === "number" && r.ageSec > 900 ? { ...r, closedSince: new Date((now - r.ageSec) * 1e3).toISOString(), live: false } : { ...r, live: typeof r.ageSec === "number" });
+    const old = rows.filter((r) => r.live === false).map((r) => r.key);
+    return text(envelope("GET /api/tv/macro", { ...m, rows }, { notes: old.length ? [`Not live (last print over 15 min ago, usually a closed market): ${old.join(", ")}. Say "closed since <closedSince>" next to these.`] : void 0 }));
+  });
   tool(
     "market_movers",
     "Top movers by market.",
@@ -41634,14 +41641,14 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   tool("journal_trade", "One trade in full: fills, note, feedback and entry/exit snapshots.", { id: external_exports.string() }, RO, async ({ id }) => text(envelope("GET /api/trades/:id", await api.get(`trades/${encodeURIComponent(id)}`))));
   tool(
     "journal_stats",
-    "Performance and the live-money readiness checks: win rate, expectancy (R and $), profit factor, drawdown, breakdowns by setup/symbol/hour, and PSX after-tax P&L. Options are reported in their own `options` block (realised, fees, fills since the last reset), not as trades.",
+    "Performance and the live-money readiness checks: win rate, expectancy (R and $), profit factor, drawdown, breakdowns by setup/symbol/hour, and PSX after-tax P&L. Options are reported in their own `options` block (realised, fees, fills since the last reset, and a greeks attribution of each open leg: delta / gamma / vega / theta / residual), not as trades.",
     { accountId: acctId, days: external_exports.number().optional() },
     RO,
     async (q) => text(envelope("GET /api/stats", await api.get("stats", q)))
   );
   tool(
     "journal_tca",
-    "Transaction-cost analysis: implementation shortfall vs arrival split into delay, half-spread, impact and fees, by symbol, size vs ADV, order type and hour; algo shortfalls; shadow gaps.",
+    "Transaction-cost analysis: implementation shortfall vs arrival split into delay, half-spread, impact and fees, by symbol, size vs ADV, order type and hour; algo shortfalls; shadow gaps. Options in their own block: spread paid vs the mid at each fill, plus fees, as a share of premium.",
     { accountId: acctId, days: external_exports.number().optional() },
     RO,
     async (q) => text(envelope("GET /api/tca", await api.get("tca", q, 12e4)))
@@ -41707,7 +41714,37 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
         if (p2.quote?.time && Date.now() / 1e3 - p2.quote.time > 120) flags2.push(`Quote is ${Math.round(Date.now() / 1e3 - p2.quote.time)}s old.`);
         if (p2.quote && p2.quote.bid && p2.quote.ask && (p2.quote.ask - p2.quote.bid) / ((p2.quote.ask + p2.quote.bid) / 2) > 0.1) flags2.push(`Wide market: ${((p2.quote.ask - p2.quote.bid) / ((p2.quote.ask + p2.quote.bid) / 2) * 100).toFixed(0)}% bid/ask.`);
         if (p2.fillsNow === false) flags2.push("Limit is not marketable: it will rest.");
-        const result2 = { preview: p2, flags: flags2, next: "For the book effect run risk_book / risk_scenarios after placing, or deriv_payoff on the combined legs now." };
+        let risk2;
+        if (p2.ok) {
+          const signedQty = (o.side === "buy" ? 1 : -1) * p2.qty;
+          const addOptions = `${p2.symbol}:${signedQty}`;
+          try {
+            const [before, after, sBefore, sAfter, scen] = await Promise.all([
+              api.get("risk", { accountId }, 12e4),
+              api.get("risk", { accountId, addOptions }, 12e4),
+              api.get("stress", { accountId }, 18e4),
+              api.get("stress", { accountId, addOptions }, 18e4),
+              api.post("risk/scenarios", { accountId, addOptions: [{ symbol: p2.symbol, qty: signedQty }] }, 12e4).catch(() => null)
+            ]);
+            const worst = (s) => (s?.results ?? []).filter((r) => r.complete !== false).reduce((w, r) => !w || r.pnl < w.pnl ? r : w, null);
+            const wb = worst(sBefore);
+            const wa = worst(sAfter);
+            const scenRows = (scen?.results ?? scen?.scenarios ?? []).filter((r) => r.complete !== false);
+            const worstScen = scenRows.reduce((w, r) => !w || (r.pnlUsd ?? r.pnl) < (w.pnlUsd ?? w.pnl) ? r : w, null);
+            risk2 = {
+              var95: { before: before.var95, after: after.var95 },
+              var99: { before: before.var99, after: after.var99 },
+              es975: { before: before.es975, after: after.es975 },
+              worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
+              worstScenarioAfter: worstScen && { name: worstScen.name, pnl: worstScen.pnlUsd ?? worstScen.pnl },
+              method: after.options?.method
+            };
+          } catch (e) {
+            risk2 = { error: `risk check unavailable: ${e.message}` };
+          }
+        }
+        if (p2.after?.maxLossUsd != null) flags2.push("Max loss is at expiry on cost basis (your fill prices); deriv_payoff values legs at the current marks, so the two differ by the unrealised P&L.");
+        const result2 = { preview: p2, risk: risk2, flags: flags2 };
         if (p2.ok) {
           const summary = `${o.side} ${p2.qty} ${p2.symbol} ${p2.type}${o.price ? ` @ ${o.price}` : ""} (fee ${p2.feeUsd.toFixed(2)} USD)`;
           const pending = store2.issue({ kind: "option", body: body2 }, summary);
