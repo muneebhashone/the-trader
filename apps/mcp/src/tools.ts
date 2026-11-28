@@ -62,10 +62,17 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   tool('alerts_delete', 'Delete a price alert.', { id: z.string() }, { readOnlyHint: false }, async ({ id }) => text(envelope('DELETE /api/price-alerts', await api.del(`price-alerts/${encodeURIComponent(id)}`))));
 
   // ------------------------------------------------------------------ account / market
-  tool('market_events', 'Scheduled macro events (FOMC, BoJ, ECB, BoE, CPI, jobs, GDP/PCE), earnings, projected dividends and crypto expiries; defaults to the active book and next 14 days. Central-bank dates are dated fallbacks. Check coverage, asOf and warnings.', { from: z.string().optional().describe('YYYY-MM-DD or unix seconds'), to: z.string().optional(), symbols: z.array(z.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
+  tool('market_events', 'Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends and Deribit crypto expiries; defaults to the active book and next 14 days. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Check coverage, asOf, estimated and warnings.', { from: z.string().optional().describe('YYYY-MM-DD or unix seconds'), to: z.string().optional(), symbols: z.array(z.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
     const result = await api.get('events', { from, to, symbols: symbols ? symbols.join(',') || ',' : undefined, accountId });
     return text(envelope('GET /api/events', result));
   });
+  tool(
+    'market_positioning',
+    'Positioning and plumbing from public sources, no API key and no credentials: CFTC COT (gold, silver, WTI, BTC, ES) with crowding percentiles, the Reg SHO threshold list, SEC fails-to-deliver, and the PSX snapshot. Same payload as edge-live, from any folder. Cite the CFTC report date (Tuesday data, published Friday). Legacy non-commercial is not managed money.',
+    { refresh: z.boolean().optional().describe('Bypass the 6h cache') },
+    RO,
+    async ({ refresh }) => text(envelope('GET /api/edge-data', await api.get('edge-data', refresh ? { refresh: 1 } : undefined, 120_000))),
+  );
   tool('account_state', 'The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, the options book (legs, marks, greeks, realised P&L and fees since the last reset), the last reset, and the trading rules in force. Start here.', { accountId: acctId }, RO, async ({ accountId }) => {
     const all = await api.get('accounts');
     const id = accountId ?? all.active;

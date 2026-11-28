@@ -41373,10 +41373,17 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   tool("alerts_list", "List persistent price alerts and their status.", {}, RO, async () => text(envelope("GET /api/price-alerts", await api.get("price-alerts"))));
   tool("alerts_set", "Set a one-shot price crossing alert.", { symbol: external_exports.string(), price: external_exports.number().positive(), direction: external_exports.enum(["up", "down"]) }, { readOnlyHint: false }, async (a) => text(envelope("POST /api/price-alerts", await api.post("price-alerts", a))));
   tool("alerts_delete", "Delete a price alert.", { id: external_exports.string() }, { readOnlyHint: false }, async ({ id }) => text(envelope("DELETE /api/price-alerts", await api.del(`price-alerts/${encodeURIComponent(id)}`))));
-  tool("market_events", "Scheduled macro events (FOMC, BoJ, ECB, BoE, CPI, jobs, GDP/PCE), earnings, projected dividends and crypto expiries; defaults to the active book and next 14 days. Central-bank dates are dated fallbacks. Check coverage, asOf and warnings.", { from: external_exports.string().optional().describe("YYYY-MM-DD or unix seconds"), to: external_exports.string().optional(), symbols: external_exports.array(external_exports.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
+  tool("market_events", "Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends and Deribit crypto expiries; defaults to the active book and next 14 days. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Check coverage, asOf, estimated and warnings.", { from: external_exports.string().optional().describe("YYYY-MM-DD or unix seconds"), to: external_exports.string().optional(), symbols: external_exports.array(external_exports.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
     const result = await api.get("events", { from, to, symbols: symbols ? symbols.join(",") || "," : void 0, accountId });
     return text(envelope("GET /api/events", result));
   });
+  tool(
+    "market_positioning",
+    "Positioning and plumbing from public sources, no API key and no credentials: CFTC COT (gold, silver, WTI, BTC, ES) with crowding percentiles, the Reg SHO threshold list, SEC fails-to-deliver, and the PSX snapshot. Same payload as edge-live, from any folder. Cite the CFTC report date (Tuesday data, published Friday). Legacy non-commercial is not managed money.",
+    { refresh: external_exports.boolean().optional().describe("Bypass the 6h cache") },
+    RO,
+    async ({ refresh }) => text(envelope("GET /api/edge-data", await api.get("edge-data", refresh ? { refresh: 1 } : void 0, 12e4)))
+  );
   tool("account_state", "The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, the options book (legs, marks, greeks, realised P&L and fees since the last reset), the last reset, and the trading rules in force. Start here.", { accountId: acctId }, RO, async ({ accountId }) => {
     const all = await api.get("accounts");
     const id = accountId ?? all.active;

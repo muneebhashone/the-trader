@@ -15,10 +15,14 @@ Output: a one-page brief the trader can read in two minutes, saved to `bridge/de
 ## Steps (run the independent calls in parallel)
 1. **Book:** `account_state`, `risk_book` (VaR95/ES, tail contributors, "two positions are one bet" warnings), `exec_algos`, `deriv_book` if options are held. Flag positions without a stop and any position whose loss to its stop exceeds 1% of equity.
 2. **Tape:** `market_scan` (the watchlist by absolute move), `market_macro` (DXY, US2Y/10Y and 2s10s, VIX, SPX/NDX, gold, oil, BTC), `market_feeds`.
-3. **Positioning and plumbing:** run `npm run -s trader -- edge-live --json` for CFTC crowding percentiles, the Reg SHO threshold list and fails-to-deliver against the watchlist. Cite the report date (CFTC is Tuesday data published Friday).
-4. **Event risk:** call `market_events` for the active book and next 14 days. Flag today's macro releases and central-bank decisions (FOMC, BoJ, ECB, BoE) and earnings for held names, and events within each held option's life (extend `to` to the latest expiry). Report estimated dates, source coverage, stale schedule constants, dated fallbacks and outages; never imply coverage you don't have.
-5. **Desk calls:** `desk_snapshot`: open calls, those due within 48h, and the Brier score.
-6. **Vol:** for held or watched optionable names, `deriv_surface` (ATM IV, 25Δ RR, the expected move to the nearest expiry).
+3. **Positioning and plumbing:** `market_positioning` (same payload as `edge-live`, no credentials, works from any folder). CFTC crowding percentiles, the Reg SHO threshold list and fails-to-deliver against the watchlist. Cite the report date (CFTC is Tuesday data published Friday). Pass `refresh: true` only when the 6h cache is too old for the session.
+4. **Event risk:** call `market_events` for the active book and next 14 days. Flag today's macro releases and central-bank decisions (FOMC statement 14:00 America/New_York and the press conference 14:30, BoJ's estimated midday Tokyo window, ECB, BoE, OPEC ministerial when listed) and earnings for held names, and events within each held option's life (extend `to` to the latest expiry). Report estimated dates, source coverage, stale schedule constants, dated fallbacks and outages; never imply coverage you don't have. Read `coverage` to see whether BLS, the FRED API, the FRED public calendar, or the dated snapshot answered.
+5. **Desk calls:** `desk_snapshot`: open calls, those due within 48h, and the Brier score. The snapshot is the server's read of the desk files.
+6. **Desk versus the board, before the brief repeats any desk claim.** Open views and calls come from `desk_snapshot` (`views[].summary`, `views[].flip`, `calls[].claim`, `calls[].reasoning`). If the desk folder is on disk (`.claude/skills/trading-coach/desk/`, or `desk/` beside the trading-coach skill), also read `macro.md` and `desk/<asset>.md`. The snapshot does not include those files.
+   - **Numeric claims.** Check every sentence that says where the market is now. Map it to `market_macro` rows (`US10Y`, `US02Y`, `DXY`, `VIX`, `SPX500`, `NAS100`, `XAUUSD`, `USOIL`, `USDJPY`, `BTCUSDT`, `BTC.D`; use `last`). A name the macro board does not list comes from `market_quotes`. "above X" is contradicted when `last` is less than or equal to X. "below X" is contradicted when `last` is greater than or equal to X. Example: a view says "US 10y above 5%" and `US10Y.last` is 4.94. A past print with its own date ("5.15% on Nov 13") stays a past print. Targets, invalidations, stops, and levels the text says price still has to reach are conditions. Do not flag those.
+   - **Event dates.** Collect dates tied to the same event (FOMC, CPI, jobs, PCE, GDP, BoJ, ECB, BoE, OPEC / ONOMM / JMMC) across views, calls, `macro.md` and dossiers. Compare the instant, so "Dec 10 00:00 PKT" and "Dec 9 14:00 America/New_York" are the same time. Flag two desk texts that name different instants for one event, and flag a desk date whose instant `market_events` does not list. The brief uses `market_events` for the schedule and says the desk files disagree.
+   - Put each flag on the `Contradictions` line with the claim, the file or view it came from, and the board or calendar value plus its provenance. Do not repeat a contradicted claim as fact.
+7. **Vol:** for held or watched optionable names, `deriv_surface` (ATM IV, 25Δ RR, the expected move to the nearest expiry).
 
 ## Brief layout
 ```
@@ -30,6 +34,7 @@ Overnight: <top movers with % and source/as-of>
 Macro: <one line each: rates, dollar, vol, equities, commodities, crypto>
 Positioning: <crowded longs/shorts with percentile + report date>
 Events today: <known> · Unknown/not covered: <…>
+Contradictions: <claim vs board, or desk dates that disagree> or none
 Desk calls due: <claim, prob, target, invalidation, deadline, progress>
 Plan: <3 bullets max: what would make you add, cut or do nothing>
 ```
