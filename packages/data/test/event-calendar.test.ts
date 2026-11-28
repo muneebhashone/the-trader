@@ -1,13 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetYahooSession } from '../src/derivatives.ts';
-import { eventCalendar, parseBeaSchedule } from '../src/event-calendar.ts';
+import { deribitExpirySeconds, deribitTenor, eventCalendar, parseBeaSchedule, parseDeribitInstruments, parseFredCalendarPage, parseFredReleaseDates } from '../src/event-calendar.ts';
 
 const t = (s: string) => Date.parse(s) / 1000;
 const ics = `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20261210T083000\r\nSUMMARY:Consumer Price Index\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20261204T133000Z\r\nSUMMARY:Employment Situation\r\nEND:VEVENT\r\nEND:VCALENDAR`;
 const bea = `<th>Year 2026</th><tr><td><div class="release-date">December 23</div><small class="text-muted">8:30 AM</small></td><td class="release-title views-field">Personal Income and Outlays, November 2026</td></tr><tr><td><div class="release-date">December 23</div><small class="text-muted">8:30 AM</small></td><td class="release-title views-field">GDP (Third Estimate), 3rd Quarter 2026</td></tr>`;
 const from = t('2026-12-01T00:00:00Z'), to = t('2026-12-31T23:59:59Z');
-beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-29T00:00:00Z')); });
-afterEach(() => { _resetYahooSession(); vi.useRealTimers(); });
+const OPEC_WARN = 'OPEC fallback does not cover the entire requested period.';
+let fredKey: string | undefined;
+beforeEach(() => {
+  fredKey = process.env.FRED_API_KEY;
+  delete process.env.FRED_API_KEY;
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-29T00:00:00Z'));
+});
+afterEach(() => {
+  if (fredKey === undefined) delete process.env.FRED_API_KEY;
+  else process.env.FRED_API_KEY = fredKey;
+  _resetYahooSession();
+  vi.useRealTimers();
+});
+const fredPage = (rows: string) => `<table><tr><td><a href="/release?rid=50">Employment Situation</a></td></tr>${rows}</table><p>All times are US Central Time.</p>`;
 
 describe('eventCalendar', () => {
   it('parses BEA table release dates in Eastern time', () => {
@@ -29,9 +42,11 @@ describe('eventCalendar', () => {
     for (const kind of ['cpi', 'employment', 'pce', 'gdp', 'fomc', 'boj', 'ecb', 'boe', 'earnings', 'ex-dividend', 'crypto-expiry']) expect(result.events.some((e) => e.kind === kind)).toBe(true);
     expect(result.events.find((e) => e.kind === 'earnings')).toMatchObject({ symbol: 'AAPL', time: t('2026-12-09T21:00:00Z'), estimated: true });
     expect(result.events.find((e) => e.kind === 'crypto-expiry')?.time).toBe(t('2026-12-25T08:00:00Z'));
+    expect(result.events.find((e) => e.kind === 'crypto-expiry')?.estimated).toBe(true);
+    expect(result.coverage.find((c) => c.source.includes('get_instruments'))?.status).toBe('fallback');
     expect(result.coverage.find((c) => c.source.includes('bls.ics'))?.status).toBe('answered');
     expect((seen.find((x) => x.url.includes('bls.ics'))?.init?.headers as Record<string, string>)['User-Agent']).toContain('Mozilla/5.0');
-    expect(result.warnings).toEqual([]);
+    expect(result.warnings).toEqual([OPEC_WARN]);
   });
   it('reports outages and uses only labelled dated fallbacks', async () => {
     const f = async () => new Response('denied', { status: 403 });
@@ -52,26 +67,28 @@ describe('eventCalendar', () => {
     };
     const dec = await eventCalendar({ from, to, symbols: [] }, f);
     const bank = (kind: string) => dec.events.filter((e) => e.kind === kind);
-    expect(bank('boj').map((e) => e.time)).toEqual([t('2026-12-18T00:00:00Z')]);
+    expect(bank('boj').map((e) => e.time)).toEqual([t('2026-12-18T03:00:00Z')]);
+    expect(bank('boj')[0].title).toContain('decision usually around midday Tokyo, no fixed time');
+    expect(bank('boj')[0].estimated).toBe(true);
     expect(bank('ecb').map((e) => e.time)).toEqual([t('2026-12-17T13:15:00Z')]);
     expect(bank('boe').map((e) => e.time)).toEqual([t('2026-12-17T12:00:00Z')]);
     for (const e of [...bank('boj'), ...bank('ecb'), ...bank('boe')]) {
       expect(e.title).toContain('(dated fallback)');
       expect(e.source).toContain('(dated fallback, as of 2026-11-29)');
       expect(e.asOf).toBe('2026-11-29');
-      expect(e.estimated).toBe(false);
       expect(e.importance).toBe('high');
     }
+    for (const e of [...bank('ecb'), ...bank('boe')]) expect(e.estimated).toBe(false);
     expect(dec.coverage.find((c) => c.source.includes('boj.or.jp'))).toMatchObject({ status: 'fallback' });
     expect(dec.coverage.find((c) => c.source.includes('ecb.europa.eu'))).toMatchObject({ status: 'fallback' });
     expect(dec.coverage.find((c) => c.source.includes('bankofengland.co.uk'))).toMatchObject({ status: 'fallback' });
-    expect(dec.warnings).toEqual([]);
+    expect(dec.warnings).toEqual([OPEC_WARN]);
 
     const july = await eventCalendar({ from: t('2026-07-01T00:00:00Z'), to: t('2026-07-31T23:59:59Z'), symbols: [] }, f);
     expect(july.events.find((e) => e.kind === 'boe')?.time).toBe(t('2026-07-30T11:00:00Z'));
     expect(july.events.find((e) => e.kind === 'boe')?.title).toContain('Monetary Policy Report');
     expect(july.events.find((e) => e.kind === 'ecb')?.time).toBe(t('2026-07-23T12:15:00Z'));
-    expect(july.events.find((e) => e.kind === 'boj')?.time).toBe(t('2026-07-31T00:00:00Z'));
+    expect(july.events.find((e) => e.kind === 'boj')?.time).toBe(t('2026-07-31T03:00:00Z'));
 
     const onTheDay = await eventCalendar({ from: t('2026-12-18T12:00:00Z'), to: t('2026-12-18T23:00:00Z'), symbols: [] }, f);
     expect(onTheDay.events.some((e) => e.kind === 'boj')).toBe(true);
@@ -83,5 +100,203 @@ describe('eventCalendar', () => {
     expect(warn).toContain('BoJ fallback does not cover');
     expect(warn).toContain('ECB fallback does not cover');
     expect(warn).toContain('BoE fallback does not cover');
+
+    const june = await eventCalendar({ from: t('2026-06-01T00:00:00Z'), to: t('2026-06-30T23:59:59Z'), symbols: [] }, f);
+    const opec = june.events.filter((e) => e.kind === 'opec');
+    expect(opec.map((e) => e.time)).toEqual([t('2026-06-07T00:00:00Z')]);
+    expect(opec[0].estimated).toBe(false);
+    expect(opec[0].title).toContain('41st');
+    expect(june.events.some((e) => /JMMC/i.test(e.title))).toBe(false);
+    expect(june.coverage.find((c) => c.source.includes('opec.org'))?.detail).toMatch(/every two months/);
+  });
+
+  it('uses Deribit public/get_instruments expiries, and the last-Friday estimate only when that call fails', async () => {
+    const dec25 = Date.parse('2026-12-25T08:00:00Z');
+    const dec4 = Date.parse('2026-12-04T08:00:00Z');
+    const nov27 = Date.parse('2026-11-27T08:00:00Z');
+    const row = (name: string, kind: string, period: string, ts: number) => ({ instrument_name: name, kind, settlement_period: period, expiration_timestamp: ts });
+    const live = async (url: string, init?: RequestInit) => {
+      const ua = (init?.headers as Record<string, string> | undefined)?.['User-Agent'] ?? '';
+      if (!url.includes('get_instruments')) return new Response('no', { status: 404 });
+      expect(ua).toContain('Mozilla/5.0');
+      expect(url).not.toMatch(/api_key|apiKey/i);
+      const q = new URL(url);
+      const currency = q.searchParams.get('currency');
+      const kind = q.searchParams.get('kind');
+      if (currency === 'BTC' && kind === 'option') return Response.json({ result: [
+        row('BTC-25DEC26-100000-C', 'option', 'month', dec25),
+        row('BTC-4DEC26-100000-C', 'option', 'week', dec4),
+        row('BTC-27NOV26-100000-C', 'option', 'month', nov27 * 1e6),
+        row('BTC-PERPETUAL', 'future', 'perpetual', dec25),
+      ] });
+      if (currency === 'BTC' && kind === 'future') return Response.json({ result: [
+        row('BTC-25DEC26', 'future', 'month', dec25),
+        row('BTC-PERPETUAL', 'future', 'perpetual', 0),
+      ] });
+      if (currency === 'ETH' && kind === 'option') return Response.json({ result: [row('ETH-27NOV26-3000-C', 'option', 'month', nov27)] });
+      if (currency === 'ETH' && kind === 'future') return Response.json({ result: [] });
+      return new Response('no', { status: 404 });
+    };
+    const span = { from: t('2026-11-01T00:00:00Z'), to: t('2026-12-31T23:59:59Z') };
+    const listed = await eventCalendar({ ...span, symbols: ['BTCUSDT', 'ETHUSD'] }, live);
+    const expiry = listed.events.filter((e) => e.kind === 'crypto-expiry');
+    expect(expiry.map((e) => [e.symbol, e.time, e.title, e.estimated])).toEqual([
+      ['BTC', t('2026-11-27T08:00:00Z'), 'Deribit BTC monthly option expiry', false],
+      ['ETH', t('2026-11-27T08:00:00Z'), 'Deribit ETH monthly option expiry', false],
+      ['BTC', t('2026-12-04T08:00:00Z'), 'Deribit BTC weekly option expiry', false],
+      ['BTC', t('2026-12-25T08:00:00Z'), 'Deribit BTC quarterly option and futures expiry', false],
+    ]);
+    expect(listed.coverage.find((c) => c.source.endsWith('currency=BTC'))).toMatchObject({ status: 'answered' });
+    expect(listed.coverage.find((c) => c.source.endsWith('currency=BTC'))?.detail).toContain('public/get_instruments listed 1 quarterly, 1 weekly, 1 monthly');
+    expect(listed.coverage.find((c) => c.source.endsWith('currency=ETH'))?.detail).toContain('public/get_instruments listed 1 monthly');
+
+    const partial = await eventCalendar({ ...span, symbols: ['BTCUSDT'] }, async (url: string) => {
+      if (!url.includes('get_instruments')) return new Response('no', { status: 404 });
+      if (url.includes('kind=future')) return new Response('no', { status: 500 });
+      return Response.json({ result: [row('BTC-25DEC26-100000-C', 'option', 'month', dec25)] });
+    });
+    const one = partial.events.filter((e) => e.kind === 'crypto-expiry');
+    expect(one.map((e) => e.title)).toEqual(['Deribit BTC quarterly option expiry']);
+    expect(one[0].estimated).toBe(false);
+    expect(partial.coverage.find((c) => c.source.includes('get_instruments'))).toMatchObject({ status: 'answered' });
+    expect(partial.coverage.find((c) => c.source.includes('get_instruments'))?.detail).toContain('future: HTTP 500');
+
+    const empty = await eventCalendar({ from, to, symbols: ['BTCUSDT'] }, async (url: string) => {
+      if (url.includes('get_instruments')) return Response.json({ result: [] });
+      return new Response('no', { status: 404 });
+    });
+    expect(empty.events.some((e) => e.kind === 'crypto-expiry')).toBe(false);
+    expect(empty.coverage.find((c) => c.source.includes('get_instruments'))).toMatchObject({ status: 'answered' });
+    expect(empty.coverage.find((c) => c.source.includes('get_instruments'))?.detail).toContain('no dated expiries in the window');
+
+    const down = await eventCalendar({ from, to, symbols: ['BTCUSDT'] }, async (url: string) => {
+      if (url.includes('get_instruments')) return new Response('no', { status: 503 });
+      return new Response('no', { status: 404 });
+    });
+    const estimated = down.events.filter((e) => e.kind === 'crypto-expiry');
+    expect(estimated.map((e) => [e.time, e.estimated])).toEqual([[t('2026-12-25T08:00:00Z'), true]]);
+    expect(estimated[0].title).toContain('monthly and quarterly');
+    expect(estimated[0].source).toContain('support.deribit.com');
+    const fb = down.coverage.find((c) => c.source.includes('get_instruments'));
+    expect(fb?.status).toBe('fallback');
+    expect(fb?.detail).toContain('last-Friday estimate');
+    expect(fb?.detail).toContain('HTTP 503');
+  });
+
+  it('tries the FRED API, then the public release calendar, before the dated BLS and BEA snapshot', async () => {
+    const KEY = 'fred-key-should-not-leak-zzzz';
+    const dates: Record<string, string> = { '10': '2026-12-10', '50': '2026-12-04', '53': '2026-12-23', '54': '2026-12-23' };
+    const pageFor = (id: string) => fredPage(`<tr><td>Thursday December ${dates[id].slice(8)}, 2026 9:00 am <a href="/release?rid=${id}">Release</a></td></tr>`);
+    const macro = (result: Awaited<ReturnType<typeof eventCalendar>>, kind: string) => result.events.find((e) => e.kind === kind && e.title.includes('(FRED)'));
+
+    process.env.FRED_API_KEY = KEY;
+    const apiSeen: string[] = [];
+    const viaApi = await eventCalendar({ from, to, symbols: [] }, async (url: string) => {
+      apiSeen.push(url);
+      if (url.includes('api.stlouisfed.org')) {
+        const id = new URL(url).searchParams.get('release_id') ?? '';
+        return Response.json({ release_dates: [{ release_id: Number(id), date: dates[id] }] });
+      }
+      return new Response('no', { status: 403 });
+    });
+    expect(apiSeen.some((u) => u.includes('api.stlouisfed.org') && u.includes(`api_key=${KEY}`))).toBe(true);
+    expect(apiSeen.some((u) => u.includes('fred.stlouisfed.org/releases/calendar'))).toBe(false);
+    expect(JSON.stringify(viaApi)).not.toContain(KEY);
+    expect(viaApi.coverage.find((c) => c.source.includes('api.stlouisfed.org'))?.detail).toBe('FRED API (FRED_API_KEY) answered for Consumer Price Index, Employment Situation, Gross Domestic Product, Personal Income and Outlays.');
+    expect(macro(viaApi, 'cpi')).toMatchObject({ time: t('2026-12-10T13:30:00Z'), estimated: false, source: expect.stringContaining('8:30 America/New_York') });
+    expect(macro(viaApi, 'employment')?.time).toBe(t('2026-12-04T13:30:00Z'));
+    expect(viaApi.events.filter((e) => e.kind === 'cpi' || e.kind === 'gdp').every((e) => e.asOf === undefined)).toBe(true);
+    expect(viaApi.coverage.find((c) => c.source.includes('bls.ics'))?.status).toBe('unavailable');
+    expect(viaApi.warnings.join(' ')).toContain('BLS calendar unavailable');
+
+    delete process.env.FRED_API_KEY;
+    const pageSeen: string[] = [];
+    const viaPage = await eventCalendar({ from, to, symbols: [] }, async (url: string) => {
+      pageSeen.push(url);
+      if (url.includes('fred.stlouisfed.org/releases/calendar')) return new Response(pageFor(new URL(url).searchParams.get('rid') ?? ''));
+      return new Response('no', { status: 403 });
+    });
+    expect(pageSeen.some((u) => u.includes('api.stlouisfed.org'))).toBe(false);
+    expect(viaPage.coverage.find((c) => c.source.includes('fred.stlouisfed.org/releases/calendar'))?.detail).toBe('FRED public release calendar page answered for Consumer Price Index, Employment Situation, Gross Domestic Product, Personal Income and Outlays.');
+    expect(macro(viaPage, 'cpi')).toMatchObject({ time: t('2026-12-10T15:00:00Z'), estimated: false, source: expect.stringContaining('US Central Time') });
+    expect(macro(viaPage, 'employment')?.time).toBe(t('2026-12-04T15:00:00Z'));
+    expect(viaPage.events.some((e) => e.asOf && (e.kind === 'cpi' || e.kind === 'employment' || e.kind === 'pce' || e.kind === 'gdp'))).toBe(false);
+
+    process.env.FRED_API_KEY = KEY;
+    const both: string[] = [];
+    const viaPageAfterApi = await eventCalendar({ from, to, symbols: [] }, async (url: string) => {
+      both.push(url);
+      if (url.includes('api.stlouisfed.org')) return new Response('no', { status: 500 });
+      if (url.includes('fred.stlouisfed.org/releases/calendar')) return new Response(pageFor(new URL(url).searchParams.get('rid') ?? ''));
+      return new Response('no', { status: 403 });
+    });
+    expect(both.some((u) => u.includes(`api_key=${KEY}`))).toBe(true);
+    expect(both.some((u) => u.includes('fred.stlouisfed.org/releases/calendar'))).toBe(true);
+    expect(JSON.stringify(viaPageAfterApi)).not.toContain(KEY);
+    expect(viaPageAfterApi.coverage.some((c) => c.detail?.includes('FRED API (FRED_API_KEY) answered'))).toBe(false);
+    expect(viaPageAfterApi.coverage.find((c) => c.detail?.includes('FRED public release calendar page answered'))?.status).toBe('answered');
+    expect(macro(viaPageAfterApi, 'cpi')?.time).toBe(t('2026-12-10T15:00:00Z'));
+
+    const blocked = await eventCalendar({ from, to, symbols: [] }, async (url: string) => {
+      if (url.includes('api.stlouisfed.org') || url.includes('fred.stlouisfed.org')) throw new Error(`rejected ${KEY}`);
+      return new Response('no', { status: 403 });
+    });
+    expect(JSON.stringify(blocked)).not.toContain(KEY);
+    expect(blocked.coverage.find((c) => c.status === 'unavailable' && c.detail?.includes('FRED did not answer'))?.detail).toContain('FRED_API_KEY');
+    expect(blocked.events.some((e) => e.kind === 'cpi' && e.asOf === '2026-11-29' && e.source.includes('fallback'))).toBe(true);
+    expect(blocked.events.some((e) => e.kind === 'gdp' && e.asOf === '2026-11-29' && e.source.includes('fallback'))).toBe(true);
+    expect(blocked.coverage.find((c) => c.source.includes('bls.ics'))?.status).toBe('fallback');
+    expect(blocked.warnings.join(' ')).toContain('BLS calendar unavailable');
+    delete process.env.FRED_API_KEY;
+  });
+
+  it('puts the FOMC statement at 14:00 New York and the press conference at 14:30, except the strategy meeting', async () => {
+    const f = async () => new Response('no', { status: 404 });
+    const dec = await eventCalendar({ from, to, symbols: [] }, f);
+    const decFomc = dec.events.filter((e) => e.kind === 'fomc');
+    expect(decFomc.map((e) => [e.time, e.title, e.estimated])).toEqual([
+      [t('2026-12-09T19:00:00Z'), 'FOMC statement (second day, 14:00 America/New_York)', false],
+      [t('2026-12-09T19:30:00Z'), 'FOMC press conference (second day, 14:30 America/New_York)', false],
+    ]);
+    expect(decFomc.every((e) => e.asOf === '2026-11-29')).toBe(true);
+
+    const july = await eventCalendar({ from: t('2026-07-01T00:00:00Z'), to: t('2026-07-31T23:59:59Z'), symbols: [] }, f);
+    expect(july.events.filter((e) => e.kind === 'fomc').map((e) => e.time)).toEqual([t('2026-07-29T18:00:00Z'), t('2026-07-29T18:30:00Z')]);
+
+    const strategy = await eventCalendar({ from: t('2027-10-01T00:00:00Z'), to: t('2027-10-31T23:59:59Z'), symbols: [] }, f);
+    const meeting = strategy.events.filter((e) => e.kind === 'fomc');
+    expect(meeting).toHaveLength(1);
+    expect(meeting[0].time).toBe(t('2027-10-27T00:00:00Z'));
+    expect(meeting[0].estimated).toBe(false);
+    expect(meeting[0].title).toContain('no policy decision scheduled');
+  });
+});
+
+describe('calendar payload parsers', () => {
+  it('reads Deribit instruments and skips perpetuals', () => {
+    const sec = Date.parse('2026-12-25T08:00:00Z') / 1000;
+    expect(deribitExpirySeconds(sec * 1000)).toBe(sec);
+    expect(deribitExpirySeconds(sec * 1e9)).toBe(sec);
+    expect(deribitExpirySeconds(0)).toBeNull();
+    expect(deribitTenor(sec, 'perpetual')).toBeNull();
+    expect(deribitTenor(sec, 'week')).toBe('weekly');
+    expect(deribitTenor(sec, 'month')).toBe('quarterly');
+    expect(deribitTenor(Date.parse('2026-11-27T08:00:00Z') / 1000, 'month')).toBe('monthly');
+    expect(deribitTenor(sec, 'day')).toBe('daily');
+    const listed = parseDeribitInstruments({ result: [
+      { instrument_name: 'BTC-PERPETUAL', settlement_period: 'perpetual', expiration_timestamp: sec * 1000, kind: 'future' },
+      { instrument_name: 'BTC-25DEC26', settlement_period: 'month', expiration_timestamp: sec * 1000, kind: 'future' },
+    ] });
+    expect(listed.map((x) => x.tenor)).toEqual(['quarterly']);
+    expect(() => parseDeribitInstruments({ error: 1 })).toThrow(/invalid Deribit/);
+  });
+
+  it('reads FRED release dates and the Central Time calendar page', () => {
+    expect(parseFredReleaseDates({ release_dates: [{ release_id: 10, date: '2026-12-10' }, { release_id: 'no', date: 'x' }] })).toEqual([{ releaseId: 10, date: '2026-12-10' }]);
+    expect(() => parseFredReleaseDates({ error_code: 400, error_message: 'bad api_key' })).toThrow(/bad api_key/);
+    expect(parseFredCalendarPage(fredPage('<tr><td>Thursday December 10, 2026</td><td>9:00 am</td><td><a href="/release?rid=10">CPI</a></td></tr>'))).toEqual([{ releaseId: 10, date: '2026-12-10', hhmm: '0900' }]);
+    expect(() => parseFredCalendarPage('<p>no clock note</p>')).toThrow(/Central Time/);
+    expect(() => parseFredCalendarPage('<p>All times are US Central Time.</p>')).toThrow(/no table/);
+    expect(() => parseFredCalendarPage('<table><tr><td><a href="/release?rid=10">CPI</a></td></tr></table><p>All times are US Central Time.</p>')).toThrow(/no parseable/);
   });
 });

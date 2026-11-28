@@ -10,27 +10,154 @@ const BOJ = 'https://www.boj.or.jp/en/mopo/mpmsche_minu/index.htm';
 const ECB_CAL = 'https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html';
 const BOE = 'https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates';
 const DERIBIT = 'https://support.deribit.com/hc/en-us/articles/25944688876957-Contract-Introduction-Policy';
+const DERIBIT_API = 'https://www.deribit.com/api/v2/public/get_instruments';
+const FRED_API = 'https://api.stlouisfed.org/fred/release/dates';
+const FRED_PAGE = 'https://fred.stlouisfed.org/releases/calendar';
+// 41st ONOMM press statement, dated 7 June 2026. Point 8 schedules the 42nd on 29 November 2026. Point 3 says the JMMC meets every two months and gives no dates. Checked 2026-11-29.
+const OPEC_PR = 'https://www.opec.org/pr-detail/605-7-june-2026.html';
 const AS_OF = '2026-11-29';
 const CPI = 'https://www.bls.gov/schedule/news_release/cpi.htm';
 const EMP = 'https://www.bls.gov/schedule/news_release/empsit.htm';
 const FOMC = ['2026-01-28','2026-03-18','2026-04-29','2026-06-17','2026-07-29','2026-09-16','2026-10-28','2026-12-09','2027-01-27','2027-03-17','2027-04-28','2027-06-09','2027-07-28','2027-09-15','2027-10-27','2027-11-17','2028-01-26'];
-// Decision day (second day). BoJ publishes no clock. Checked on boj.or.jp 2026-11-29.
+const FOMC_STRATEGY = new Set(['2027-10-27']);
+// Decision day (second day). The schedule publishes no clock. Checked on boj.or.jp 2026-11-29.
 const BOJ_DATES = ['2026-01-23','2026-03-19','2026-04-28','2026-06-16','2026-07-31','2026-09-18','2026-10-30','2026-12-18','2027-01-22','2027-03-18','2027-04-28','2027-06-11','2027-07-22','2027-09-22','2027-10-29','2027-12-17'];
 // Day 2, the press conference. 2026 dates still on the decisions/press-conference pages; 2027–2028 on the meeting calendar. Checked 2026-11-29.
 const ECB_DATES = ['2026-02-05','2026-03-19','2026-04-30','2026-06-11','2026-07-23','2026-09-10','2026-10-29','2026-12-17','2027-02-04','2027-03-18','2027-04-29','2027-06-10','2027-07-22','2027-09-09','2027-10-28','2027-12-16','2028-02-03','2028-03-23','2028-05-04','2028-06-08','2028-07-20','2028-09-07','2028-10-12','2028-12-07'];
 // Announcement day, 12:00 London. Checked on bankofengland.co.uk 2026-11-29.
 const BOE_DATES = ['2026-02-05','2026-03-19','2026-04-30','2026-06-18','2026-07-30','2026-09-17','2026-11-05','2026-12-17','2027-02-04','2027-03-18','2027-04-29','2027-06-17','2027-07-29','2027-09-16','2027-11-04','2027-12-16'];
 const BOE_MPR = new Set(['2026-02-05','2026-04-30','2026-07-30','2026-11-05','2027-02-04','2027-04-29','2027-07-29','2027-11-04']);
+// Ministerial dates only. The same statement says the JMMC meets every two months and gives no dates, so JMMC is not listed.
+const OPEC_MEETINGS = [
+  { date: '2026-06-07', title: '41st OPEC and non-OPEC Ministerial Meeting (ONOMM)' },
+  { date: '2026-11-29', title: '42nd OPEC and non-OPEC Ministerial Meeting (ONOMM)' },
+];
 const FALLBACK: Record<string, { source: string; dates: string[] }> = {
   CPI: { source: CPI, dates: ['2026-12-10','2027-01-13','2027-02-11','2027-03-10','2027-04-13','2027-05-12','2027-06-10','2027-07-14','2027-08-11','2027-09-14','2027-10-14','2027-11-10','2027-12-10'] },
   'Employment Situation': { source: EMP, dates: ['2026-12-04','2027-01-08','2027-02-05','2027-03-05','2027-04-02','2027-05-07','2027-06-04','2027-07-02','2027-08-06','2027-09-03','2027-10-08','2027-11-05','2027-12-03'] },
 };
+const FRED_SERIES = [
+  { id: 10, kind: 'cpi', title: 'Consumer Price Index' },
+  { id: 50, kind: 'employment', title: 'Employment Situation' },
+  { id: 53, kind: 'gdp', title: 'Gross Domestic Product' },
+  { id: 54, kind: 'pce', title: 'Personal Income and Outlays' },
+] as const;
+type MacroKind = (typeof FRED_SERIES)[number]['kind'];
+const MONTHS: Record<string, string> = { january: '01', february: '02', march: '03', april: '04', may: '05', june: '06', july: '07', august: '08', september: '09', october: '10', november: '11', december: '12' };
+const TENOR_RANK = { daily: 1, weekly: 2, monthly: 3, quarterly: 4 } as const;
+export type DeribitTenor = keyof typeof TENOR_RANK;
+
 export interface CalendarEvent { time: number; kind: string; title: string; symbol?: string; source: string; estimated: boolean; importance: 'high' | 'medium' | 'low'; asOf?: string }
 export interface EventCalendar { from: number; to: number; events: CalendarEvent[]; sources: string[]; coverage: { source: string; status: 'answered' | 'fallback' | 'unavailable'; detail?: string }[]; warnings: string[] }
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 const ny = (date: string, hhmm = '0830') => calendarDateTime(date.replace(/-/g, '') + 'T' + hhmm + '00', 'America/New_York')!;
 const day = (date: string) => Date.parse(date + 'T00:00:00Z') / 1000;
-const strip = (s: string) => s.replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&#039;|&#39;/g, "'").replace(/&nbsp;/g, ' ').trim();
+const strip = (s: string) => s.replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&#039;|&#39;/g, "'").replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+const isoDay = (sec: number) => new Date(sec * 1000).toISOString().slice(0, 10);
+const names = (kinds: readonly string[]) => kinds.map((k) => FRED_SERIES.find((s) => s.kind === k)?.title ?? k).join(', ');
+
+/** Unix seconds. Deribit classic timestamps are milliseconds; some payloads use nanoseconds. */
+export function deribitExpirySeconds(ts: unknown): number | null {
+  const n = typeof ts === 'number' ? ts : Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  if (n > 1e17) return Math.floor(n / 1e9);
+  if (n > 1e14) return Math.floor(n / 1e6);
+  if (n > 1e11) return Math.floor(n / 1e3);
+  return Math.floor(n);
+}
+
+/** Quarterly is the month-expiry that falls on the last Friday of Mar/Jun/Sep/Dec. `week` stays weekly. */
+export function deribitTenor(expirySec: number, settlementPeriod: string): DeribitTenor | null {
+  const sp = settlementPeriod.toLowerCase();
+  if (sp === 'perpetual') return null;
+  if (sp === 'minute' || sp === 'hour' || sp === 'day') return 'daily';
+  if (sp === 'week') return 'weekly';
+  const d = new Date(expirySec * 1000);
+  if (!Number.isFinite(d.getTime())) return null;
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0));
+  last.setUTCDate(last.getUTCDate() - ((last.getUTCDay() + 2) % 7));
+  const lastFriday = d.getUTCDate() === last.getUTCDate() && d.getUTCMonth() === last.getUTCMonth();
+  if (sp === 'month' || !sp) {
+    if (lastFriday && d.getUTCMonth() % 3 === 2) return 'quarterly';
+    if (sp === 'month' || lastFriday) return 'monthly';
+    return 'weekly';
+  }
+  return null;
+}
+
+export interface DeribitListed { name: string; kind: string; settlementPeriod: string; expirySec: number; tenor: DeribitTenor }
+
+/** `public/get_instruments` result. Perpetuals are dropped. An empty result is valid. */
+export function parseDeribitInstruments(body: unknown): DeribitListed[] {
+  if (!body || typeof body !== 'object' || !Array.isArray((body as { result?: unknown }).result)) throw new Error('invalid Deribit instruments payload');
+  const out: DeribitListed[] = [];
+  for (const row of (body as { result: unknown[] }).result) {
+    if (!row || typeof row !== 'object') continue;
+    const rec = row as { instrument_name?: unknown; settlement_period?: unknown; expiration_timestamp?: unknown; kind?: unknown };
+    const name = String(rec.instrument_name ?? '');
+    const period = String(rec.settlement_period ?? '').toLowerCase();
+    if (period === 'perpetual' || /PERPETUAL/i.test(name)) continue;
+    const expirySec = deribitExpirySeconds(rec.expiration_timestamp);
+    if (expirySec === null) continue;
+    const tenor = deribitTenor(expirySec, period);
+    if (!tenor) continue;
+    const kind = String(rec.kind ?? '').toLowerCase();
+    if (kind && kind !== 'option' && kind !== 'future') continue;
+    out.push({ name, kind: kind || 'option', settlementPeriod: period, expirySec, tenor });
+  }
+  return out;
+}
+
+/** FRED `release/dates` JSON. Dates only; the feed has no clock. */
+export function parseFredReleaseDates(body: unknown): { releaseId: number; date: string }[] {
+  if (!body || typeof body !== 'object') throw new Error('invalid FRED release dates');
+  const rec = body as { error_code?: unknown; error_message?: unknown; release_dates?: unknown };
+  if (rec.error_code || rec.error_message) throw new Error(String(rec.error_message ?? rec.error_code));
+  if (!Array.isArray(rec.release_dates)) throw new Error('invalid FRED release dates');
+  const out: { releaseId: number; date: string }[] = [];
+  for (const row of rec.release_dates) {
+    if (!row || typeof row !== 'object') continue;
+    const date = String((row as { date?: unknown }).date ?? '');
+    const releaseId = Number((row as { release_id?: unknown }).release_id);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isInteger(releaseId)) continue;
+    out.push({ releaseId, date });
+  }
+  return out;
+}
+
+const clockOf = (text: string) => {
+  const tm = /(\d{1,2}):(\d{2})\s*(am|pm)/i.exec(text);
+  if (!tm) return null;
+  const hour = (Number(tm[1]) % 12) + (tm[3].toLowerCase() === 'pm' ? 12 : 0);
+  return `${String(hour).padStart(2, '0')}${tm[2]}`;
+};
+const dateOf = (text: string) => {
+  const dm = /(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\s+([A-Za-z]+)\s+(\d{1,2}),\s+(20\d{2})\b/i.exec(text);
+  const month = dm ? MONTHS[dm[1].toLowerCase()] : undefined;
+  return dm && month ? `${dm[3]}-${month}-${dm[2].padStart(2, '0')}` : null;
+};
+
+/**
+ * FRED's public release calendar. Times are US Central, as the page states.
+ * Release links are `/release?rid=N`. Sidebar links that sit in a row with no clock are ignored.
+ */
+export function parseFredCalendarPage(html: string): { releaseId: number; date: string; hhmm: string }[] {
+  if (!/All times are US Central Time/i.test(html)) throw new Error('FRED calendar page did not state US Central Time');
+  const rows = [...html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((m) => m[1]);
+  if (!rows.length) throw new Error('FRED calendar page has no table rows');
+  const out: { releaseId: number; date: string; hhmm: string }[] = [];
+  let current: string | null = null;
+  for (const row of rows) {
+    const text = strip(row);
+    const dated = dateOf(text);
+    if (dated) current = dated;
+    const hhmm = clockOf(text);
+    if (!current || !hhmm) continue;
+    for (const link of row.matchAll(/\/release\?rid=(\d+)/gi)) out.push({ releaseId: Number(link[1]), date: current, hhmm });
+  }
+  if (!out.length && /\/release\?rid=\d+/i.test(html)) throw new Error('FRED calendar page had release links but no parseable rows');
+  return out;
+}
 
 /** Parse BEA's public schedule table; its heading supplies the release year. */
 export function parseBeaSchedule(html: string, source: string): CalendarEvent[] {
@@ -60,15 +187,24 @@ export async function eventCalendar({ from, to, symbols }: { from: number; to: n
   if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) throw new Error('Invalid event calendar date range');
   const events: CalendarEvent[] = [], warnings: string[] = [];
   const coverage: EventCalendar['coverage'] = [];
-  const add = (e: CalendarEvent) => { if ((e.time >= from || ((e.kind === 'fomc' || e.kind === 'boj') && e.time + 86400 > from)) && e.time <= to) events.push(e); };
+  const openOnDay = new Set(['fomc', 'boj', 'opec']);
+  const add = (e: CalendarEvent) => { if ((e.time >= from || (openOnDay.has(e.kind) && e.time + 86400 > from)) && e.time <= to) events.push(e); };
   const get = async (url: string) => { const r = await f(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return r; };
   const at = (date: string, hhmm: string, tz: string) => calendarDateTime(date.replace(/-/g, '') + 'T' + hhmm + '00', tz)!;
   const dated = (url: string) => `${url} (dated fallback, as of ${AS_OF})`;
-  for (const d of FOMC) add({ time: day(d), kind: 'fomc', title: d === '2027-10-27' ? 'FOMC strategy meeting (date only; no policy decision scheduled)' : 'FOMC meeting concludes (date only)', source: (d >= '2027' ? 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm' : FED) + ` (dated constant, as of ${AS_OF}; 2027 tentative)`, asOf: AS_OF, estimated: false, importance: 'high' });
-  coverage.push({ source: FED, status: 'fallback', detail: `Dated constant as of ${AS_OF}, covers 2026 through January 2028; 2027 dates tentative.` });
+  const taken = (kind: string, date: string) => events.some((e) => e.kind === kind && isoDay(e.time) === date);
+  for (const d of FOMC) {
+    const source = (d >= '2027' ? 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm' : FED) + ` (dated constant, as of ${AS_OF}; 2027 tentative)`;
+    if (FOMC_STRATEGY.has(d)) add({ time: day(d), kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source, asOf: AS_OF, estimated: false, importance: 'high' });
+    else {
+      add({ time: at(d, '1400', 'America/New_York'), kind: 'fomc', title: 'FOMC statement (second day, 14:00 America/New_York)', source, asOf: AS_OF, estimated: false, importance: 'high' });
+      add({ time: at(d, '1430', 'America/New_York'), kind: 'fomc', title: 'FOMC press conference (second day, 14:30 America/New_York)', source, asOf: AS_OF, estimated: false, importance: 'high' });
+    }
+  }
+  coverage.push({ source: FED, status: 'fallback', detail: `Dated constant as of ${AS_OF}, covers 2026 through January 2028; 2027 dates tentative. Statement 14:00 America/New_York and press conference 14:30 on the second day. The 2027-10-27 strategy meeting has no policy decision, so it stays date-only.` });
   if (from < day('2026-01-01') || to >= day('2028-02-01')) warnings.push('FOMC constant does not cover the entire requested period.');
-  for (const d of BOJ_DATES) add({ time: day(d), kind: 'boj', title: 'Bank of Japan monetary policy meeting concludes (dated fallback)', source: dated(BOJ), asOf: AS_OF, estimated: false, importance: 'high' });
-  coverage.push({ source: BOJ, status: 'fallback', detail: `Dated BoJ MPM schedule as of ${AS_OF}, decision days 2026-01-23 through 2027-12-17. No clock is published, so the time is the decision date only.` });
+  for (const d of BOJ_DATES) add({ time: at(d, '1200', 'Asia/Tokyo'), kind: 'boj', title: 'Bank of Japan monetary policy meeting concludes (dated fallback); decision usually around midday Tokyo, no fixed time', source: dated(BOJ), asOf: AS_OF, estimated: true, importance: 'high' });
+  coverage.push({ source: BOJ, status: 'fallback', detail: `Dated BoJ MPM schedule as of ${AS_OF}, decision days 2026-01-23 through 2027-12-17. No fixed clock is published. The timestamp is 12:00 Asia/Tokyo, the centre of an estimated window around midday (about 11:00–13:00 Asia/Tokyo).` });
   if (from < day('2026-01-23') || to >= day('2027-12-18')) warnings.push('BoJ fallback does not cover the entire requested period.');
   for (const d of ECB_DATES) add({ time: at(d, '1415', 'Europe/Berlin'), kind: 'ecb', title: 'ECB Governing Council monetary policy decision (dated fallback)', source: dated(ECB_CAL), asOf: AS_OF, estimated: false, importance: 'high' });
   coverage.push({ source: ECB_CAL, status: 'fallback', detail: `Dated ECB monetary-policy decision days as of ${AS_OF}, 2026-02-05 through 2028-12-07, 14:15 Europe/Berlin.` });
@@ -76,7 +212,13 @@ export async function eventCalendar({ from, to, symbols }: { from: number; to: n
   for (const d of BOE_DATES) add({ time: at(d, '1200', 'Europe/London'), kind: 'boe', title: `Bank of England MPC decision${BOE_MPR.has(d) ? ' and Monetary Policy Report' : ''} (dated fallback)`, source: dated(BOE), asOf: AS_OF, estimated: false, importance: 'high' });
   coverage.push({ source: BOE, status: 'fallback', detail: `Dated BoE MPC announcement schedule as of ${AS_OF}, 2026-02-05 through 2027-12-16, 12:00 Europe/London.` });
   if (from < day('2026-02-05') || to >= day('2027-12-17')) warnings.push('BoE fallback does not cover the entire requested period.');
+  for (const m of OPEC_MEETINGS) add({ time: day(m.date), kind: 'opec', title: `${m.title} (dated fallback)`, source: dated(OPEC_PR), asOf: AS_OF, estimated: false, importance: 'high' });
+  coverage.push({ source: OPEC_PR, status: 'fallback', detail: `Dated ONOMM schedule as of ${AS_OF}: 41st on 2026-06-07 (the press statement of that meeting) and 42nd on 2026-11-29 (point 8 of that statement). No clock is published, so the time is the meeting date only. JMMC is described only as every two months, so no JMMC dates are listed.` });
+  if (from < day('2026-06-07') || to >= day('2026-11-30')) warnings.push('OPEC fallback does not cover the entire requested period.');
   const tasks: Promise<void>[] = [];
+  let blsError: string | null = null;
+  const beaFailures: { url: string; message: string }[] = [];
+  const fredGot = new Set<MacroKind>();
   tasks.push((async () => {
     try {
       const releases = parseBlsCalendar(await (await get(BLS)).text());
@@ -86,10 +228,8 @@ export async function eventCalendar({ from, to, symbols }: { from: number; to: n
       for (const x of releases) add({ ...x, kind: /consumer price/i.test(x.title) ? 'cpi' : 'employment', source: BLS, estimated: false, importance: 'high' });
       coverage.push({ source: BLS, status: 'answered' });
     } catch (e) {
-      warnings.push(`BLS calendar unavailable: ${(e as Error).message}; using dated BLS fallback as of ${AS_OF}, limited to December 2026–December 2027.`);
-      coverage.push({ source: BLS, status: 'fallback', detail: `BLS published schedule snapshot as of ${AS_OF}` });
-      for (const [title, table] of Object.entries(FALLBACK)) for (const d of table.dates) add({ time: ny(d), kind: title === 'CPI' ? 'cpi' : 'employment', title: `${title} (dated fallback)`, source: `${table.source} (dated fallback, as of ${AS_OF})`, asOf: AS_OF, estimated: false, importance: 'high' });
-      if (from < day('2026-12-01') || to >= day('2028-01-01')) warnings.push('BLS fallback does not cover the entire requested period.');
+      blsError = (e as Error).message;
+      warnings.push(`BLS calendar unavailable: ${blsError}.`);
     }
   })());
   const currentYear = new Date().getUTCFullYear();
@@ -98,9 +238,9 @@ export async function eventCalendar({ from, to, symbols }: { from: number; to: n
     tasks.push((async () => {
       try { const rows = parseBeaSchedule(await (await get(url)).text(), url); if (rows.some((x) => new Date(x.time * 1000).getUTCFullYear() !== year)) throw new Error('BEA returned a schedule for the wrong year'); for (const x of rows) add(x); coverage.push({ source: url, status: 'answered' }); }
       catch (e) {
-        warnings.push(`BEA schedule unavailable: ${(e as Error).message}; dated fallback covers only December 2026.`);
-        coverage.push({ source: url, status: 'fallback', detail: `Snapshot as of ${AS_OF}, December 2026 only` });
-        for (const [kind, title] of [['gdp','GDP (Third Estimate), 3rd Quarter 2026'], ['pce','Personal Income and Outlays, November 2026']]) add({ time: ny('2026-12-23'), kind, title: `${title} (dated fallback)`, source: `${BEA} (dated fallback, as of ${AS_OF})`, asOf: AS_OF, estimated: false, importance: 'high' });
+        const message = (e as Error).message;
+        beaFailures.push({ url, message });
+        warnings.push(`BEA schedule unavailable: ${message}.`);
       }
     })());
   }
@@ -147,14 +287,130 @@ export async function eventCalendar({ from, to, symbols }: { from: number; to: n
     })());
   }
   const crypto = [...new Set(unique.map((s) => /^(BTC|ETH)(USD|USDT|USDC)?$/.exec(s)?.[1]).filter((s): s is string => !!s))];
-  for (const symbol of crypto) {
+  const estimateExpiry = (symbol: string) => {
     for (let d = new Date(Date.UTC(new Date(from * 1000).getUTCFullYear(), new Date(from * 1000).getUTCMonth(), 1)); d.getTime() / 1000 <= to; d.setUTCMonth(d.getUTCMonth() + 1)) {
-      const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0, 8)); last.setUTCDate(last.getUTCDate() - ((last.getUTCDay() + 2) % 7));
+      const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0, 8));
+      last.setUTCDate(last.getUTCDate() - ((last.getUTCDay() + 2) % 7));
       add({ time: last.getTime() / 1000, kind: 'crypto-expiry', title: `Deribit ${last.getUTCMonth() % 3 === 2 ? 'monthly and quarterly' : 'monthly'} option/futures expiry (schedule estimate)`, symbol, source: DERIBIT, estimated: true, importance: 'medium' });
     }
-  }
-  if (crypto.length) coverage.push({ source: DERIBIT, status: 'fallback', detail: 'Calculated last-Friday convention, not a live instrument listing.' });
+  };
+  if (crypto.length) tasks.push((async () => {
+    for (const symbol of crypto) {
+      const url = `${DERIBIT_API}?currency=${symbol}`;
+      const notes: string[] = [];
+      const listed: DeribitListed[] = [];
+      let ok = 0;
+      for (const kind of ['option', 'future'] as const) {
+        try {
+          listed.push(...parseDeribitInstruments(await (await get(`${url}&kind=${kind}`)).json()));
+          ok++;
+        } catch (e) { notes.push(`${kind}: ${(e as Error).message}`); }
+      }
+      if (!ok) {
+        estimateExpiry(symbol);
+        coverage.push({ source: url, status: 'fallback', detail: `Deribit public/get_instruments failed (${notes.join('; ')}); using the last-Friday estimate.` });
+        continue;
+      }
+      const byTime = new Map<number, { tenor: DeribitTenor; kinds: Set<string> }>();
+      for (const row of listed) {
+        const prev = byTime.get(row.expirySec);
+        if (!prev) byTime.set(row.expirySec, { tenor: row.tenor, kinds: new Set([row.kind]) });
+        else {
+          prev.kinds.add(row.kind);
+          if (TENOR_RANK[row.tenor] > TENOR_RANK[prev.tenor]) prev.tenor = row.tenor;
+        }
+      }
+      const counts: Record<string, number> = {};
+      for (const [time, g] of byTime) {
+        if (time < from || time > to) continue;
+        const opt = g.kinds.has('option'), fut = g.kinds.has('future');
+        const book = opt && fut ? 'option and futures' : fut ? 'futures' : 'option';
+        add({ time, kind: 'crypto-expiry', title: `Deribit ${symbol} ${g.tenor} ${book} expiry`, symbol, source: `${url}&kind=option and kind=future`, estimated: false, importance: 'medium' });
+        counts[g.tenor] = (counts[g.tenor] ?? 0) + 1;
+      }
+      const summary = Object.keys(counts).length ? Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') : 'no dated expiries in the window';
+      coverage.push({ source: url, status: 'answered', detail: `${symbol}: public/get_instruments listed ${summary}${notes.length ? ` (${notes.join('; ')})` : ''}.` });
+    }
+  })());
   await Promise.all(tasks);
+  const need: MacroKind[] = [];
+  if (blsError) need.push('cpi', 'employment');
+  if (beaFailures.length) need.push('pce', 'gdp');
+  if (need.length) {
+    const key = process.env.FRED_API_KEY?.trim() ?? '';
+    const redact = (s: string) => (key ? s.split(key).join('FRED_API_KEY') : s);
+    const apiGot: MacroKind[] = [], pageGot: MacroKind[] = [], errors: string[] = [];
+    let pending: MacroKind[] = [...need];
+    if (key) {
+      const still: MacroKind[] = [];
+      for (const series of FRED_SERIES) {
+        if (!pending.includes(series.kind)) continue;
+        const endpoint = `${FRED_API}?release_id=${series.id}&file_type=json&include_release_dates_with_no_data=true&sort_order=desc&limit=10000`;
+        try {
+          const body = await (await get(`${endpoint}&api_key=${encodeURIComponent(key)}`)).json();
+          for (const row of parseFredReleaseDates(body)) {
+            if (row.releaseId !== series.id || taken(series.kind, row.date)) continue;
+            add({ time: ny(row.date), kind: series.kind, title: `${series.title} (FRED)`, source: `${endpoint} (FRED API; 8:30 America/New_York — the date feed has no clock)`, estimated: false, importance: 'high' });
+          }
+          apiGot.push(series.kind);
+          fredGot.add(series.kind);
+        } catch (e) {
+          errors.push(`${series.title} API: ${redact((e as Error).message)}`);
+          still.push(series.kind);
+        }
+      }
+      pending = still;
+    }
+    if (pending.length) {
+      const still: MacroKind[] = [];
+      const vs = new Date(from * 1000).toISOString().slice(0, 10);
+      const ve = new Date(to * 1000).toISOString().slice(0, 10);
+      for (const series of FRED_SERIES) {
+        if (!pending.includes(series.kind)) continue;
+        const page = `${FRED_PAGE}?rid=${series.id}&vs=${vs}&ve=${ve}`;
+        try {
+          const html = await (await get(page)).text();
+          for (const row of parseFredCalendarPage(html)) {
+            if (row.releaseId !== series.id || taken(series.kind, row.date)) continue;
+            add({ time: at(row.date, row.hhmm, 'America/Chicago'), kind: series.kind, title: `${series.title} (FRED)`, source: `${page} (FRED public release calendar, US Central Time)`, estimated: false, importance: 'high' });
+          }
+          pageGot.push(series.kind);
+          fredGot.add(series.kind);
+        } catch (e) {
+          errors.push(`${series.title} page: ${redact((e as Error).message)}`);
+          still.push(series.kind);
+        }
+      }
+      pending = still;
+    }
+    if (apiGot.length) coverage.push({ source: FRED_API, status: 'answered', detail: `FRED API (FRED_API_KEY) answered for ${names(apiGot)}.` });
+    if (pageGot.length) coverage.push({ source: FRED_PAGE, status: 'answered', detail: `FRED public release calendar page answered for ${names(pageGot)}.` });
+    if (pending.length) coverage.push({ source: key ? FRED_API : FRED_PAGE, status: 'unavailable', detail: `FRED did not answer for ${names(pending)}: ${errors.join('; ') || 'no dates'}.` });
+  }
+  if (blsError) {
+    const missing = (['cpi', 'employment'] as const).filter((k) => !fredGot.has(k));
+    if (missing.length) {
+      warnings.push(`using dated BLS fallback as of ${AS_OF} for ${names(missing)}, limited to December 2026–December 2027.`);
+      coverage.push({ source: BLS, status: 'fallback', detail: `BLS published schedule snapshot as of ${AS_OF} for ${names(missing)} after bls.gov failed (${blsError})` });
+      for (const [title, table] of Object.entries(FALLBACK)) {
+        const kind = title === 'CPI' ? 'cpi' : 'employment';
+        if (!missing.includes(kind)) continue;
+        for (const d of table.dates) add({ time: ny(d), kind, title: `${title} (dated fallback)`, source: `${table.source} (dated fallback, as of ${AS_OF})`, asOf: AS_OF, estimated: false, importance: 'high' });
+      }
+      if (from < day('2026-12-01') || to >= day('2028-01-01')) warnings.push('BLS fallback does not cover the entire requested period.');
+    } else coverage.push({ source: BLS, status: 'unavailable', detail: blsError });
+  }
+  if (beaFailures.length) {
+    const missing = (['pce', 'gdp'] as const).filter((k) => !fredGot.has(k));
+    if (missing.length) {
+      warnings.push('dated BEA fallback covers only December 2026.');
+      coverage.push({ source: BEA, status: 'fallback', detail: `Snapshot as of ${AS_OF}, December 2026 only, after BEA failed (${beaFailures.map((x) => x.message).join('; ')})` });
+      for (const [kind, title] of [['gdp', 'GDP (Third Estimate), 3rd Quarter 2026'], ['pce', 'Personal Income and Outlays, November 2026']] as const) {
+        if (!missing.includes(kind)) continue;
+        add({ time: ny('2026-12-23'), kind, title: `${title} (dated fallback)`, source: `${BEA} (dated fallback, as of ${AS_OF})`, asOf: AS_OF, estimated: false, importance: 'high' });
+      }
+    } else for (const fail of beaFailures) coverage.push({ source: fail.url, status: 'unavailable', detail: fail.message });
+  }
   const distinct = [...new Map(events.map((event) => [`${event.time}|${event.kind}|${event.symbol ?? ''}|${event.title}`, event])).values()];
   return { from, to, events: distinct.sort((a,b) => a.time - b.time || a.title.localeCompare(b.title)), coverage, sources: [...new Set(coverage.map((x) => x.source).concat(events.map((x) => x.source)))], warnings };
 }
