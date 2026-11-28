@@ -474,7 +474,18 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
         /* frozen IV, labelled */
       }
     }
-    const out = await bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs, volIndex);
+    const raw = await bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs, volIndex);
+    // one VaR: var95 / var99 are the backtest-recommended model's (quoted); plain historical stays as var95Hs / var99Hs
+    const out = {
+      ...raw,
+      varModel: raw.quoted?.model ?? 'HS',
+      var95: raw.quoted?.var95 ?? raw.var95,
+      var99: raw.quoted?.var99 ?? raw.var99,
+      var95Hs: raw.var95,
+      var99Hs: raw.var99,
+      es975Model: 'HS (plain historical expected shortfall)',
+      volAnnNote: 'volAnn is the book’s annualised USD P&L volatility ÷ gross exposure, not any single asset’s realised vol',
+    };
     return proposed.unpriced.length || proposed.legs.length ? { ...out, proposedOptions: { priced: proposed.legs.map((l) => l.symbol), unpriced: proposed.unpriced } } : out;
   });
 

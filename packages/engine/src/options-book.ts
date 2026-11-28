@@ -32,7 +32,7 @@ export interface OptionPosition {
    * where P&L attribution starts: the opening fill's spot / IV / price, or, for a leg opened before fills recorded
    * them, the first mark the book saw afterwards (attribution then covers only the time since)
    */
-  anchor?: { spot: number; iv: number; price: number; time: number; source: 'fill' | 'first-mark' };
+  anchor?: { spot: number; iv: number; premium: number; at: number; source: 'fill' | 'first-mark' };
 }
 
 export interface OptionOrder {
@@ -355,11 +355,14 @@ export class OptionsBook {
     return {
       fills: rows.length,
       premiumUsd: premium,
-      spreadPaidUsd: spread,
+      // null, not 0, when no fill had a recorded mid: unknown is not free
+      spreadPaidUsd: priced.length ? spread : null,
       feesUsd: fees,
-      totalCostUsd: spread + fees,
-      costPctOfPremium: premium > 0 ? (spread + fees) / premium : null,
+      totalCostUsd: priced.length ? spread + fees : null,
+      feesOnlyUsd: fees,
+      costPctOfPremium: premium > 0 && priced.length ? (spread + fees) / premium : null,
       withoutMid: rows.length - priced.length,
+      ...(rows.length > priced.length ? { note: `${rows.length - priced.length} fill(s) predate recorded mids: their spread cost is unknown (counted in fees only)` } : {}),
       rows: rows.slice(-50),
     };
   }
@@ -371,7 +374,7 @@ export class OptionsBook {
    */
   attribution() {
     const now = this.broker.now();
-    const out: { symbol: string; since: string; anchor: 'fill' | 'first-mark'; pnl: number; delta: number; gamma: number; vega: number; theta: number; residual: number; from: { spot: number; iv: number; time: number }; to: { spot: number; iv: number } }[] = [];
+    const out: { symbol: string; since: string; anchor: 'fill' | 'first-mark'; unattributedBeforeAnchor: number; pnl: number; delta: number; gamma: number; vega: number; theta: number; residual: number; from: { spot: number; iv: number; at: number }; to: { spot: number; iv: number } }[] = [];
     const missing: string[] = [];
     for (const p of this.positions.values()) {
       const c = p.contract;
@@ -386,22 +389,27 @@ export class OptionsBook {
       if (!p.anchor) {
         const open = [...this.fills].reverse().find((f) => f.symbol === p.symbol && f.kind === 'trade' && f.time >= p.openedAt - 1e-6 && f.spot != null && f.iv != null);
         // first mark: the leg predates recorded fill greeks, so attribution starts now and says so
-        p.anchor = open ? { spot: open.spot!, iv: open.iv!, price: p.avgPrice, time: open.time, source: 'fill' } : { spot: S1, iv: iv1, price: mark, time: now, source: 'first-mark' };
+        p.anchor = open ? { spot: open.spot!, iv: open.iv!, premium: p.avgPrice, at: open.time, source: 'fill' } : { spot: S1, iv: iv1, premium: mark, at: now, source: 'first-mark' };
       }
-      const a = p.anchor;
+      // anchors saved before the field rename ({price, time})
+      const old = p.anchor as any;
+      if (old.premium === undefined && old.price !== undefined) p.anchor = { spot: old.spot, iv: old.iv, premium: old.price, at: old.time, source: old.source };
+      const a = p.anchor!;
       const crypto = c.style === 'crypto';
       const r = crypto ? 0 : this.o.rate;
-      const g = bsm({ S: a.spot, K: c.strike, T: yearsTo(c.expiry, a.time), r, b: crypto ? 0 : r, sigma: a.iv, type: c.type });
+      const g = bsm({ S: a.spot, K: c.strike, T: yearsTo(c.expiry, a.at), r, b: crypto ? 0 : r, sigma: a.iv, type: c.type });
       const u = p.qty * c.multiplier;
       const dS = S1 - a.spot;
       const dVolPts = (iv1 - a.iv) * 100;
-      const dDays = (now - a.time) / 86400;
-      const pnl = u * (mark - a.price);
+      const dDays = (now - a.at) / 86400;
+      const pnl = u * (mark - a.premium);
+      // P&L between entry and a first-mark anchor that no greeks can explain (no spot/IV recorded at the fill)
+      const unattributed = a.source === 'first-mark' ? u * (a.premium - p.avgPrice) : 0;
       const delta = u * g.delta * dS;
       const gamma = 0.5 * u * g.gamma * dS * dS;
       const vega = (u * g.vega * dVolPts) / 100;
       const theta = (u * g.theta * dDays) / 365;
-      out.push({ symbol: p.symbol, since: new Date(a.time * 1000).toISOString(), anchor: a.source, pnl, delta, gamma, vega, theta, residual: pnl - delta - gamma - vega - theta, from: { spot: a.spot, iv: a.iv, time: a.time }, to: { spot: S1, iv: iv1 } });
+      out.push({ symbol: p.symbol, since: new Date(a.at * 1000).toISOString(), anchor: a.source, unattributedBeforeAnchor: unattributed, pnl, delta, gamma, vega, theta, residual: pnl - delta - gamma - vega - theta, from: { spot: a.spot, iv: a.iv, at: a.at }, to: { spot: S1, iv: iv1 } });
     }
     return { legs: out, missing, method: 'Taylor expansion at the anchor (the opening fill, or the first mark for legs opened before fills recorded spot/IV: those cover only the time since `since`; BSM greeks at its spot and IV); residual = higher-order terms + spread paid at entry + greeks drifting along the path' };
   }
@@ -592,7 +600,7 @@ export class OptionsBook {
     if (!p) {
       const q0 = this.market.quote(c.symbol);
       const s0 = this.spotFor(c, q0);
-      p = { symbol: c.symbol, contract: c, qty: signed, avgPrice: price, openedAt: now, realized: 0, fees: 0, ...(s0 && q0?.markIv != null ? { anchor: { spot: s0, iv: q0.markIv, price, time: now, source: 'fill' as const } } : {}) };
+      p = { symbol: c.symbol, contract: c, qty: signed, avgPrice: price, openedAt: now, realized: 0, fees: 0, ...(s0 && q0?.markIv != null ? { anchor: { spot: s0, iv: q0.markIv, premium: price, at: now, source: 'fill' as const } } : {}) };
       this.positions.set(c.symbol, p);
     } else if (Math.sign(p.qty) === Math.sign(signed)) {
       p.avgPrice = (Math.abs(p.qty) * p.avgPrice + Math.abs(signed) * price) / (Math.abs(p.qty) + Math.abs(signed));

@@ -184,7 +184,35 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     const curve = payoff(legs, { ...base, at });
     // greeks are a property of the position now; the curve's greeks are at the `days` horizon. Return both, labelled.
     const today = at ? payoff(legs, base) : curve;
-    return { legs, spot, ...curve, greeks: today.greeks, greeksNow: today.greeks, greeksAtHorizon: at ? curve.greeks : undefined, horizonDays: days ? Number(days) : 0, note: at ? `curve and greeksAtHorizon are ${Number(days)} days from now at the same IVs; greeks / greeksNow are today's` : undefined };
+    // round-trip-free entry fees the book would charge (Deribit: min(0.03% of spot, 12.5% of premium) per contract;
+    // US equity options 0.65 per contract), so max loss is not quoted fee-free
+    const fees = legs.reduce((a, l) => {
+      if (l.kind !== 'option') return a;
+      const n = Math.abs(l.qty);
+      return a + (c?.source === 'deribit' ? Math.min(0.0003 * spot, 0.125 * l.price) * n * (l.contract.multiplier ?? 1) : 0.65 * n);
+    }, 0);
+    // spot × IV grid at the horizon (sticky strike: each leg keeps its own IV and the shift is added to all of them):
+    // spot at ±1 / ±2 expected moves over the horizon (ATM IV × √(days/365), at least one day), IV −10 … +10 points
+    const legIvs = legs.filter((l) => l.kind === 'option').map((l: any) => l.iv ?? base.iv);
+    const atmIv = legIvs.length ? legIvs.reduce((a, x) => a + x, 0) / legIvs.length : base.iv;
+    const em = atmIv * Math.sqrt(Math.max(1, Number(days) || 1) / 365);
+    const spotMoves = [-2, -1, 0, 1, 2].map((k) => k * em);
+    const ivShifts = [-10, -5, 0, 5, 10];
+    const grid = ivShifts.map((dv) => ({
+      ivShiftPoints: dv,
+      pnl: spotMoves.map((mv) => {
+        const shifted = legs.map((l: any) => (l.kind === 'option' ? { ...l, iv: Math.max(0.01, (l.iv ?? base.iv) + dv / 100) } : l));
+        return payoff(shifted, { ...base, spot: spot * (1 + mv), steps: 4, at }).greeks.pnl;
+      }),
+    }));
+    return {
+      spotBasis: c?.source === 'deribit' ? `forward: Deribit's underlying for this expiry (index ${c.spot.toFixed(2)})` : 'spot (equity: dividends handled by the pricing model)',
+      estimatedFeesUsd: fees,
+      maxLossWithFees: curve.maxLoss == null ? null : curve.maxLoss - fees,
+      grid: { horizonDays: Number(days) || 0, spotMoves: spotMoves.map((m) => Number(m.toFixed(4))), spots: spotMoves.map((m) => spot * (1 + m)), rows: grid, note: 'P&L in USD vs entry, at the horizon; rows = IV shift in points (added to each leg’s own IV, so the skew keeps its shape), columns = spot moves of ±1 / ±2 expected moves' },
+      legs,
+      spot,
+      ...curve, greeks: today.greeks, greeksNow: today.greeks, greeksAtHorizon: at ? curve.greeks : undefined, horizonDays: days ? Number(days) : 0, note: at ? `curve and greeksAtHorizon are ${Number(days)} days from now at the same IVs; greeks / greeksNow are today's` : undefined };
   });
   app.get('/api/options/book', async (req: any) => bookView(d.acct(req.query.accountId)));
   app.post('/api/options/orders/preview', async (req: any) => {
