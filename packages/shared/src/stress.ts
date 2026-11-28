@@ -8,8 +8,10 @@
  * The path inside the window is replayed day by day, so the worst peak-to-trough is reported too, not just the
  * end-to-end move.
  * Options are repriced on that path (full revaluation): spot follows the underlying (or its proxy), time passes by
- * the calendar days since the window opened, and legs that would have expired settle at intrinsic. Implied vol is
- * held at today's, which understates a crash for short options (vol spikes with it) — said in the warnings.
+ * the calendar days since the window opened, and legs that would have expired settle at intrinsic. BTC/ETH implied
+ * vol follows Deribit DVOL through windows it covers (2021 on; today's IV × the index level ÷ its level at the window
+ * start, β = 1 on every strike and expiry, the last level carried over missing days); elsewhere it is held at
+ * today's, which understates a crash for short options. The warnings say which applied.
  */
 import type { Candle, Instrument } from './types.ts';
 import { resolveInstrument } from './instruments.ts';
@@ -226,7 +228,7 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
   if (options.length)
     warnings.push(
       coShocked.size
-        ? `Options are repriced along each path. Implied vol moves with Deribit DVOL where it has history (${[...coShocked].join(', ')}); elsewhere (pre-2021 crises, equity options) it is held at today's, so short options lose more there than shown: see the vega stress.`
+        ? `Options are repriced along each path. Implied vol moves with Deribit's 30-day DVOL where it has history (β = 1, one multiplier on every strike and expiry: ${[...coShocked].join(', ')}); elsewhere (pre-2021 crises, equity options) it is held at today's, so short options lose more there than shown: see the vega stress.`
         : "Options are repriced along each path at today's implied vol. In a real crash vol jumps too, so short options lose more than shown; see the vega stress in the risk report.",
     );
   return { equity, results, warnings };

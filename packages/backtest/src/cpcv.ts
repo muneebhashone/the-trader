@@ -77,7 +77,8 @@ export interface CpcvResult {
    * strategy that doesn't beat holding has not shown skill, whatever its Sharpe. Skill = alpha: SPA on each config's
    * returns minus β × the asset's (β by OLS per config), so a smaller, smoother long book and a short in a bull
    * market are both judged on what they add beyond their market exposure. `beats` = alpha SPA p < 0.05.
-   * Buy-and-hold here is costless; the configs are costed, which favours holding.
+   * Buy-and-hold pays a flat 10 bp round trip each way (in on the first bar, out on the last); `beats` is true without
+   * the test when the best config's β ≤ 0.1, since a flat or short book can't be "just holding the asset".
    */
   vsHold: { holdSharpe: number; beta: number; alphaSpaPValue: number | null; beats: boolean } | null;
   trialStats: TrialStats;
@@ -295,18 +296,20 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   const P = pboOut?.pbo ?? null;
   if (P !== null) reasons.push(`PBO ${(P * 100).toFixed(0)}%: the in-sample winner ranks below median out of sample in ${(P * 100).toFixed(0)}% of ${pboOut!.combinations} splits`);
   if (dsr !== null) reasons.push(`Deflated Sharpe ${(dsr * 100).toFixed(0)}% against ${nEff} effective trials (${Ntr} raw: ${dsrRaw === null ? 'n/a' : `${(dsrRaw * 100).toFixed(0)}%`}); luck alone reaches SR ${luckSharpe.toFixed(2)}`);
-  if (purgeCapped) reasons.push(`purge capped at ${purge} bars (a quarter of a block) though the 95th-percentile hold is longer: trades straddle train and test, so likely-real is withheld; use fewer groups or more data`);
+  if (purgeCapped) reasons.push(`purge capped at ${purge} bars (a quarter of a block) though the 95th-percentile hold is longer: trades straddle train and test, so no verdict is given (inconclusive); use fewer groups or more data`);
   reasons.push(`CPCV: median OOS Sharpe ${med.toFixed(2)} over ${paths.length} paths (5–95%: ${q(pathSharpes, 0.05).toFixed(2)} to ${q(pathSharpes, 0.95).toFixed(2)})`);
   if (minBtl && !minBtl.ok) reasons.push(`MinBTL: ${nEff} effective trials (of ${Ntr} raw) need ${minBtl.years.toFixed(1)} years of data for SR ${bestCol.sharpe.toFixed(2)} to mean anything; this sample has ${haveYears.toFixed(1)}`);
   if (spa) reasons.push(`Hansen SPA p = ${spa.pValue.toFixed(2)} for "some config beats cash"`);
   if (vsHold) reasons.push(`buy & hold Sharpe ${holdSharpe.toFixed(2)}; best config β ${vsHold.beta.toFixed(2)}${vsHold.alphaSpaPValue !== null ? `; SPA on alpha (returns − β·asset) p = ${vsHold.alphaSpaPValue.toFixed(2)}` : ''}${vsHold.beats ? '' : ': no significant alpha over the asset, so the result may be market exposure, not skill'}`);
-  // Verdict. Overfit needs evidence of it: OOS paths that lose, or a selection that fails out of sample (PBO > ½)
-  // together with a winner no better than luck. PBO alone doesn't convict a positive OOS distribution.
-  // likely-real needs every test to agree, including SPA rejecting against cash and an alpha over holding.
+  // Verdict. likely-overfit: the out-of-sample median Sharpe is ≤ 0. A positive median is at most inconclusive (PBO
+  // above ½ only blocks likely-real). likely-real needs every test to agree: PBO < 0.2, effective-N DSR > 0.95, MinBTL,
+  // SPA against cash and alpha over a costed hold, and an uncapped purge. When the purge cap binds, trades straddle
+  // train and test in both directions, so no verdict is given: inconclusive.
   let verdict: CpcvVerdict = 'inconclusive';
   const spaOk = spa !== null && spa.pValue < 0.05;
   // A positive out-of-sample median is never called overfit: it is at most inconclusive.
-  if (med <= 0) verdict = 'likely-overfit';
+  if (purgeCapped) verdict = 'inconclusive';
+  else if (med <= 0) verdict = 'likely-overfit';
   else if (P !== null && P < 0.2 && dsr !== null && dsr > 0.95 && (minBtl?.ok ?? false) && spaOk && (vsHold?.beats ?? false) && !purgeCapped) verdict = 'likely-real';
   if (P !== null && P > 0.5 && verdict !== 'likely-overfit') reasons.push('PBO above ½ blocks likely-real: the in-sample winner is not reliably the out-of-sample winner');
   if (cols.length < 2) reasons.push('only one configuration traded: PBO needs a search to judge');

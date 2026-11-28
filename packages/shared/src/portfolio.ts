@@ -104,12 +104,15 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
   for (const l of options) if (!history[l.underlying]?.length) warnings.push(`${l.symbol}: no daily history for ${l.underlying}, option left out`);
   const optUnders = [...new Set(legs.map((l) => l.underlying))];
   const factors = [...new Set([...live.map((p) => p.symbol), ...optUnders])];
-  const rets = new Map(factors.map((s) => [s, dailyReturns(history[s])]));
-  // align on days where every instrument traded (stocks skip weekends; crypto does not)
-  let days: number[] = [];
-  if (factors.length) days = [...rets.get(factors[0])!.keys()].filter((d) => factors.every((s) => rets.get(s)!.has(d))).sort((x, y) => x - y);
+  // align on days where every instrument has a close (stocks skip weekends; crypto does not). Each step's return is
+  // close-to-close between consecutive common days, so a crypto weekend compounds into Monday instead of vanishing
+  const closeByDay = new Map(factors.map((s) => [s, new Map(history[s].map((c) => [Math.floor(c.time / DAY), c.close]))]));
+  let common: number[] = [];
+  if (factors.length) common = [...closeByDay.get(factors[0])!.keys()].filter((d) => factors.every((s) => (closeByDay.get(s)!.get(d) ?? 0) > 0)).sort((x, y) => x - y);
+  const days = common.slice(1);
+  const stepGap = new Map(days.map((d, i) => [d, d - common[i]]));
   if (factors.length && days.length < 60) warnings.push(`only ${days.length} common trading days — the tail estimates are unreliable`);
-  const series = new Map(factors.map((s) => [s, days.map((d) => rets.get(s)!.get(d)!)]));
+  const series = new Map(factors.map((s) => [s, days.map((d, i) => closeByDay.get(s)!.get(d)! / closeByDay.get(s)!.get(common[i])! - 1)]));
 
   // components of the book's P&L: each linear position, then one options group per underlying (full revaluation)
   interface Comp {
@@ -127,8 +130,8 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
   const groups = optUnders.map((u) => {
     const ls = legs.filter((l) => l.underlying === u);
     const r = series.get(u)!;
-    const gaps = dailyGaps(history[u]);
-    const dts = days.map((d) => (gaps.get(d) ?? 1) / 365);
+    // options age by the calendar days the step spans (3 over a stock weekend, 1 for crypto alone)
+    const dts = days.map((d) => (stepGap.get(d) ?? 1) / 365);
     const S = ls[0].S;
     const delta = ls.reduce((x, l) => x + legDelta(l), 0);
     const gamma = ls.reduce((x, l) => x + legGamma(l), 0);
@@ -136,15 +139,10 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     // IV co-shock: when an implied-vol index has history for this underlying (Deribit DVOL), each scenario scales
     // every leg's IV by that day's index change; otherwise IV is frozen at today's
     const vi = volIndex[u];
-    const prevDay = new Map<number, number>();
-    if (vi?.size) {
-      const keys = [...vi.keys()].sort((p, q) => p - q);
-      for (let i = 1; i < keys.length; i++) prevDay.set(keys[i], keys[i - 1]);
-    }
-    const ratio = days.map((d) => {
+    // over the same step as the price move: index level today ÷ level on the previous common day
+    const ratio = days.map((d, k) => {
       const a = vi?.get(d);
-      const p = prevDay.get(d);
-      const b = p !== undefined ? vi?.get(p) : undefined;
+      const b = vi?.get(common[k]);
       return a && b ? a / b : null;
     });
     const coShocked = ratio.filter((x) => x !== null).length;

@@ -116,4 +116,20 @@ describe('options in VaR (full revaluation)', () => {
     const l = leg({ underlying: 'SPY', style: 'equity', type: 'call', strike: 600, S: 600, r: 0.04, sigma: 0.2, T: 0.5, q: 0.013 });
     expect(legValue(l, 600, 0.5, 0.2)).toBeCloseTo(baw({ S: 600, K: 600, T: 0.5, r: 0.04, b: 0.04 - 0.013, sigma: 0.2, type: 'call' }), 10);
   });
+
+  it('a crypto + stock book keeps the crypto weekend: it compounds into the Monday step', () => {
+    const mon = Math.floor(Date.parse('2026-01-05T00:00:00Z') / 1000 / DAY); // a Monday
+    const btc: any[] = [];
+    const spy: any[] = [];
+    for (let d = mon - 7 * 80; d < mon + 7; d++) {
+      const dow = (d + 4) % 7; // 0 = Sunday
+      // BTC is flat except a −20% Saturday in the last week; SPY is flat and trades weekdays only
+      const px = d >= mon - 2 ? 40000 : 50000;
+      btc.push({ time: d * DAY, open: px, high: px, low: px, close: px, volume: 1 });
+      if (dow !== 0 && dow !== 6) spy.push({ time: d * DAY, open: 500, high: 500, low: 500, close: 500, volume: 1 });
+    }
+    const r = portfolioRisk([{ symbol: 'BTCUSDT', exposureUsd: 10_000 }, { symbol: 'SPY', exposureUsd: 10_000 }], { BTCUSDT: btc, SPY: spy }, 100_000);
+    expect(r.horizon).toBe('trading day');
+    expect(r.worstDays[0].pnl).toBeCloseTo(-2000, 0); // the Saturday drop lands on Monday, not lost
+  });
 });
