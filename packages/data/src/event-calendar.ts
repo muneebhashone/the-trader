@@ -483,8 +483,10 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
   tasks.push((async () => {
     try {
       const rows = parseDeribitAnnouncements(await (await get(`${DERIBIT_ANN}?count=50`)).json());
-      for (const e of rows) add(e);
-      coverage.push({ source: DERIBIT_ANN, status: 'answered', detail: `${rows.length} listing, delisting, maintenance or settlement announcement${rows.length === 1 ? '' : 's'} in the Deribit public feed.` });
+      // a notice is dated when it was published, usually before what it announces: keep the 7 days before the window too
+      const kept = rows.filter((e) => e.time >= from - 7 * 86400 && e.time <= to);
+      for (const e of kept) events.push(e);
+      coverage.push({ source: DERIBIT_ANN, status: 'answered', detail: `${rows.length} listing, delisting, maintenance or settlement announcement${rows.length === 1 ? '' : 's'} in the Deribit public feed; ${kept.length} published in the window or the 7 days before it are listed (time = publication, not the effective date: read the title).` });
     } catch (e) {
       const message = (e as Error).message;
       annWarnings.push(`Deribit announcements unavailable: ${message}.`);
