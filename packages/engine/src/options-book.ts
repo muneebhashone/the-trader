@@ -12,9 +12,9 @@
  *
  * Expiry: crypto (Deribit) is European and cash-settled at the index; US equity is physically settled — an
  * in-the-money option (≥ $0.01) is exercised or assigned into the stock through `broker.deliver`, at the strike.
- * Early exercise of American options is not modelled.
+ * Short equity calls may be assigned before an ex-dividend date when dividend data is available.
  */
-import { type OptionContract, type OptionQuote, type Side, bsm, nakedMargin, parseOption, yearsTo } from '@trader/shared';
+import { type OptionContract, type OptionQuote, type Side, americanPrice, earlyExerciseOptimal, bsm, nakedMargin, parseOption, yearsTo } from '@trader/shared';
 import type { Broker } from './broker.ts';
 import { OrderError } from './broker.ts';
 
@@ -56,6 +56,8 @@ export interface OptionFill {
   time: number;
   kind: 'trade' | 'expiry' | 'exercise' | 'assignment' | 'liquidation';
   note?: string;
+  reason?: string;
+  settlementMethod?: 'twap' | 'spot-fallback';
 }
 
 export interface OptionsState {
@@ -77,6 +79,10 @@ export interface OptionsMarket {
   spot(underlying: string): number | undefined;
   /** settlement price at expiry (Deribit: delivery index); defaults to spot */
   settlement?(contract: OptionContract): number | undefined;
+  /** Deribit index TWAP over the 30 minutes before expiry. */
+  settlementTwap?(contract: OptionContract): number | undefined;
+  /** Next ex-dividend timestamp in unix seconds and cash amount per share. */
+  nextExDividend?(root: string): { time: number; amount: number } | undefined;
 }
 
 export interface OptionsBookOptions {
@@ -160,6 +166,11 @@ export class OptionsBook {
     return this.market.spot(c.underlying) ?? this.market.quote(c.symbol)?.indexPrice;
   }
 
+  private dividends(c: OptionContract, now: number) {
+    const d = this.market.nextExDividend?.(c.root);
+    return d && d.time > now && d.time <= c.expiry ? [{ t: yearsTo(d.time, now), amount: d.amount }] : undefined;
+  }
+
   /** Mark per unit: the venue mark, else mid, else the model at the quote's IV (or the fallback vol). */
   mark(c: OptionContract): number {
     const q = this.market.quote(c.symbol);
@@ -169,7 +180,8 @@ export class OptionsBook {
     if (!S) return this.positions.get(c.symbol)?.avgPrice ?? 0;
     const T = yearsTo(c.expiry, this.broker.now());
     const crypto = c.style === 'crypto';
-    return bsm({ S, K: c.strike, T, r: crypto ? 0 : this.o.rate, b: crypto ? 0 : this.o.rate, sigma: q?.markIv ?? this.o.fallbackVol, type: c.type }).price;
+    const inputs = { S, T, r: crypto ? 0 : this.o.rate, sigma: q?.markIv ?? this.o.fallbackVol };
+    return crypto ? bsm({ ...inputs, K: c.strike, b: 0, type: c.type }).price : americanPrice(c, { ...inputs, dividends: this.dividends(c, this.broker.now()) }).price;
   }
 
   unrealized(): number {
@@ -234,7 +246,8 @@ export class OptionsBook {
       if (!S) continue;
       const crypto = c.style === 'crypto';
       const r = crypto ? 0 : this.o.rate;
-      const g = bsm({ S, K: c.strike, T: yearsTo(c.expiry, now), r, b: r, sigma: q?.markIv ?? this.o.fallbackVol, type: c.type });
+      const inputs = { S, T: yearsTo(c.expiry, now), r, sigma: q?.markIv ?? this.o.fallbackVol };
+      const g = crypto ? bsm({ ...inputs, K: c.strike, b: 0, type: c.type }) : americanPrice(c, { ...inputs, dividends: this.dividends(c, now) });
       const u = p.qty * c.multiplier;
       const row = out.get(c.underlying) ?? { underlying: c.underlying, delta: 0, gamma: 0, vega: 0, theta: 0, value: 0 };
       row.delta += u * g.delta;
@@ -404,13 +417,26 @@ export class OptionsBook {
       // a resting limit fills at its own price once the other side trades through it
       if (touch != null && touch > 0 && (o.side === 'buy' ? touch < o.limitPrice! : touch > o.limitPrice!)) this.execute(o, c, o.limitPrice!, 'trade');
     }
-    for (const p of [...this.positions.values()]) if (p.contract.expiry <= now) this.settle(p);
+    for (const p of [...this.positions.values()]) {
+      const c = p.contract;
+      if (c.expiry <= now) { this.settle(p); continue; }
+      if (c.style !== 'equity' || c.type !== 'call' || p.qty >= 0) continue;
+      const div = this.market.nextExDividend?.(c.root);
+      const S = this.spotOf(c);
+      // A daily bar is the finest timing available from this adapter.
+      if (!div || !S || div.time <= now || div.time - now > 86400 || div.time > c.expiry) continue;
+      const T = yearsTo(c.expiry, now);
+      const signal = earlyExerciseOptimal(c, S, T, this.o.rate, 0, this.market.quote(c.symbol)?.markIv ?? this.o.fallbackVol, { t: yearsTo(div.time, now), amount: div.amount });
+      if (signal.optimal) this.settle(p, S, signal.reason);
+    }
     this.enforceStopOut();
   }
 
-  private settle(p: OptionPosition) {
+  private settle(p: OptionPosition, earlySpot?: number, reason?: string) {
     const c = p.contract;
-    const S = this.market.settlement?.(c) ?? this.spotOf(c);
+    const twap = c.style === 'crypto' ? this.market.settlementTwap?.(c) : undefined;
+    const S = earlySpot ?? twap ?? this.market.settlement?.(c) ?? this.spotOf(c);
+    const settlementMethod = c.style === 'crypto' ? (twap !== undefined ? 'twap' : 'spot-fallback') : undefined;
     if (S === undefined) return; // wait for a price
     const now = this.broker.now();
     const intrinsic = Math.max(0, c.type === 'call' ? S - c.strike : c.strike - S);
@@ -425,7 +451,7 @@ export class OptionsBook {
       const realized = this.apply(c, -signedQty, 0, 0);
       const ok = this.broker.deliver(c.underlying, stockSide, units, c.strike);
       if (ok) {
-        this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side, qty, price: 0, fee: 0, realized, time: now, kind: long ? 'exercise' : 'assignment', note: `${stockSide} ${units} ${c.underlying} at ${c.strike} (settlement ${S.toFixed(2)})` });
+        this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side, qty, price: 0, fee: 0, realized, time: now, kind: long ? 'exercise' : 'assignment', reason, note: `${stockSide} ${units} ${c.underlying} at ${c.strike} (settlement ${S.toFixed(2)})` });
         this.notice('info', `${c.symbol} ${long ? 'exercised' : 'assigned'}: ${stockSide} ${units} ${c.underlying} at ${c.strike}.`);
       } else {
         // not enough margin to take delivery: the broker would close it out; settle the intrinsic in cash
@@ -437,7 +463,7 @@ export class OptionsBook {
       return;
     }
     const realized = this.apply(c, -signedQty, intrinsic, 0);
-    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side, qty, price: intrinsic, fee: 0, realized, time: now, kind: 'expiry', note: `settled at ${S.toFixed(2)}` });
+    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side, qty, price: intrinsic, fee: 0, realized, time: now, kind: 'expiry', settlementMethod, note: `settled at ${S.toFixed(2)}` });
   }
 
   private enforceStopOut() {

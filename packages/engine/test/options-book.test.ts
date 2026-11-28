@@ -15,13 +15,15 @@ function setup(balance = 100_000, opts: { equityFee?: number } = {}) {
   const quotes = new Map<string, OptionQuote>();
   const spot = new Map<string, number>();
   let settle: number | undefined;
-  const market: OptionsMarket = { quote: (s) => quotes.get(s), spot: (u) => spot.get(u), settlement: () => settle };
+  let twap: number | undefined;
+  let dividend: { time: number; amount: number } | undefined;
+  const market: OptionsMarket = { quote: (s) => quotes.get(s), spot: (u) => spot.get(u), settlement: () => settle, settlementTwap: () => twap, nextExDividend: () => dividend };
   const book = new OptionsBook(broker, market, {}, { equityFeePerContract: opts.equityFee ?? 0.65, idGen: (p) => `${p}${++n}` });
   const set = (symbol: string, bid: number | null, ask: number | null, mark?: number, iv = 0.5) => {
     const c = parseOption(symbol)!;
     quotes.set(symbol, { contract: c, bid, ask, mark: mark ?? (bid !== null && ask !== null ? (bid + ask) / 2 : null), markIv: iv, bidIv: null, askIv: null, underlyingPrice: spot.get(c.underlying) ?? c.strike, indexPrice: spot.get(c.underlying) ?? c.strike, openInterest: 0, volume: 0, source: c.style === 'crypto' ? 'deribit' : 'yahoo', time: T0 });
   };
-  return { broker, book, set, spot, settleAt: (x: number) => (settle = x) };
+  return { broker, book, set, spot, settleAt: (x: number) => (settle = x), twapAt: (x: number) => (twap = x), exDiv: (time: number, amount: number) => (dividend = { time, amount }) };
 }
 
 const SPY_C600 = 'SPY261218C00600000';
@@ -114,6 +116,31 @@ describe('options book: accounting and margin', () => {
 });
 
 describe('options book: expiry', () => {
+  it('settles crypto at the supplied delivery TWAP', () => {
+    const { broker, book, set, spot, twapAt } = setup();
+    spot.set('BTCUSDT', 60000);
+    set(BTC_C, 3000, 3000);
+    book.placeOrder({ symbol: BTC_C, side: 'buy', qty: 1 });
+    twapAt(67000);
+    broker.setTime(parseOption(BTC_C)!.expiry);
+    book.update();
+    expect(book.fills.at(-1)).toMatchObject({ kind: 'expiry', price: 7000, settlementMethod: 'twap' });
+  });
+
+  it('assigns an ITM short call before ex-dividend, but not an OTM call', () => {
+    const { broker, book, set, spot, exDiv } = setup();
+    spot.set('SPY', 700);
+    set(SPY_C600, 100, 100);
+    set('SPY261218C00800000', 1, 1);
+    book.placeOrder({ symbol: SPY_C600, side: 'sell', qty: 1 });
+    book.placeOrder({ symbol: 'SPY261218C00800000', side: 'sell', qty: 1 });
+    exDiv(T0 + 3600, 20);
+    book.update();
+    expect(book.fills.find((f) => f.reason === 'early: ex-div')).toMatchObject({ kind: 'assignment', symbol: SPY_C600 });
+    expect(book.positions.has('SPY261218C00800000')).toBe(true);
+    expect(broker.positions.get('SPY')?.qty).toBe(-100);
+  });
+
   it('crypto options cash-settle at the settlement price', () => {
     const { broker, book, set, spot, settleAt } = setup();
     spot.set('BTCUSDT', 60000);
@@ -125,7 +152,7 @@ describe('options book: expiry', () => {
     book.update();
     expect(book.positions.size).toBe(0);
     expect(broker.account.balance).toBeCloseTo(afterFee + (5000 - 3000), 9);
-    expect(book.fills.at(-1)).toMatchObject({ kind: 'expiry', price: 5000 });
+    expect(book.fills.at(-1)).toMatchObject({ kind: 'expiry', price: 5000, settlementMethod: 'spot-fallback' });
   });
 
   it('an in-the-money equity call is exercised into 100 shares at the strike', () => {
