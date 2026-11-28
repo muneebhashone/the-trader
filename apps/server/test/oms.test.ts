@@ -98,6 +98,21 @@ describe('OMS', () => {
     expect(JSON.parse(row.request!).usd).toBeCloseTo(1000, 0);
   });
 
+  it('audits direct and shadow requests and responses at full precision', async () => {
+    const { router, v, oms } = setup();
+    oms.now = () => now + 0.123;
+    v.submit = async (o: any) => ({ id: 'broker-order', status: 'filled', symbol: o.symbol, side: o.side, qty: o.qty, filledQty: o.qty, avgPrice: 200 });
+    await router.submit({ symbol: 'AAPL', side: 'buy', qty: 1, type: 'market' });
+    await router.shadow('paper', { symbol: 'AAPL', side: 'buy', qty: 1, price: 200, time: now });
+    const rows = oms.auditLog({ action: 'submit', limit: 2 });
+    expect(rows.map(r => JSON.parse(r.request!).source)).toEqual(['shadow', 'direct']);
+    for (const row of rows) {
+      expect(row.time).toBe(now + 0.123);
+      expect(JSON.parse(row.response!).id).toBe('broker-order');
+      expect(row.client_id).toMatch(/^trader-/);
+    }
+  });
+
   it('refuses orders outside each limit, with the reason', async () => {
     const { router, v, oms, quotes } = setup();
     oms.setLimits({ maxOrderUsd: 2000, maxPositionUsd: 5000, maxDailyUsd: 3000, allow: ['AAPL', 'BTCUSDT'], collarBps: 100 });

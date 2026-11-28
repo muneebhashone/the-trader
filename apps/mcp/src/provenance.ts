@@ -101,7 +101,6 @@ export function compact(data: unknown, opts: { max?: number; drop?: string[] } =
       }
       return out;
     }
-    if (typeof v === 'number' && Number.isFinite(v) && !Number.isInteger(v)) return Number(v.toPrecision(8));
     return v;
   };
   const out = walk(data, '');
