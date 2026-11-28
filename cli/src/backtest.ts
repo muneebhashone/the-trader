@@ -73,20 +73,28 @@ function num(flags: Flags, k: string): number | undefined {
   return n;
 }
 
-function parseSet(s: string | boolean | undefined): Record<string, number> {
+function parseValue(v: string): number | string | boolean {
+  const value = v.trim();
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  if (value !== '' && Number.isFinite(Number(value))) return Number(value);
+  return value;
+}
+
+function parseSet(s: string | boolean | undefined): Record<string, number | string | boolean> {
   if (!s || s === true) return {};
-  const out: Record<string, number> = {};
+  const out: Record<string, number | string | boolean> = {};
   for (const part of s.split(',')) {
     const [k, v] = part.split('=');
-    if (!k || v === undefined || !Number.isFinite(Number(v))) throw new Error(`bad --set "${part}" (use name=value)`);
-    out[k.trim()] = Number(v);
+    if (!k || v === undefined || !v.trim()) throw new Error(`bad --set "${part}" (use name=value)`);
+    out[k.trim()] = parseValue(v);
   }
   return out;
 }
 
 /** "fast=5:50:5,slow=50|100|200" → { fast: [5,10,…,50], slow: [50,100,200] } */
-function parseGrid(s: string): Record<string, number[]> {
-  const out: Record<string, number[]> = {};
+function parseGrid(s: string): SearchSpace {
+  const out: SearchSpace = {};
   for (const part of s.split(',')) {
     const [k, spec] = part.split('=');
     if (!k || !spec) throw new Error(`bad --grid "${part}"`);
@@ -96,7 +104,7 @@ function parseGrid(s: string): Record<string, number[]> {
       const vals: number[] = [];
       for (let v = a; v <= b + step / 1e6; v += step) vals.push(Number(v.toFixed(10)));
       out[k.trim()] = vals;
-    } else out[k.trim()] = spec.split('|').map(Number);
+    } else out[k.trim()] = spec.split('|').map(parseValue);
   }
   return out;
 }
