@@ -34,6 +34,7 @@ import { loadEdges } from '../../apps/server/src/content.ts';
 import { edgeData } from '../../apps/server/src/edgedata.ts';
 import { deskSnapshot, saveResolutions } from '../../apps/server/src/desk.ts';
 import { BACKTEST_HELP, backtestCommand } from './backtest.ts';
+import { bookRisk, parseAdds, printRisk } from './risk.ts';
 
 const PORT = Number(process.env.PORT ?? 4317);
 const API = `http://127.0.0.1:${PORT}/api`;
@@ -143,6 +144,10 @@ const HELP = `the-trader CLI (coach tools)
   readiness [--mode M] [--all-runs] [--min-trades 100] [--account A]
                                 Live-money readiness: sample size, edge CI > 0, expectancy, drawdown, stops,
                                 sizing, tilt, stop-outs, consistency — with the next thing to fix
+  risk [--add SYM:usd,SYM:-usd] [--hypothetical] [--equity N] [--days 500] [--account A]
+                                Book risk from history: 1-day VaR 95/99, expected shortfall, correlations,
+                                each position's share of the tail, and the worst real days replayed on the
+                                current book. --add tests a trade before you place it (negative = short).
   resets [--account A]          Reset log (blow-ups are never hidden)
   quote <SYMBOL>                Latest bid/ask (needs the app server running)
   candles <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--csv]
@@ -301,6 +306,14 @@ async function main() {
         console.log(`
 ${r.next}`);
       });
+    }
+
+    case 'risk': {
+      const a = resolveAccount();
+      const positions = flags['hypothetical'] ? [] : repo.loadPositions(a.id).map((p) => ({ symbol: p.symbol, qty: p.qty }));
+      const equity = flags.equity ? Number(flags.equity) : a.balance;
+      const r = await bookRisk(positions, parseAdds(flags.add), equity, (sym, tf, range) => hub().getCandles(sym, tf, range), flags.days ? Number(flags.days) : 500);
+      return out(r, () => printRisk(r));
     }
 
     case 'resets': {

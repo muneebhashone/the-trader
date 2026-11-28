@@ -11,6 +11,7 @@ import {
   type OrderRequest,
   CATALOG,
   DEFAULT_WATCHLIST,
+  bookRisk,
   computeReadiness,
   computeStats,
   isValidTf,
@@ -275,6 +276,18 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const trades = repo.queryTrades({ accountId, run, since, mode: req.query.mode });
     const notes = repo.allNotes();
     return { accountId, run, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance) };
+  });
+
+  // portfolio risk of the open book (historical VaR / ES, correlations, worst days); ?add=SYM:usd,… tests a trade
+  app.get('/api/risk', async (req: any) => {
+    const b = brokers.get(acct(req.query.accountId));
+    const add = String(req.query.add ?? '')
+      .split(',')
+      .filter(Boolean)
+      .map((x) => ({ symbol: x.split(':')[0], exposureUsd: Number(x.split(':')[1]) }))
+      .filter((x) => x.symbol && Number.isFinite(x.exposureUsd));
+    const positions = [...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty }));
+    return bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r));
   });
 
   // drawings

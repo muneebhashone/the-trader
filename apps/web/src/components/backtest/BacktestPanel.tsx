@@ -162,6 +162,7 @@ export function BacktestPanel() {
   const [risk, setRisk] = useState<number>(saved.risk ?? 1);
   const [slippage, setSlippage] = useState<'off' | 'realistic' | 'harsh'>(saved.slippage ?? 'realistic');
   const [fill, setFill] = useState<'next_open' | 'close'>('next_open');
+  const [limitFill, setLimitFill] = useState<'through' | 'touch'>('through');
   const [magnify, setMagnify] = useState<string>('');
   const [audit, setAudit] = useState(true);
   const [objective, setObjective] = useState('sharpe');
@@ -230,7 +231,7 @@ export function BacktestPanel() {
         from: from ? Math.floor(Date.parse(from) / 1000) : undefined,
         to: to ? Math.floor(Date.parse(to) / 1000) : undefined,
         params: overrideParams ?? params,
-        config: { risk: risk / 100, slippage, fill },
+        config: { risk: risk / 100, slippage, fill, limitFill },
         magnify: magnify || undefined,
         audit: m === 'backtest' && audit,
         optimize: m !== 'backtest' ? searchKeys : undefined,
@@ -354,6 +355,13 @@ export function BacktestPanel() {
                   <select value={fill} onChange={(e) => setFill(e.target.value as any)}>
                     <option value="next_open">next open</option>
                     <option value="close">signal close</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-0.5" title="trade-through: a resting limit (entry or target) needs price to trade beyond it — at exactly your price you'd be queued and often missed">
+                  <span className="faint text-[10.5px]">Limit fills</span>
+                  <select value={limitFill} onChange={(e) => setLimitFill(e.target.value as any)}>
+                    <option value="through">trade-through</option>
+                    <option value="touch">on touch</option>
                   </select>
                 </label>
                 <label className="flex flex-col gap-0.5" title="Walk each bar with real lower-timeframe bars, so stop-vs-target order comes from data">

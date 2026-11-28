@@ -217,6 +217,13 @@ export interface TradingRules {
 
 export interface AccountSettings {
   slippage: SlippageMode;
+  /**
+   * How resting limit orders fill on simulated (bar-path) prices, i.e. in replay and backtests.
+   * 'touch': filled as soon as the bar reaches the price. 'through': price must trade beyond it —
+   * at exactly your price you would be in a queue behind earlier orders and often not filled.
+   * Live quotes always use the real bid/ask, where a touch is a genuine cross.
+   */
+  limitFill?: 'touch' | 'through';
   rules?: TradingRules;
   stopOutLevel: number; // margin level fraction, e.g. 0.5
   marginCallLevel: number; // e.g. 1.0

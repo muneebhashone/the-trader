@@ -555,3 +555,24 @@ describe('trading rules', () => {
     expect(() => c.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.01 })).toThrow(/limit is 1/);
   });
 });
+
+describe('limit fill realism', () => {
+  const bar = (b: Broker, low: number) => b.onBar('BTCUSDT', { time: T0 + 3600, open: 50500, high: 50600, low, close: 50400, volume: 1 }, 3600, 0);
+  it("'touch' fills a buy limit when the low equals it; 'through' needs the price to trade below", () => {
+    for (const [mode, filled] of [['touch', true], ['through', false]] as const) {
+      const { b } = makeBroker();
+      b.account.settings.limitFill = mode;
+      b.onQuote(q('BTCUSDT', 50500, 50500));
+      const o = b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'limit', price: 50000, qty: 0.01 });
+      bar(b, 50000);
+      expect(o.status === 'filled', mode).toBe(filled);
+    }
+    const { b } = makeBroker();
+    b.account.settings.limitFill = 'through';
+    b.onQuote(q('BTCUSDT', 50500, 50500));
+    const o = b.placeOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'limit', price: 50000, qty: 0.01 });
+    bar(b, 49999);
+    expect(o.status).toBe('filled');
+    expect(o.avgFillPrice).toBe(50000);
+  });
+});

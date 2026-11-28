@@ -504,6 +504,8 @@ export class Broker {
         const lim = o.price!;
         const touched = buy ? q.ask <= lim : q.bid >= lim;
         if (!touched) return;
+        // simulated path: with 'through', the bar must trade beyond the limit (queue position)
+        if (kind === 'path' && !o.marketable && this.account.settings.limitFill === 'through' && (buy ? !(q.last < lim) : !(q.last > lim))) return;
         const price = o.marketable || kind === 'open' ? (buy ? Math.min(lim, q.ask) : Math.max(lim, q.bid)) : lim;
         return this.fill(o, price, o.marketable ? 'taker' : 'maker');
       }

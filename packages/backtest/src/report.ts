@@ -21,7 +21,7 @@ export function formatBacktest(r: BacktestResult): string {
   const m = r.metrics;
   const L: string[] = [];
   L.push(`${r.strategy} on ${r.symbol} ${r.tf}  ${date(r.from)} → ${date(r.to)}  (${m.bars} bars, ${num(m.years, 1)} yrs)`);
-  L.push(`params ${Object.entries(r.params).map(([k, v]) => `${k}=${v}`).join(' ') || '(none)'}  · fill ${r.config.fill} · slippage ${r.config.slippage} · spread ${r.config.spread} · risk ${pct(r.config.risk, 1)}/trade${r.config.magnifier ? ' · magnifier on' : ''}`);
+  L.push(`params ${Object.entries(r.params).map(([k, v]) => `${k}=${v}`).join(' ') || '(none)'}  · fill ${r.config.fill} · slippage ${r.config.slippage} · limits fill on ${r.config.limitFill} · spread ${r.config.spread} · risk ${pct(r.config.risk, 1)}/trade${r.config.magnifier ? ' · magnifier on' : ''}`);
   L.push('');
   L.push(`  Return      ${pct(m.totalReturn)}  (CAGR ${pct(m.cagr)})        buy & hold ${pct(m.holdReturn)}`);
   L.push(`  Sharpe      ${num(m.sharpe)}  Sortino ${num(m.sortino)}  Calmar ${num(m.calmar)}   buy & hold Sharpe ${num(m.holdSharpe)}`);

@@ -35,7 +35,7 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
   strategies                    Built-in and your own strategies (./strategies/*.ts) with their parameters
   backtest <STRATEGY> <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--set k=v,k=v]
            [--risk 0.01] [--balance 10000] [--leverage L] [--spread X] [--slippage off|realistic|harsh]
-           [--fill next_open|close] [--magnify 5m] [--no-financing] [--trades N] [--audit] [--csv file]
+           [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--trades N] [--audit] [--csv file]
                                 Full report: return, CAGR, Sharpe/Sortino/Calmar, drawdown, PSR, bootstrap CI of
                                 expectancy, Monte Carlo of drawdown and ruin, buy-and-hold benchmark, warnings.
                                 --magnify walks each bar with real lower-timeframe bars (resolves stop-vs-target).
@@ -105,6 +105,7 @@ function configFrom(flags: Flags): BacktestConfig {
     leverage: num(flags, 'leverage'),
     spread: num(flags, 'spread'),
     slippage: slip,
+    limitFill: flags['limit-fill'] === 'touch' ? 'touch' : flags['limit-fill'] === 'through' || flags['limit-fill'] === undefined ? undefined : (() => { throw new Error('--limit-fill must be touch or through'); })(),
     fill,
     financing: !flags['no-financing'],
   };
