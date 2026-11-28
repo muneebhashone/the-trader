@@ -41621,7 +41621,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   const optQ = (a) => a?.map((x) => `${x.symbol}:${x.qty}`).join(",");
   tool(
     "risk_book",
-    "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).",
+    "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. Quote `quoted` (the backtest-recommended model's VaR, FHS or HS): previews use the same number. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).",
     { accountId: acctId, add: adds, addOptions: optAdds },
     RO,
     async ({ accountId, add, addOptions }) => text(envelope("GET /api/risk", await api.get("risk", { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 12e4)))
@@ -41741,8 +41741,10 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
             const scenRows = (scen?.results ?? scen?.scenarios ?? []).filter((r) => r.complete !== false);
             const worstScen = scenRows.reduce((w, r) => !w || (r.pnlUsd ?? r.pnl) < (w.pnlUsd ?? w.pnl) ? r : w, null);
             risk2 = {
-              var95: { before: before.var95, after: after.var95 },
-              var99: { before: before.var99, after: after.var99 },
+              model: `${after.quoted?.model ?? "HS"} (the backtest-recommended model, same as risk_book)`,
+              var95: { before: before.quoted?.var95 ?? before.var95, after: after.quoted?.var95 ?? after.var95 },
+              var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
+              var99Hs: { before: before.var99, after: after.var99 },
               es975: { before: before.es975, after: after.es975 },
               worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
               worstScenarioAfter: worstScen && { name: worstScen.name, pnl: worstScen.pnlUsd ?? worstScen.pnl },
@@ -41790,10 +41792,13 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
         try {
           const [before, after] = await Promise.all([api.get("risk", { accountId }, 12e4), api.get("risk", { accountId, add: `${p.symbol}:${signed}` }, 12e4)]);
           risk = {
-            var95Before: before.var95,
-            var95After: after.var95,
+            model: `${after.quoted?.model ?? "HS"} (the backtest-recommended model, same as risk_book)`,
+            var95Before: before.quoted?.var95 ?? before.var95,
+            var95After: after.quoted?.var95 ?? after.var95,
+            var99Before: before.quoted?.var99 ?? before.var99,
+            var99After: after.quoted?.var99 ?? after.var99,
             es975After: after.es975,
-            var95AfterPctEquity: after.equity > 0 ? after.var95 / after.equity : null,
+            var95AfterPctEquity: after.equity > 0 ? (after.quoted?.var95 ?? after.var95) / after.equity : null,
             diversification: after.diversification,
             warnings: after.warnings
           };

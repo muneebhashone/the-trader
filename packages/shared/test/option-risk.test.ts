@@ -89,6 +89,22 @@ describe('options in VaR (full revaluation)', () => {
     expect(co.warnings.join(' ')).toMatch(/DVOL/);
   });
 
+  it('an option that expires inside a window settles then: later moves of the price do not reach it', () => {
+    const t0 = Date.parse('2022-05-01T00:00:00Z') / 1000;
+    // crash to 30k by day 10, then a full recovery to 60k by day 40
+    const h = Array.from({ length: 41 }, (_, i) => {
+      const p = i <= 10 ? 50000 - 2000 * i : 30000 + 1000 * (i - 10);
+      return { time: t0 + (i - 1) * DAY, open: p, high: p, low: p, close: p, volume: 1 };
+    });
+    const crisis = { id: 'x', name: 'crash and recovery', from: '2022-05-01', to: '2022-06-10', note: '' };
+    const put = leg({ type: 'put', units: -1, strike: 45000, T: 12 / 365 });
+    const r = stressTest([], { BTCUSDT: h }, 100_000, [crisis], [put]);
+    const row = r.results[0].positions.find((p) => p.symbol === 'BTCUSDT options')!;
+    // settled around day 12 with BTC near 32k: about 13k intrinsic lost, not erased by the recovery to 60k
+    expect(row.pnl).toBeLessThan(-10000);
+    expect(r.warnings.join(' ')).toMatch(/held to expiry/);
+  });
+
   it('IV co-shock: a vol index that spikes on down days makes short-vol VaR worse than frozen IV', () => {
     const h = history(400, 21, 0.03);
     const DAYK = (t: number) => Math.floor(t / DAY);

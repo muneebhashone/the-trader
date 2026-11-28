@@ -70,6 +70,8 @@ export interface PortfolioRisk {
    * Christoffersen clustering and the Basel zone, for historical simulation and EWMA-filtered HS.
    */
   validation: VarValidation | null;
+  /** the VaR to quote: the recommended model's 95/99 (FHS when its backtest is the one that passes) */
+  quoted: { model: 'FHS' | 'HS'; var95: number; var99: number; why: string };
   /** FHS (EWMA-filtered) 1-day VaR, which reacts to the current volatility regime */
   var95Fhs: number | null;
   var99Fhs: number | null;
@@ -268,6 +270,11 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     worstDays: worst,
     options: optionsOut,
     validation,
+    // the number to quote everywhere (risk_book, previews, the brief): the backtest-recommended model's
+    quoted: (() => {
+      const fhs = validation?.recommended === 'fhs' && validation.fhs99 && validation.fhs95;
+      return { model: fhs ? 'FHS' : 'HS', var95: fhs ? validation!.fhs95!.varNow : var95, var99: fhs ? validation!.fhs99!.varNow : var99, why: validation ? validation.summary : 'too little history to backtest the VaR: plain historical simulation, unvalidated' };
+    })(),
     var95Fhs: validation?.fhs95?.varNow ?? null,
     var99Fhs: validation?.fhs99?.varNow ?? null,
     warnings,
