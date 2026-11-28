@@ -40,7 +40,7 @@ Then, only if the trader agrees, the order goes through `exec_place` with the pr
 
 **Options on the book:** `risk_book.options` is non-null. VaR already reprices every option on every historical day (full revaluation). Report three things:
 - the full-revaluation VaR next to `var99DeltaOnly`; a big gap means the book is short gamma and a delta hedge won't protect it;
-- the `vegaStress` line, because implied vol is held fixed inside VaR, so a vol spike comes on top;
+- the `vegaStress` line. Read `options.method` first: BTC/ETH implied vol already moves with Deribit DVOL history inside VaR (β = 1 on every strike, no skew dynamics), so there the vega stress is a separate what-if; equity IV is frozen, so for equity legs a vol spike comes on top. Quote `horizon` too (calendar day for crypto, trading day once stocks are in the book);
 - each group's `worst` day.
 
 Short options with a worst day above 3% of equity get a NO-GO for adding more of the same.
