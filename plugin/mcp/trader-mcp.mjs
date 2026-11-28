@@ -41337,6 +41337,10 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   tool("alerts_list", "List persistent price alerts and their status.", {}, RO, async () => text(envelope("GET /api/price-alerts", await api.get("price-alerts"))));
   tool("alerts_set", "Set a one-shot price crossing alert.", { symbol: external_exports.string(), price: external_exports.number().positive(), direction: external_exports.enum(["up", "down"]) }, { readOnlyHint: false }, async (a) => text(envelope("POST /api/price-alerts", await api.post("price-alerts", a))));
   tool("alerts_delete", "Delete a price alert.", { id: external_exports.string() }, { readOnlyHint: false }, async ({ id }) => text(envelope("DELETE /api/price-alerts", await api.del(`price-alerts/${encodeURIComponent(id)}`))));
+  tool("market_events", "Scheduled macro events, earnings, projected dividends and crypto expiries; defaults to the active book and next 14 days. Check coverage and warnings.", { from: external_exports.string().optional().describe("YYYY-MM-DD or unix seconds"), to: external_exports.string().optional(), symbols: external_exports.array(external_exports.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
+    const result = await api.get("events", { from, to, symbols: symbols ? symbols.join(",") || "," : void 0, accountId });
+    return text(envelope("GET /api/events", result));
+  });
   tool("account_state", "The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, and the trading rules in force. Start here.", { accountId: acctId }, RO, async ({ accountId }) => {
     const all = await api.get("accounts");
     const id = accountId ?? all.active;
