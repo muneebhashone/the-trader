@@ -176,7 +176,10 @@ describe('OMS', () => {
     v.pos = [{ symbol: 'BTCUSDT', qty: 0.0009975, avgPrice: 60000, unrealized: 0 }];
     const r = await oms.reconcile();
     expect(r.ok).toBe(true);
-    expect(r.dust).toHaveLength(1);
+    expect(r.dust).toHaveLength(0);
+    expect(oms.ledger().alpaca.BTCUSDT).toBe(0.0009975);
+    v.pos = [{ symbol: 'BTCUSDT', qty: 0.0009925, avgPrice: 60000, unrealized: 0 }];
+    expect((await oms.reconcile()).dust[0].reason).toContain('dust threshold');
     v.pos = [{ symbol: 'BTCUSDT', qty: 0.0009, avgPrice: 60000, unrealized: 0 }];
     expect((await oms.reconcile()).breaks).toHaveLength(1);
   });
