@@ -986,7 +986,8 @@ function tffSide(rows: { long: number; short: number }[], oi: number): TffSide {
     netPctOi: oi > 0 ? (net / oi) * 100 : 0,
     changeNet: prev ? net - (prev.long - prev.short) : null,
     percentile: pct,
-    crowded: pct === null ? null : pct >= 0.9 ? 'long' : pct <= 0.1 ? 'short' : null,
+    // crowded needs the sign to agree: a net-short group at the top of its range is 'least short' (see reading), not crowded long
+    crowded: pct === null ? null : pct >= 0.9 && net > 0 ? 'long' : pct <= 0.1 && net < 0 ? 'short' : null,
     reading: positionReading(net, pct, rows.length),
   };
 }
@@ -1042,7 +1043,8 @@ async function buildCot(): Promise<EdgeData['cot']> {
       changeNet: parsed.length > 1 ? net - (parsed[1].long - parsed[1].short) : null,
       percentile: pct,
       weeks: parsed.length,
-      crowded: pct === null ? null : pct >= 0.9 ? 'long' : pct <= 0.1 ? 'short' : null,
+      // crowded needs the sign to agree: a net-short group at the top of its range is 'least short' (see reading), not crowded long
+    crowded: pct === null ? null : pct >= 0.9 && net > 0 ? 'long' : pct <= 0.1 && net < 0 ? 'short' : null,
       reading: positionReading(net, pct, parsed.length),
     });
   }

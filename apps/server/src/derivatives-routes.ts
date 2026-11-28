@@ -284,6 +284,7 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
         realizedSinceReset: sum((r) => r.reason !== 'option_fee'),
         feesSinceReset: -sum((r) => r.reason === 'option_fee'),
         fillsSinceReset: book.fills.filter((f) => f.time > cut).length,
+        ruleBreaches: book.ruleBreaches(),
         tca: book.tca(cut),
         attribution: (() => {
           const a = book.attribution();

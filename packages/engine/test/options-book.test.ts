@@ -369,6 +369,16 @@ describe('options book: account rules', () => {
     book.placeOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
     expect(book.previewOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 }).ok).toBe(true);
   });
+  it('a held structure that breaches the current rules is reported (not closed)', () => {
+    const { book, broker } = ruled(1);
+    book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    expect(book.ruleBreaches()).toEqual([]);
+    broker.account.settings.rules!.maxRiskPct = 0.01;
+    const b = book.ruleBreaches();
+    expect(b).toHaveLength(1);
+    expect(b[0].pctEquity).toBeGreaterThan(0.4);
+    expect(book.positions.size).toBe(1);
+  });
   it('closing a leg is always allowed, even a hedge', () => {
     const { book, broker } = ruled(0.05);
     book.placeOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });

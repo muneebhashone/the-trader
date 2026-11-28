@@ -96,7 +96,7 @@ export function printStress(r: StressReport) {
       `  ${x.crisis.name.padEnd(26)} ${`${x.crisis.from} → ${x.crisis.to}`.padEnd(23)} ${fmtUsd(x.pnl, true).padStart(11)} ${pct(x.pnlPct).padStart(7)} ${fmtUsd(-x.worstDrawdown, true).padStart(10)}  ${[prox.length ? 'proxy ' + prox.join(', ') : '', x.missing.length ? 'no data: ' + x.missing.join(', ') : ''].filter(Boolean).join('; ')}`,
     );
   }
-  const worst = [...r.results].sort((a, b) => a.pnl - b.pnl)[0];
+  const worst = [...r.results].filter((x) => x.pnl !== null).sort((a, b) => a.pnl! - b.pnl!)[0];
   if (worst) {
     console.log(`\n  Worst: ${worst.crisis.name} — ${worst.crisis.note}`);
     for (const p of worst.positions) console.log(`    ${p.symbol.padEnd(12)} ${fmtUsd(p.exposureUsd, true).padStart(11)}  ${p.ret === null ? 'no data' : pct(p.ret).padStart(7)}  ${fmtUsd(p.pnl, true).padStart(11)}${p.proxied ? `  (via ${p.used})` : ''}`);

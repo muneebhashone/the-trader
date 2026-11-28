@@ -75,7 +75,8 @@ export interface StressPosition {
 
 export interface StressResult {
   crisis: Crisis;
-  pnl: number;
+  /** null when no position had data or a proxy in this window (not run) */
+  pnl: number | null;
   pnlPct: number | null;
   /** worst peak-to-trough of the book's cumulative P&L inside the window (positive = loss) */
   worstDrawdown: number;
@@ -83,6 +84,8 @@ export interface StressResult {
   positions: StressPosition[];
   /** positions with neither own data nor a proxy in the window: excluded, not assumed flat */
   missing: string[];
+  /** set when the window could not be run for any position */
+  note?: string;
   /** false when a position had no data or proxy in this window (its P&L is excluded, not assumed flat) */
   complete: boolean;
   /** share of gross exposure the window's P&L covers */
@@ -284,7 +287,10 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
     // complete: every position had data or a proxy in this window; otherwise the P&L covers only `covered` of the exposure
     const gross = positions.reduce((a, p) => a + Math.abs(p.exposureUsd), 0);
     const coveredUsd = positions.filter((p) => !missing.includes(p.symbol)).reduce((a, p) => a + Math.abs(p.exposureUsd), 0);
-    results.push({ crisis: cr, pnl, pnlPct: equity > 0 ? pnl / equity : null, worstDrawdown: dd, worstDay, positions, missing, complete: missing.length === 0, covered: gross > 0 ? coveredUsd / gross : 1 });
+    const covered = gross > 0 ? coveredUsd / gross : 1;
+    // nothing in the book had data here: no number, so a reader can't take $0 for 'no loss'
+    const none = covered === 0 && gross > 0;
+    results.push({ crisis: cr, pnl: none ? null : pnl, pnlPct: none ? null : equity > 0 ? pnl / equity : null, worstDrawdown: dd, worstDay, positions, missing, complete: missing.length === 0, covered, ...(none ? { note: 'no data or proxy for any position in this window: not run' } : {}) });
   }
   const warnings: string[] = [];
   if (proxiedAny.size) warnings.push(`Proxies used where the instrument had no history: ${[...proxiedAny].join(', ')}. A proxy moves like its market, not like the name — single-stock and alt-coin moves were usually larger.`);

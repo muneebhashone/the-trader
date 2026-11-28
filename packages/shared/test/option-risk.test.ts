@@ -116,7 +116,7 @@ describe('options in VaR (full revaluation)', () => {
     const put = leg({ type: 'put', units: -1, strike: 47500, S: 50000, T: 12 / 365, sigma: 0.6 });
     const held = stressTest([], { BTCUSDT: h }, 100_000, [crisis], [put]);
     const rolled = stressTest([], { BTCUSDT: h }, 100_000, [crisis], [put], {}, { roll: true });
-    expect(rolled.results[0].pnl).toBeLessThan(held.results[0].pnl);
+    expect(rolled.results[0].pnl!).toBeLessThan(held.results[0].pnl!);
     expect(rolled.warnings.join(' ')).toMatch(/Rolled/);
     expect(held.warnings.join(' ')).toMatch(/held to expiry/);
   });

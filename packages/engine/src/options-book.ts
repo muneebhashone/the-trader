@@ -581,6 +581,27 @@ export class OptionsBook {
     return null;
   }
 
+  /**
+   * Held option structures that breach today's rules (rules block new risk only, so these stay on until the
+   * trader acts): per underlying, unlimited loss when stops are required, or max loss above the per-trade limit.
+   */
+  ruleBreaches(): { underlying: string; maxLossUsd: number | null; pctEquity: number | null; rule: string }[] {
+    const r = this.broker.account.settings.rules;
+    if (!r?.enabled) return [];
+    const eq = this.broker.summary().equity;
+    const out: { underlying: string; maxLossUsd: number | null; pctEquity: number | null; rule: string }[] = [];
+    for (const u of new Set([...this.positions.values()].map((p) => p.contract.underlying))) {
+      const group = [...this.positions.values()].filter((p) => p.contract.underlying === u);
+      const c = group[0].contract;
+      const pay = expiryPayoff(group, this.spotOf(c) ?? c.strike);
+      if (pay.multiExpiry) continue;
+      if (!pay.definedRisk && r.requireStop) out.push({ underlying: u, maxLossUsd: null, pctEquity: null, rule: 'unlimited loss (net short calls) while stops are required' });
+      else if (pay.definedRisk && r.maxRiskPct > 0 && eq > 0 && -(pay.maxLossUsd ?? 0) / eq > r.maxRiskPct + 1e-9)
+        out.push({ underlying: u, maxLossUsd: pay.maxLossUsd, pctEquity: -(pay.maxLossUsd ?? 0) / eq, rule: `max loss at expiry above the ${(r.maxRiskPct * 100).toFixed(2)}% per-trade limit` });
+    }
+    return out;
+  }
+
   /** Throws when the trade would take free margin below zero. */
   private checkMargin(c: OptionContract, side: Side, qty: number, price: number) {
     const before = this.margin();
