@@ -510,7 +510,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   const slO = resting.find((o) => o.kind === 'sl');
   const tpO = resting.find((o) => o.kind === 'tp');
   const final = {
-    position: fp ? { qty: fp.qty, avgPrice: fp.avgPrice, sl: slO?.stopPrice ?? slO?.price, tp: tpO?.price ?? tpO?.stopPrice } : null,
+    position: fp ? { qty: fp.qty, avgPrice: fp.avgPrice, openedAt: fp.openedAt, sl: slO?.stopPrice ?? slO?.price, tp: tpO?.price ?? tpO?.stopPrice } : null,
     orders: resting.filter((o) => o.kind !== 'sl' && o.kind !== 'tp').map((o) => ({ side: o.side, type: o.type, qty: o.qty, price: o.price, stopPrice: o.stopPrice, kind: o.kind, reduceOnly: o.reduceOnly, stopLoss: o.stopLoss, takeProfit: o.takeProfit })),
     equity: broker.summary().equity,
   };

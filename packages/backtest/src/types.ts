@@ -226,7 +226,7 @@ export interface BacktestResult {
   warnings: string[];
   /** state at the last bar before any end-of-run close: open position, resting orders, equity */
   final?: {
-    position: { qty: number; avgPrice: number; sl?: number; tp?: number } | null;
+    position: { qty: number; avgPrice: number; openedAt?: number; sl?: number; tp?: number } | null;
     orders: { side: 'buy' | 'sell'; type: string; qty: number; price?: number; stopPrice?: number; kind?: string; reduceOnly?: boolean; stopLoss?: number; takeProfit?: number }[];
     equity: number;
   };
