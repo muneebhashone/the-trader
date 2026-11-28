@@ -129,6 +129,8 @@ export interface BacktestConfig {
   magnifier?: Candle[];
   /** first bar index allowed to open trades (walk-forward uses this to keep warm-up out of the test) */
   tradeFrom?: number;
+  /** credit / charge cash dividends on the ex-date (default true when dividends are supplied) */
+  dividends?: boolean;
   /** extra adverse slippage per market, bp, fitted from real broker fills (see `trader calibrate`) */
   calibration?: Partial<Record<import('@trader/shared').Market, number>>;
   /** close any open position at the last bar (default true) */

@@ -258,3 +258,42 @@ describe('market impact and historical financing', () => {
     expect(varying).toBeLessThan(earns - 5);
   });
 });
+
+describe('total return: dividends', () => {
+  // weekday daily bars at 14:30 UTC (US open) with a flat price, so the only P&L is the dividend
+  const weekdays = (n: number, price = 100): Candle[] => {
+    const out: Candle[] = [];
+    for (let d = 0; out.length < n; d++) {
+      const t = Date.UTC(2024, 0, 2 + d, 14, 30) / 1000;
+      const wd = new Date(t * 1000).getUTCDay();
+      if (wd === 0 || wd === 6) continue;
+      out.push({ time: t, open: price, high: price, low: price, close: price, volume: 1e9 });
+    }
+    return out;
+  };
+  const shortHold: Strategy = { name: 'short-hold', description: '', params: {}, warmup: () => 1, onBar: (c) => void (!c.state.done && (c.sell({ qty: 10 }), (c.state.done = true))) };
+  const longHold: Strategy = { name: 'long-hold', description: '', params: {}, warmup: () => 1, onBar: (c) => void (!c.state.done && (c.buy({ qty: 10 }), (c.state.done = true))) };
+
+  it('credits a long, charges a short, and the hold benchmark reinvests', () => {
+    const cs = weekdays(60);
+    const ex = cs[30].time;
+    const opts = { symbol: 'SPY', tf: '1d', config: { slippage: 'off' as const, financing: false, impact: false, balance: 100000 }, dividends: [{ exTime: ex, amount: 2 }] };
+    const lng = runBacktest(cs, longHold, opts);
+    const shrt = runBacktest(cs, shortHold, opts);
+    const none = runBacktest(cs, longHold, { ...opts, dividends: [] });
+    // 10 shares × $2
+    expect(lng.metrics.totalReturn * 100000 - none.metrics.totalReturn * 100000).toBeCloseTo(20, 4);
+    expect(shrt.final!.equity - (runBacktest(cs, shortHold, { ...opts, dividends: [] }).final!.equity)).toBeCloseTo(-20, 4);
+    // hold: +2% (2 / 100) from the ex-date on
+    const h = lng.equity;
+    expect(h[h.length - 1].hold / h[0].hold).toBeCloseTo(1.02, 6);
+    expect(lng.warnings.some((w) => w.startsWith('Total return'))).toBe(true);
+    expect(none.warnings.some((w) => /Price-only data/.test(w))).toBe(true);
+  });
+
+  it('a dividend before the position opened is not paid', () => {
+    const cs = weekdays(60);
+    const r = runBacktest(cs, longHold, { symbol: 'SPY', tf: '1d', config: { slippage: 'off', financing: false, impact: false }, dividends: [{ exTime: cs[1].time, amount: 5 }] });
+    expect(r.warnings.find((w) => w.startsWith('Total return'))).toMatch(/0 dividend payment/);
+  });
+});

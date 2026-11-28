@@ -21,7 +21,7 @@ import {
   spaceSize,
   walkForwardPortfolio,
 } from '@trader/backtest';
-import { historicalFinancing } from '@trader/data';
+import { dividendsFor, historicalFinancing } from '@trader/data';
 import { type Candle, resolveInstrument } from '@trader/shared';
 
 import { STRATEGY_DIR } from '../../apps/server/src/paths.ts';
@@ -99,7 +99,15 @@ async function loadUniverse(fetch: CandleFetcher, symbols: string[], tf: string,
       }
     });
   }
-  return { data, fx, financing, skipped, sources: [...sources], notes };
+  // total return: cash dividends per stock/ETF
+  const dividends: Record<string, { exTime: number; amount: number }[]> = {};
+  if (!flags['no-dividends'])
+    await pool(Object.keys(data), 4, async (s) => {
+      const cs = data[s];
+      const d = await dividendsFor(resolveInstrument(s), cs[0].time, cs[cs.length - 1].time + 86400);
+      if (d.length) dividends[s] = d;
+    });
+  return { data, fx, financing, dividends, skipped, sources: [...sources], notes };
 }
 
 function pct(v: number | null | undefined, d = 1) {
@@ -149,7 +157,7 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
       if (!name || !uni) throw new Error(`usage: ${cmd} <STRATEGY> <@universe|A,B,C> [tf]  (see portfolio-strategies, universes)`);
       const strategy = await findPortfolioStrategy(name, STRATEGY_DIR);
       const symbols = resolveUniverse(uni);
-      const { data, fx, financing, skipped, sources, notes } = await loadUniverse(fetch(), symbols, tf, flags);
+      const { data, fx, financing, dividends, skipped, sources, notes } = await loadUniverse(fetch(), symbols, tf, flags);
       const slip = flags.slippage as 'off' | 'realistic' | 'harsh' | undefined;
       const base = {
         tf,
@@ -157,6 +165,7 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
         params: parseSet(flags.set),
         fx,
         financing,
+        dividends,
         config: { balance: num(flags, 'balance'), slippage: slip, financing: !flags['no-financing'], impact: !flags['no-impact'], minTrade: num(flags, 'min-trade') },
       };
       const header = () => {

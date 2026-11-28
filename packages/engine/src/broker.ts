@@ -970,6 +970,27 @@ export class Broker {
     }
   }
 
+  /**
+   * Ex-dividend: a long position is credited, a short pays (a short seller owes the lender the dividend).
+   * Prices are split- but not dividend-adjusted, so this cash is the missing part of total return.
+   */
+  applyDividend(symbol: string, perShare: number, time: number): number {
+    const pos = this.positions.get(symbol);
+    if (!pos || pos.qty === 0 || !(perShare > 0)) return 0;
+    const inst = this.opts.instrument(symbol);
+    const amount = pos.qty * perShare * this.usdPerQuote(inst);
+    this.account.balance += amount;
+    pos.dividends = (pos.dividends ?? 0) + amount;
+    const tr = this.trades.get(pos.tradeId);
+    if (tr) {
+      tr.pnl += amount;
+      (tr as { dividends?: number }).dividends = ((tr as { dividends?: number }).dividends ?? 0) + amount;
+    }
+    this.emit({ type: 'balance', balance: this.account.balance, reason: amount >= 0 ? 'dividend' : 'dividend (short)', amount, symbol });
+    void time;
+    return amount;
+  }
+
   // ---------------------------------------------------------------- risk
 
   private checkMargin() {

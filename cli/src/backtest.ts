@@ -25,7 +25,7 @@ import {
   walkForward,
   warmupBars,
 } from '@trader/backtest';
-import { historicalFinancing } from '@trader/data';
+import { dividendsFor, historicalFinancing } from '@trader/data';
 import { type Candle, resolveInstrument, tfSeconds } from '@trader/shared';
 import { conversionSeries, tradedInstrument } from '@trader/backtest';
 const asTraded = (s: string, flags: Flags) => tradedInstrument(s, { perp: !!flags.perp });
@@ -39,7 +39,7 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
   strategies                    Built-in and your own strategies (./strategies/*.ts) with their parameters
   backtest <STRATEGY> <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--set k=v,k=v]
            [--risk 0.01] [--balance 10000] [--leverage L] [--spread X] [--slippage off|realistic|harsh]
-           [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--no-impact] [--perp] [--calibrated]
+           [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--no-impact] [--no-dividends] [--perp] [--calibrated]
            [--trades N] [--audit] [--csv file]
                                 Full report: return, CAGR, Sharpe/Sortino/Calmar, drawdown, PSR, bootstrap CI of
                                 expectancy, Monte Carlo of drawdown and ruin, buy-and-hold benchmark, warnings.
@@ -130,7 +130,9 @@ async function financingFor(fetch: CandleFetcher, symbol: string, candles: Candl
 `);
   const inst = flags['no-financing'] ? undefined : asTraded(symbol, flags);
   const h = inst ? await historicalFinancing(inst, from, to).catch(() => null) : null;
-  return { inst, financing: h ?? undefined, fx };
+  // total return: cash dividends on the ex-date (stocks / ETFs; Yahoo, free)
+  const dividends = flags['no-dividends'] ? [] : await dividendsFor(resolveInstrument(symbol), from, to + 86400);
+  return { inst, financing: h ?? undefined, fx, dividends };
 }
 
 async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Flags) {
@@ -187,7 +189,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const unknown = Object.keys(params).filter((k) => !(k in strategy.params));
       if (unknown.length) throw new Error(`unknown parameter(s) ${unknown.join(', ')} for ${strategy.name}`);
       const fin = await financingFor(fetch(), symbol, candles, flags);
-      const opts = { symbol: inst.symbol, tf, params, inst: fin.inst, financing: fin.financing, fx: fin.fx, config: { ...configFrom(flags), magnifier } };
+      const opts = { symbol: inst.symbol, tf, params, inst: fin.inst, financing: fin.financing, fx: fin.fx, dividends: fin.dividends, config: { ...configFrom(flags), magnifier } };
       const r = runBacktest(candles, strategy, opts);
       const audit = flags.audit ? lookaheadAudit(candles, strategy, opts) : undefined;
       if (flags.csv && flags.csv !== true) writeCsv(String(flags.csv), r);
@@ -235,6 +237,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
         inst: fin.inst,
         financing: fin.financing,
         fx: fin.fx,
+        dividends: fin.dividends,
         params: { ...defaultParams(strategy), ...fixed },
         config: { ...configFrom(flags), magnifier },
         space,
@@ -274,5 +277,5 @@ export async function backtestFromArgs(pos: string[], flags: Flags, fetch: Candl
   const { candles } = await data(fetch, symbol, tf, flags);
   const inst = resolveInstrument(symbol);
   const fin = await financingFor(fetch, symbol, candles, flags);
-  return runBacktest(candles, strategy, { symbol: inst.symbol, tf, params: parseSet(flags.set), inst: fin.inst, financing: fin.financing, fx: fin.fx, config: configFrom(flags) });
+  return runBacktest(candles, strategy, { symbol: inst.symbol, tf, params: parseSet(flags.set), inst: fin.inst, financing: fin.financing, fx: fin.fx, dividends: fin.dividends, config: configFrom(flags) });
 }

@@ -114,3 +114,27 @@ export class YahooProvider implements MarketDataProvider {
     return out;
   }
 }
+
+/**
+ * Cash dividends from Yahoo's chart events (free, decades deep). Amounts are per share in the listing
+ * currency, on the split-adjusted basis Yahoo's prices use, so they line up with its candles.
+ */
+export async function yahooDividends(yahooSymbol: string, from: number, to: number = Math.floor(Date.now() / 1000)): Promise<{ exTime: number; amount: number }[]> {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?interval=1d&period1=${Math.floor(from)}&period2=${Math.floor(to)}&events=div`;
+  const j = await getJson<any>(url);
+  const ev = j.chart?.result?.[0]?.events?.dividends ?? {};
+  return Object.values(ev as Record<string, { date: number; amount: number }>)
+    .map((d) => ({ exTime: Number(d.date), amount: Number(d.amount) }))
+    .filter((d) => d.exTime > 0 && d.amount > 0)
+    .sort((a, b) => a.exTime - b.exTime);
+}
+
+/** Dividends for an instrument, or [] when it is not a stock/ETF with a Yahoo symbol. Never throws. */
+export async function dividendsFor(inst: Instrument, from: number, to?: number): Promise<{ exTime: number; amount: number }[]> {
+  if (inst.market !== 'stock' || !inst.sources.yahoo) return [];
+  try {
+    return await yahooDividends(inst.sources.yahoo, from, to);
+  } catch {
+    return [];
+  }
+}
