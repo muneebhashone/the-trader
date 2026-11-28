@@ -8,6 +8,7 @@ export * from './pivots.ts';
 export * from './content.ts';
 export * from './format.ts';
 export * from './desk.ts';
+export * from './desk-claims.ts';
 export * from './quant.ts';
 export * from './readiness.ts';
 export * from './portfolio.ts';

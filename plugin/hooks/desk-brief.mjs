@@ -51,5 +51,13 @@ if (desk?.calls) {
   const due = open.filter((c) => c.deadline && Date.parse(c.deadline) - Date.now() < 2 * 86400_000);
   if (open.length) lines.push(`Desk: ${open.length} open call(s)${due.length ? `, ${due.length} due within 48h: ${due.map((c) => c.symbol ?? c.id).join(', ')}` : ''}.${desk.scorecard?.brier != null ? ` Track record: ${desk.scorecard.hits}/${desk.scorecard.resolved} hits, Brier ${desk.scorecard.brier.toFixed(3)}${desk.scorecard.resolved < 30 ? ` (only ${desk.scorecard.resolved} resolved: too few to call it skill or its absence)` : ''}.` : ''}`);
 }
+if (Array.isArray(desk?.contradictions) && desk.contradictions.length) {
+  const bits = desk.contradictions.map((c) => {
+    const where = [c.file, c.view].filter(Boolean).join(' ');
+    const asOf = c.asOf ? ` as of ${c.asOf}` : '';
+    return `${c.claim}${where ? ` (${where})` : ''} vs ${c.board ?? '?'}${asOf}`;
+  });
+  lines.push(`Desk contradictions: ${bits.join('; ')}.`);
+}
 lines.push('Desk skills: /premarket, /research-desk, /risk-officer, /execution, /options-desk, /post-mortem. Every MCP result carries provenance; cite it.');
 process.stdout.write(lines.join('\n') + '\n');

@@ -40,7 +40,10 @@ describe('eventCalendar', () => {
     };
     const result = await eventCalendar({ from, to, symbols: ['AAPL', 'BTCUSDT'] }, f);
     for (const kind of ['cpi', 'employment', 'pce', 'gdp', 'fomc', 'boj', 'ecb', 'boe', 'earnings', 'ex-dividend', 'crypto-expiry']) expect(result.events.some((e) => e.kind === kind)).toBe(true);
-    expect(result.events.find((e) => e.kind === 'earnings')).toMatchObject({ symbol: 'AAPL', time: t('2026-12-09T21:00:00Z'), estimated: true });
+    expect(result.events.find((e) => e.kind === 'earnings')).toMatchObject({ symbol: 'AAPL', time: t('2026-12-09T21:00:00Z'), estimated: true, iso: '2026-12-09T21:00:00.000Z', local: '2026-12-09 16:00 America/New_York', inDays: 10.88 });
+    expect(result.events.find((e) => e.kind === 'cpi')).toMatchObject({ iso: '2026-12-10T13:30:00.000Z', local: '2026-12-10 08:30 America/New_York', inDays: 11.56 });
+    expect(result.events.find((e) => e.kind === 'employment')).toMatchObject({ iso: '2026-12-04T13:30:00.000Z', local: '2026-12-04 08:30 America/New_York', inDays: 5.56 });
+    expect(result.events.find((e) => e.kind === 'crypto-expiry')).toMatchObject({ time: t('2026-12-25T08:00:00Z'), iso: '2026-12-25T08:00:00.000Z', local: '2026-12-25 08:00 UTC' });
     expect(result.events.find((e) => e.kind === 'crypto-expiry')?.time).toBe(t('2026-12-25T08:00:00Z'));
     expect(result.events.find((e) => e.kind === 'crypto-expiry')?.estimated).toBe(true);
     expect(result.coverage.find((c) => c.source.includes('get_instruments'))?.status).toBe('fallback');
@@ -218,7 +221,7 @@ describe('eventCalendar', () => {
     });
     expect(pageSeen.some((u) => u.includes('api.stlouisfed.org'))).toBe(false);
     expect(viaPage.coverage.find((c) => c.source.includes('fred.stlouisfed.org/releases/calendar'))?.detail).toBe('FRED public release calendar page answered for Consumer Price Index, Employment Situation, Gross Domestic Product, Personal Income and Outlays.');
-    expect(macro(viaPage, 'cpi')).toMatchObject({ time: t('2026-12-10T15:00:00Z'), estimated: false, source: expect.stringContaining('US Central Time') });
+    expect(macro(viaPage, 'cpi')).toMatchObject({ time: t('2026-12-10T15:00:00Z'), estimated: false, source: expect.stringContaining('US Central Time'), iso: '2026-12-10T15:00:00.000Z', local: '2026-12-10 09:00 America/Chicago' });
     expect(macro(viaPage, 'employment')?.time).toBe(t('2026-12-04T15:00:00Z'));
     expect(viaPage.events.some((e) => e.asOf && (e.kind === 'cpi' || e.kind === 'employment' || e.kind === 'pce' || e.kind === 'gdp'))).toBe(false);
 
@@ -258,6 +261,7 @@ describe('eventCalendar', () => {
       [t('2026-12-09T19:00:00Z'), 'FOMC statement (second day, 14:00 America/New_York)', false],
       [t('2026-12-09T19:30:00Z'), 'FOMC press conference (second day, 14:30 America/New_York)', false],
     ]);
+    expect(decFomc[0]).toMatchObject({ iso: '2026-12-09T19:00:00.000Z', local: '2026-12-09 14:00 America/New_York', inDays: 10.79 });
     expect(decFomc.every((e) => e.asOf === '2026-11-29')).toBe(true);
 
     const july = await eventCalendar({ from: t('2026-07-01T00:00:00Z'), to: t('2026-07-31T23:59:59Z'), symbols: [] }, f);
@@ -267,6 +271,7 @@ describe('eventCalendar', () => {
     const meeting = strategy.events.filter((e) => e.kind === 'fomc');
     expect(meeting).toHaveLength(1);
     expect(meeting[0].time).toBe(t('2027-10-27T00:00:00Z'));
+    expect(meeting[0]).toMatchObject({ iso: '2027-10-27T00:00:00.000Z', local: '2027-10-27 00:00 UTC', estimated: false });
     expect(meeting[0].estimated).toBe(false);
     expect(meeting[0].title).toContain('no policy decision scheduled');
   });

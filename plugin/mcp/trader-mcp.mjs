@@ -6517,11 +6517,11 @@ var require_format = __commonJS({
           }
           function getFormat(fmtDef) {
             const code = fmtDef instanceof RegExp ? (0, codegen_1.regexpCode)(fmtDef) : opts.code.formats ? (0, codegen_1._)`${opts.code.formats}${(0, codegen_1.getProperty)(schema)}` : void 0;
-            const fmt = gen.scopeValue("formats", { key: schema, ref: fmtDef, code });
+            const fmt2 = gen.scopeValue("formats", { key: schema, ref: fmtDef, code });
             if (typeof fmtDef == "object" && !(fmtDef instanceof RegExp)) {
-              return [fmtDef.type || "string", fmtDef.validate, (0, codegen_1._)`${fmt}.validate`];
+              return [fmtDef.type || "string", fmtDef.validate, (0, codegen_1._)`${fmt2}.validate`];
             }
-            return ["string", fmtDef, fmt];
+            return ["string", fmtDef, fmt2];
           }
           function validCondition() {
             if (typeof formatDef == "object" && !(formatDef instanceof RegExp) && formatDef.async) {
@@ -7183,8 +7183,8 @@ var require_limit = __commonJS({
             ref: self.formats,
             code: opts.code.formats
           });
-          const fmt = gen.const("fmt", (0, codegen_1._)`${fmts}[${fCxt.schemaCode}]`);
-          cxt.fail$data((0, codegen_1.or)((0, codegen_1._)`typeof ${fmt} != "object"`, (0, codegen_1._)`${fmt} instanceof RegExp`, (0, codegen_1._)`typeof ${fmt}.compare != "function"`, compareCode(fmt)));
+          const fmt2 = gen.const("fmt", (0, codegen_1._)`${fmts}[${fCxt.schemaCode}]`);
+          cxt.fail$data((0, codegen_1.or)((0, codegen_1._)`typeof ${fmt2} != "object"`, (0, codegen_1._)`${fmt2} instanceof RegExp`, (0, codegen_1._)`typeof ${fmt2}.compare != "function"`, compareCode(fmt2)));
         }
         function validateFormat() {
           const format = fCxt.schema;
@@ -7194,15 +7194,15 @@ var require_limit = __commonJS({
           if (typeof fmtDef != "object" || fmtDef instanceof RegExp || typeof fmtDef.compare != "function") {
             throw new Error(`"${keyword}": format "${format}" does not define "compare" function`);
           }
-          const fmt = gen.scopeValue("formats", {
+          const fmt2 = gen.scopeValue("formats", {
             key: format,
             ref: fmtDef,
             code: opts.code.formats ? (0, codegen_1._)`${opts.code.formats}${(0, codegen_1.getProperty)(format)}` : void 0
           });
-          cxt.fail$data(compareCode(fmt));
+          cxt.fail$data(compareCode(fmt2));
         }
-        function compareCode(fmt) {
-          return (0, codegen_1._)`${fmt}.compare(${data}, ${schemaCode}) ${KWDs[keyword].fail} 0`;
+        function compareCode(fmt2) {
+          return (0, codegen_1._)`${fmt2}.compare(${data}, ${schemaCode}) ${KWDs[keyword].fail} 0`;
         }
       },
       dependencies: ["format"]
@@ -21506,6 +21506,602 @@ var ConfirmStore = class {
   }
 };
 
+// packages/shared/src/psx-kse100.ts
+var KSE100 = [
+  { symbol: "ABL", name: "Allied Bank Limited", sector: "Commercial Banks" },
+  { symbol: "ABOT", name: "Abbott Laboratories (Pakistan) Limited", sector: "Pharmaceuticals" },
+  { symbol: "AGP", name: "AGP Limited", sector: "Pharmaceuticals" },
+  { symbol: "AHCL", name: "Arif Habib Corporation Limited", sector: "Fertilizer" },
+  { symbol: "AICL", name: "Adamjee Insurance Company Limited", sector: "Insurance" },
+  { symbol: "AIRLINK", name: "Air Link Communication Limited", sector: "Technology & Communication" },
+  { symbol: "AKBL", name: "Askari Bank Limited", sector: "Commercial Banks" },
+  { symbol: "APL", name: "Attock Petroleum Limited", sector: "Oil & Gas Marketing Companies" },
+  { symbol: "ATLH", name: "Atlas Honda Limited", sector: "Automobile Assembler" },
+  { symbol: "ATRL", name: "Attock Refinery Limited", sector: "Refinery" },
+  { symbol: "BAFL", name: "Bank Alfalah Limited", sector: "Commercial Banks" },
+  { symbol: "BAHL", name: "Bank AL Habib Limited", sector: "Commercial Banks" },
+  { symbol: "BML", name: "Bank Makramah Limited", sector: "Commercial Banks" },
+  { symbol: "BNWM", name: "Bannu Woollen Mills Limited", sector: "Woollen" },
+  { symbol: "BOP", name: "The Bank of Punjab", sector: "Commercial Banks" },
+  { symbol: "BWCL", name: "Bestway Cement Limited", sector: "Cement" },
+  { symbol: "CHCC", name: "Cherat Cement Company Limited", sector: "Cement" },
+  { symbol: "CNERGY", name: "Cnergyico PK Limited", sector: "Refinery" },
+  { symbol: "COLG", name: "Colgate-Palmolive (Pakistan) Limited", sector: "Food & Personal Care Products" },
+  { symbol: "CPHL", name: "Citi Pharma Ltd.", sector: "Pharmaceuticals" },
+  { symbol: "DCR", name: "Dolmen City REIT", sector: "Real Estate Investment Trust" },
+  { symbol: "DGKC", name: "D.G. Khan Cement Company Limited", sector: "Cement" },
+  { symbol: "EFERT", name: "Engro Fertilizers Limited", sector: "Fertilizer" },
+  { symbol: "ENGROH", name: "Engro Holdings Limited", sector: "Inv. Banks / Inv. Cos. / Securities Cos." },
+  { symbol: "FABL", name: "Faysal Bank Limited", sector: "Commercial Banks" },
+  { symbol: "FATIMA", name: "Fatima Fertilizer Company Limited", sector: "Fertilizer" },
+  { symbol: "FCCL", name: "Fauji Cement Company Limited", sector: "Cement" },
+  { symbol: "FFC", name: "Fauji Fertilizer Company Limited", sector: "Fertilizer" },
+  { symbol: "FFL", name: "Fauji Foods Limited", sector: "Food & Personal Care Products" },
+  { symbol: "FHAM", name: "First Habib Modaraba", sector: "Modarabas" },
+  { symbol: "GADT", name: "Gadoon Textile Mills Limited", sector: "Textile Spinning" },
+  { symbol: "GAL", name: "Ghandhara Automobiles Limited", sector: "Automobile Assembler" },
+  { symbol: "GHGL", name: "Ghani Glass Limited", sector: "Glass & Ceramics" },
+  { symbol: "GHNI", name: "Ghandhara Industries Limited", sector: "Automobile Assembler" },
+  { symbol: "GLAXO", name: "GlaxoSmithKline Pakistan Limited", sector: "Pharmaceuticals" },
+  { symbol: "HALEON", name: "Haleon Pakistan Limited", sector: "Pharmaceuticals" },
+  { symbol: "HBL", name: "Habib Bank Limited", sector: "Commercial Banks" },
+  { symbol: "HCAR", name: "Honda Atlas Cars (Pakistan) Limited", sector: "Automobile Assembler" },
+  { symbol: "HGFA", name: "HBL Growth Fund", sector: "Close - End Mutual Fund" },
+  { symbol: "HINOON", name: "Highnoon Laboratories Limited", sector: "Pharmaceuticals" },
+  { symbol: "HMB", name: "Habib Metropolitan Bank Limited", sector: "Commercial Banks" },
+  { symbol: "HUBC", name: "The Hub Power Company Limited", sector: "Power Generation & Distribution" },
+  { symbol: "IBFL", name: "Ibrahim Fibres Limited", sector: "Synthetic & Rayon" },
+  { symbol: "ILP", name: "Interloop Limited", sector: "Textile Composite" },
+  { symbol: "IMAGE", name: "Image Pakistan Limited", sector: "Apparel" },
+  { symbol: "INDU", name: "Indus Motor Company Limited", sector: "Automobile Assembler" },
+  { symbol: "INIL", name: "International Industries Limited", sector: "Engineering" },
+  { symbol: "ISL", name: "International Steels Limited", sector: "Engineering" },
+  { symbol: "JDWS", name: "JDW Sugar Mills Limited", sector: "Sugar & Allied Industries" },
+  { symbol: "JVDC", name: "Javedan Corporation Limited", sector: "Property" },
+  { symbol: "KAPCO", name: "Kot Addu Power Company Limited", sector: "Power Generation & Distribution" },
+  { symbol: "KEL", name: "K-Electric Limited", sector: "Power Generation & Distribution" },
+  { symbol: "KOHC", name: "Kohat Cement Company Limited", sector: "Cement" },
+  { symbol: "KTML", name: "Kohinoor Textile Mills Limited", sector: "Textile Composite" },
+  { symbol: "LCI", name: "Lucky Core Industries Limited", sector: "Chemical" },
+  { symbol: "LOTCHEM", name: "Lotte Chemical Pakistan Limited", sector: "Chemical" },
+  { symbol: "LUCK", name: "Lucky Cement Limited", sector: "Cement" },
+  { symbol: "MARI", name: "Mari Energies Limited", sector: "Oil & Gas Exploration Companies" },
+  { symbol: "MCB", name: "MCB Bank Limited", sector: "Commercial Banks" },
+  { symbol: "MEBL", name: "Meezan Bank Limited", sector: "Commercial Banks" },
+  { symbol: "MLCF", name: "Maple Leaf Cement Factory Limited", sector: "Cement" },
+  { symbol: "MTL", name: "Millat Tractors Limited", sector: "Automobile Assembler" },
+  { symbol: "MUREB", name: "Murree Brewery Company Limited", sector: "Food & Personal Care Products" },
+  { symbol: "NATF", name: "National Foods Limited", sector: "Food & Personal Care Products" },
+  { symbol: "NBP", name: "National Bank of Pakistan", sector: "Commercial Banks" },
+  { symbol: "NCPL", name: "Nishat Chunian Power Limited", sector: "Power Generation & Distribution" },
+  { symbol: "NESTLE", name: "Nestle Pakistan Limited", sector: "Food & Personal Care Products" },
+  { symbol: "NML", name: "Nishat Mills Limited", sector: "Textile Composite" },
+  { symbol: "NPL", name: "Nishat Power Limited", sector: "Power Generation & Distribution" },
+  { symbol: "OGDC", name: "Oil & Gas Development Company Limited", sector: "Oil & Gas Exploration Companies" },
+  { symbol: "PAEL", name: "Pak Elektron Limited", sector: "Cable & Electrical Goods" },
+  { symbol: "PAKT", name: "Pakistan Tobacco Company Limited", sector: "Tobacco" },
+  { symbol: "PGLC", name: "Pak-Gulf Leasing Company Limited", sector: "Leasing Companies" },
+  { symbol: "PIBTL", name: "Pakistan International Bulk Terminal", sector: "Transport" },
+  { symbol: "PIOC", name: "Pioneer Cement Limited", sector: "Cement" },
+  { symbol: "PKGS", name: "Packages Limited", sector: "Paper, Board & Packaging" },
+  { symbol: "POL", name: "Pakistan Oilfields Limited", sector: "Oil & Gas Exploration Companies" },
+  { symbol: "POWER", name: "Power Cement Limited", sector: "Cement" },
+  { symbol: "PPL", name: "Pakistan Petroleum Limited", sector: "Oil & Gas Exploration Companies" },
+  { symbol: "PSEL", name: "Pakistan Services Limited", sector: "Miscellaneous" },
+  { symbol: "PSO", name: "Pakistan State Oil Company Limited", sector: "Oil & Gas Marketing Companies" },
+  { symbol: "PSX", name: "Pakistan Stock Exchange Limited", sector: "Inv. Banks / Inv. Cos. / Securities Cos." },
+  { symbol: "PTC", name: "Pakistan Telecommunication Company Ltd", sector: "Technology & Communication" },
+  { symbol: "SAZEW", name: "Sazgar Engineering Works Limited", sector: "Automobile Assembler" },
+  { symbol: "SCBPL", name: "Standard Chartered Bank (Pak) Ltd", sector: "Commercial Banks" },
+  { symbol: "SEARL", name: "The Searle Company Limited", sector: "Pharmaceuticals" },
+  { symbol: "SHFA", name: "Shifa International Hospitals Limited", sector: "Miscellaneous" },
+  { symbol: "SNGP", name: "Sui Northern Gas Pipelines Limited", sector: "Oil & Gas Marketing Companies" },
+  { symbol: "SRVI", name: "Service Industries Limited", sector: "Leather & Tanneries" },
+  { symbol: "SSGC", name: "Sui Southern Gas Company Limited", sector: "Oil & Gas Marketing Companies" },
+  { symbol: "SSOM", name: "S.S.Oil Mills Limited", sector: "Vanaspati & Allied Industries" },
+  { symbol: "SYS", name: "Systems Limited", sector: "Technology & Communication" },
+  { symbol: "TGL", name: "Tariq Glass Industries Limited", sector: "Glass & Ceramics" },
+  { symbol: "THALL", name: "Thal Limited", sector: "Automobile Parts & Accessories" },
+  { symbol: "THCCL", name: "Thatta Cement Company Limited", sector: "Cement" },
+  { symbol: "TPLRF1", name: "TPL REIT Fund I", sector: "Real Estate Investment Trust" },
+  { symbol: "TRG", name: "TRG Pakistan Limited", sector: "Technology & Communication" },
+  { symbol: "UBL", name: "United Bank Limited", sector: "Commercial Banks" },
+  { symbol: "UPFL", name: "Unilever Pakistan Foods Limited", sector: "Food & Personal Care Products" },
+  { symbol: "YOUW", name: "Yousaf Weaving Mills Limited", sector: "Textile Weaving" }
+];
+
+// packages/shared/src/instruments.ts
+var CRYPTO_PRECISION = {
+  // base: [pricePrecision, qtyStep decimals]
+  BTC: [2, 5],
+  ETH: [2, 4],
+  SOL: [2, 3],
+  BNB: [2, 3],
+  XRP: [4, 1],
+  DOGE: [5, 0],
+  ADA: [4, 1],
+  PAXG: [2, 4]
+};
+function cryptoInstrument(base, quote = "USDT", name, pricePrecision) {
+  const [pp, qd] = CRYPTO_PRECISION[base] ?? [pricePrecision ?? 4, 2];
+  const prec = pricePrecision ?? pp;
+  return {
+    symbol: `${base}${quote}`,
+    display: `${base}/${quote}`,
+    name: name ?? base,
+    market: "crypto",
+    base,
+    quote,
+    pricePrecision: prec,
+    tickSize: 10 ** -prec,
+    qtyStep: 10 ** -qd,
+    minQty: 10 ** -qd,
+    lotSize: 1,
+    maxLeverage: 125,
+    defaultSpread: 10 ** -prec,
+    makerFee: 2e-4,
+    takerFee: 5e-4,
+    swapLong: 0,
+    swapShort: 0,
+    financing: "none",
+    // live OKX funding applied at runtime for leveraged positions
+    session: "crypto",
+    sources: {
+      binance: `${base}${quote}`,
+      bybit: `${base}${quote}`,
+      okx: `${base}-${quote}`,
+      tradingview: `BINANCE:${base}${quote}`
+    }
+  };
+}
+var FX_SPREAD = {
+  EURUSD: 1e-4,
+  GBPUSD: 14e-5,
+  USDJPY: 0.012,
+  AUDUSD: 12e-5,
+  USDCAD: 16e-5,
+  USDCHF: 15e-5,
+  NZDUSD: 18e-5,
+  EURGBP: 15e-5,
+  EURJPY: 0.018,
+  GBPJPY: 0.025,
+  XAUUSD: 0.3,
+  XAGUSD: 0.03
+};
+var FX_CURRENCIES = ["USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD", "XAU", "XAG", "PKR", "CNH", "SGD", "HKD", "SEK", "NOK", "MXN", "ZAR", "TRY"];
+function forexInstrument(base, quote, name) {
+  const symbol2 = `${base}${quote}`;
+  const isMetal = base === "XAU" || base === "XAG";
+  const jpy = quote === "JPY";
+  const pricePrecision = base === "XAU" ? 2 : base === "XAG" ? 3 : jpy ? 3 : 5;
+  const pipSize = base === "XAU" ? 0.1 : base === "XAG" ? 0.01 : jpy ? 0.01 : 1e-4;
+  const lotSize = base === "XAU" ? 100 : base === "XAG" ? 5e3 : 1e5;
+  const yahoo = base === "XAU" ? "GC=F" : base === "XAG" ? "SI=F" : `${symbol2}=X`;
+  return {
+    symbol: symbol2,
+    display: `${base}/${quote}`,
+    name: name ?? (isMetal ? base === "XAU" ? "Gold" : "Silver" : `${base}/${quote}`),
+    market: "forex",
+    base,
+    quote,
+    pricePrecision,
+    tickSize: 10 ** -pricePrecision,
+    qtyStep: lotSize / 100,
+    // micro lot
+    minQty: lotSize / 100,
+    lotSize,
+    pipSize,
+    maxLeverage: isMetal ? 1e3 : 2e3,
+    defaultSpread: FX_SPREAD[symbol2] ?? (jpy ? 0.02 : 2e-4),
+    makerFee: 0,
+    takerFee: 0,
+    swapLong: 0,
+    swapShort: 0,
+    financing: "none",
+    // live OANDA swap (currencies) / OKX funding (metals) applied at runtime
+    session: "forex",
+    // TradingView: OANDA spot metals and FX (FXCM) currencies stream in real time without an account
+    sources: { yahoo, oanda: `${base}_${quote}`, tradingview: isMetal ? `OANDA:${symbol2}` : `FX:${symbol2}`, ...isMetal ? { okx: `${base}-USDT-SWAP` } : {} }
+  };
+}
+function stockInstrument(symbol2, name, spread = 0.01) {
+  return {
+    symbol: symbol2,
+    display: symbol2,
+    name: name ?? symbol2,
+    market: "stock",
+    base: symbol2,
+    quote: "USD",
+    pricePrecision: 2,
+    tickSize: 0.01,
+    qtyStep: 1e-3,
+    // fractional shares
+    minQty: 1e-3,
+    lotSize: 1,
+    maxLeverage: 4,
+    defaultSpread: spread,
+    makerFee: 0,
+    takerFee: 0,
+    commissionPerShare: 0,
+    minCommission: 0,
+    // Alpaca published fee schedule (docs.alpaca.markets "Margin and Short Selling", checked 2026-11-25):
+    // 6.50%/yr on the borrowed portion (non-elite, accrued /360); easy-to-borrow shorts carry no borrow fee.
+    swapLong: -0.065,
+    swapShort: 0,
+    financing: "margin",
+    financingSource: "Alpaca published schedule (6.50% margin, ETB shorts $0)",
+    session: "us_equity",
+    sources: { yahoo: symbol2, alpaca: symbol2 }
+  };
+}
+function psxStockInstrument(symbol2, name) {
+  return {
+    symbol: symbol2,
+    display: symbol2,
+    name,
+    market: "stock",
+    base: symbol2,
+    quote: "PKR",
+    pricePrecision: 2,
+    tickSize: 0.01,
+    qtyStep: 1,
+    minQty: 1,
+    lotSize: 1,
+    maxLeverage: 1,
+    // PSX names are thin; the tick is 0.01 but a realistic fill concedes more than that.
+    defaultSpread: 0.05,
+    makerFee: 0,
+    takerFee: 0,
+    commissionPerShare: 0,
+    minCommission: 0,
+    swapLong: 0,
+    swapShort: 0,
+    financing: "none",
+    financingSource: "PSX cash market \u2014 no overnight financing",
+    session: "psx",
+    sources: { yahoo: `${symbol2}.KA` }
+  };
+}
+var COMMODITY_SPECS = [
+  { symbol: "USOIL", tv: "TVC:USOIL", okx: "CL-USDT-SWAP", name: "Crude Oil WTI", yahoo: "CL=F", unit: "barrel", lot: 1e3, quote: "USD", precision: 2, tick: 0.01, spread: 0.03, session: "cme", maxLeverage: 100 },
+  { symbol: "UKOIL", tv: "TVC:UKOIL", okx: "BZ-USDT-SWAP", name: "Crude Oil Brent", yahoo: "BZ=F", unit: "barrel", lot: 1e3, quote: "USD", precision: 2, tick: 0.01, spread: 0.04, session: "cme", maxLeverage: 100 },
+  { symbol: "NATGAS", tv: "OANDA:NATGASUSD", okx: "NG-USDT-SWAP", name: "Natural Gas", yahoo: "NG=F", unit: "MMBtu", lot: 1e4, quote: "USD", precision: 3, tick: 1e-3, spread: 5e-3, session: "cme", maxLeverage: 50 },
+  { symbol: "COPPER", tv: "OANDA:XCUUSD", okx: "XCU-USDT-SWAP", name: "Copper", yahoo: "HG=F", unit: "lb", lot: 25e3, quote: "USD", precision: 4, tick: 5e-4, spread: 2e-3, session: "cme", maxLeverage: 50 },
+  { symbol: "XPTUSD", tv: "OANDA:XPTUSD", okx: "XPT-USDT-SWAP", name: "Platinum", yahoo: "PL=F", unit: "oz", lot: 50, quote: "USD", precision: 2, tick: 0.1, spread: 1.5, session: "cme", maxLeverage: 100 },
+  { symbol: "XPDUSD", tv: "OANDA:XPDUSD", okx: "XPD-USDT-SWAP", name: "Palladium", yahoo: "PA=F", unit: "oz", lot: 100, quote: "USD", precision: 2, tick: 0.1, spread: 3, session: "cme", maxLeverage: 50 },
+  { symbol: "CORN", tv: "OANDA:CORNUSD", name: "Corn", yahoo: "ZC=F", unit: "bushel", lot: 5e3, quote: "USX", precision: 2, tick: 0.25, spread: 0.5, session: "cbot_grains", maxLeverage: 20 },
+  { symbol: "WHEAT", tv: "OANDA:WHEATUSD", name: "Wheat", yahoo: "ZW=F", unit: "bushel", lot: 5e3, quote: "USX", precision: 2, tick: 0.25, spread: 0.75, session: "cbot_grains", maxLeverage: 20 },
+  { symbol: "SOYBEAN", tv: "OANDA:SOYBNUSD", name: "Soybeans", yahoo: "ZS=F", unit: "bushel", lot: 5e3, quote: "USX", precision: 2, tick: 0.25, spread: 0.75, session: "cbot_grains", maxLeverage: 20 },
+  { symbol: "COFFEE", tv: "CAPITALCOM:COFFEE", name: "Coffee (Arabica)", yahoo: "KC=F", unit: "lb", lot: 37500, quote: "USX", precision: 2, tick: 0.05, spread: 0.3, session: "ice_softs", maxLeverage: 20 },
+  { symbol: "SUGAR", tv: "OANDA:SUGARUSD", name: "Sugar #11", yahoo: "SB=F", unit: "lb", lot: 112e3, quote: "USX", precision: 2, tick: 0.01, spread: 0.03, session: "ice_softs", maxLeverage: 20 },
+  { symbol: "COCOA", tv: "CAPITALCOM:COCOA", name: "Cocoa", yahoo: "CC=F", unit: "tonne", lot: 10, quote: "USD", precision: 0, tick: 1, spread: 10, session: "ice_softs", maxLeverage: 20 }
+];
+function commodityInstrument(spec) {
+  return {
+    symbol: spec.symbol,
+    display: spec.symbol,
+    name: spec.name,
+    market: "commodity",
+    base: spec.unit,
+    quote: spec.quote,
+    pricePrecision: spec.precision,
+    tickSize: 10 ** -spec.precision,
+    qtyStep: spec.lot / 100,
+    minQty: spec.lot / 100,
+    lotSize: spec.lot,
+    pipSize: spec.tick,
+    maxLeverage: spec.maxLeverage,
+    defaultSpread: spec.spread,
+    makerFee: 0,
+    takerFee: 0,
+    swapLong: 0,
+    swapShort: 0,
+    financing: "none",
+    // live OKX funding applied at runtime where a perp exists
+    session: spec.session,
+    sources: { yahoo: spec.yahoo, tradingview: spec.tv, ...spec.okx ? { okx: spec.okx } : {} }
+  };
+}
+var CATALOG = [
+  cryptoInstrument("BTC", "USDT", "Bitcoin"),
+  cryptoInstrument("ETH", "USDT", "Ethereum"),
+  cryptoInstrument("SOL", "USDT", "Solana"),
+  cryptoInstrument("XRP", "USDT", "XRP"),
+  cryptoInstrument("BNB", "USDT", "BNB"),
+  cryptoInstrument("DOGE", "USDT", "Dogecoin"),
+  cryptoInstrument("ADA", "USDT", "Cardano"),
+  forexInstrument("EUR", "USD", "Euro / US Dollar"),
+  forexInstrument("GBP", "USD", "British Pound / US Dollar"),
+  forexInstrument("USD", "JPY", "US Dollar / Japanese Yen"),
+  forexInstrument("AUD", "USD", "Australian Dollar / US Dollar"),
+  forexInstrument("USD", "CAD", "US Dollar / Canadian Dollar"),
+  forexInstrument("USD", "CHF", "US Dollar / Swiss Franc"),
+  forexInstrument("NZD", "USD", "New Zealand Dollar / US Dollar"),
+  forexInstrument("EUR", "GBP", "Euro / British Pound"),
+  forexInstrument("EUR", "JPY", "Euro / Japanese Yen"),
+  forexInstrument("GBP", "JPY", "British Pound / Japanese Yen"),
+  forexInstrument("XAU", "USD", "Gold"),
+  forexInstrument("XAG", "USD", "Silver"),
+  ...COMMODITY_SPECS.map(commodityInstrument),
+  stockInstrument("SPY", "S&P 500 ETF"),
+  stockInstrument("QQQ", "Nasdaq 100 ETF"),
+  stockInstrument("AAPL", "Apple"),
+  stockInstrument("NVDA", "Nvidia"),
+  stockInstrument("TSLA", "Tesla", 0.02),
+  stockInstrument("MSFT", "Microsoft"),
+  stockInstrument("AMZN", "Amazon"),
+  stockInstrument("META", "Meta Platforms"),
+  stockInstrument("GOOGL", "Alphabet"),
+  stockInstrument("GME", "GameStop"),
+  // PSX (Pakistan) — PKR, cash only. Liquid names only: thin PSX books make paper fills
+  // look far better than a real one would.
+  psxStockInstrument("OGDC", "Oil & Gas Development Co"),
+  psxStockInstrument("PPL", "Pakistan Petroleum"),
+  psxStockInstrument("PSO", "Pakistan State Oil"),
+  psxStockInstrument("LUCK", "Lucky Cement"),
+  psxStockInstrument("HBL", "Habib Bank"),
+  psxStockInstrument("MEBL", "Meezan Bank"),
+  psxStockInstrument("ENGRO", "Engro Corp"),
+  psxStockInstrument("SYS", "Systems Ltd"),
+  // the rest of the KSE-100 (names and sectors from the PSX data portal)
+  ...KSE100.filter((k) => !["OGDC", "PPL", "PSO", "LUCK", "HBL", "MEBL", "ENGRO", "SYS"].includes(k.symbol)).map((k) => ({ ...psxStockInstrument(k.symbol, k.name), sector: k.sector }))
+];
+var bySymbol = new Map(CATALOG.map((i) => [i.symbol, i]));
+function resolveInstrument(raw) {
+  const symbol2 = raw.toUpperCase().replace(/[^A-Z0-9.]/g, "");
+  const known = bySymbol.get(symbol2);
+  if (known) return known;
+  const fut = raw.toUpperCase().trim();
+  if (fut.endsWith("=F")) {
+    const hit = CATALOG.find((i) => i.sources.yahoo === fut);
+    if (hit) return hit;
+  }
+  if (symbol2.endsWith(".KA") && symbol2.length > 3) {
+    const base = symbol2.slice(0, -3);
+    const inst2 = psxStockInstrument(base, base);
+    bySymbol.set(symbol2, inst2);
+    bySymbol.set(base, inst2);
+    return inst2;
+  }
+  for (const q of ["USDT", "USDC", "FDUSD"]) {
+    if (symbol2.endsWith(q) && symbol2.length > q.length + 1) {
+      const inst2 = cryptoInstrument(symbol2.slice(0, -q.length), q);
+      bySymbol.set(symbol2, inst2);
+      return inst2;
+    }
+  }
+  if (symbol2.length === 6 && FX_CURRENCIES.includes(symbol2.slice(0, 3)) && FX_CURRENCIES.includes(symbol2.slice(3))) {
+    const inst2 = forexInstrument(symbol2.slice(0, 3), symbol2.slice(3));
+    bySymbol.set(symbol2, inst2);
+    return inst2;
+  }
+  const inst = stockInstrument(symbol2);
+  bySymbol.set(symbol2, inst);
+  return inst;
+}
+
+// packages/shared/src/timeframes.ts
+var WEEK_OFFSET = 4 * 86400;
+
+// packages/shared/src/time.ts
+var fmtCache = /* @__PURE__ */ new Map();
+function fmt(tz) {
+  let f = fmtCache.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      weekday: "short"
+    });
+    fmtCache.set(tz, f);
+  }
+  return f;
+}
+var WD = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+var PSX_HOLIDAYS = /* @__PURE__ */ new Set([
+  "2026-02-05",
+  // Kashmir Day
+  "2026-03-20",
+  // Juma-tul-Wida
+  "2026-03-23",
+  // Eid-ul-Fitr / Pakistan Day
+  "2026-05-01",
+  // Labour Day
+  "2026-05-26",
+  // Eid-ul-Azha
+  "2026-05-27",
+  // Eid-ul-Azha
+  "2026-05-28",
+  // Eid-ul-Azha / Youm-e-Takbeer
+  "2026-06-25",
+  // Ashura
+  "2026-06-26",
+  // Ashura
+  "2026-08-14",
+  // Independence Day
+  "2026-08-26",
+  // Eid Milad-un-Nabi
+  "2026-11-09",
+  // Iqbal Day
+  "2026-12-25",
+  // Quaid Day
+  "2027-02-05",
+  // Kashmir Day (Fri)
+  "2027-03-05",
+  // Juma-tul-Wida (estimate)
+  "2027-03-10",
+  // Eid-ul-Fitr (estimate)
+  "2027-03-11",
+  // Eid-ul-Fitr (estimate)
+  "2027-03-12",
+  // Eid-ul-Fitr (estimate)
+  "2027-03-23",
+  // Pakistan Day (Tue)
+  "2027-05-17",
+  // Eid-ul-Azha (estimate)
+  "2027-05-18",
+  // Eid-ul-Azha (estimate)
+  "2027-05-19",
+  // Eid-ul-Azha (estimate)
+  "2027-05-28",
+  // Youm-e-Takbeer (Fri)
+  "2027-06-15",
+  // Ashura (estimate)
+  "2027-06-16",
+  // Ashura (estimate)
+  "2027-11-09"
+  // Iqbal Day (Tue)
+]);
+var PSX_RAMADAN = [
+  { from: "2026-02-19", to: "2026-03-20" },
+  { from: "2027-02-08", to: "2027-03-09", estimated: true }
+];
+function isPsxRamadan(date7) {
+  return PSX_RAMADAN.some((r) => date7 >= r.from && date7 <= r.to);
+}
+function zonedParts(tSec, tz) {
+  const parts = fmt(tz).formatToParts(new Date(Math.floor(tSec) * 1e3));
+  const get = (type) => parts.find((p) => p.type === type)?.value ?? "0";
+  return {
+    year: Number(get("year")),
+    month: Number(get("month")),
+    day: Number(get("day")),
+    hour: Number(get("hour")) % 24,
+    minute: Number(get("minute")),
+    second: Number(get("second")),
+    weekday: WD[get("weekday")] ?? 0
+  };
+}
+var NY = "America/New_York";
+var CHI = "America/Chicago";
+var KHI = "Asia/Karachi";
+var US_HOLIDAYS = /* @__PURE__ */ new Set([
+  "2024-01-01",
+  "2024-01-15",
+  "2024-02-19",
+  "2024-03-29",
+  "2024-05-27",
+  "2024-06-19",
+  "2024-07-04",
+  "2024-09-02",
+  "2024-11-28",
+  "2024-12-25",
+  "2025-01-01",
+  "2025-01-09",
+  "2025-01-20",
+  "2025-02-17",
+  "2025-04-18",
+  "2025-05-26",
+  "2025-06-19",
+  "2025-07-04",
+  "2025-09-01",
+  "2025-11-27",
+  "2025-12-25",
+  "2026-01-01",
+  "2026-01-19",
+  "2026-02-16",
+  "2026-04-03",
+  "2026-05-25",
+  "2026-06-19",
+  "2026-07-03",
+  "2026-09-07",
+  "2026-11-26",
+  "2026-12-25",
+  "2027-01-01",
+  "2027-01-18",
+  "2027-02-15",
+  "2027-03-26",
+  "2027-05-31",
+  "2027-06-18",
+  "2027-07-05",
+  "2027-09-06",
+  "2027-11-25",
+  "2027-12-24"
+]);
+function ymd(p) {
+  return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+}
+function marketPhase(session, tSec) {
+  if (session === "crypto") return "open";
+  const p = zonedParts(tSec, NY);
+  const mins = p.hour * 60 + p.minute;
+  if (session === "forex") {
+    if (p.weekday === 6) return "closed";
+    if (p.weekday === 5 && mins >= 17 * 60) return "closed";
+    if (p.weekday === 0 && mins < 17 * 60) return "closed";
+    return "open";
+  }
+  if (session === "cme") {
+    if (US_HOLIDAYS.has(ymd(p))) return "closed";
+    if (p.weekday === 6) return "closed";
+    if (p.weekday === 5 && mins >= 17 * 60) return "closed";
+    if (p.weekday === 0 && mins < 18 * 60) return "closed";
+    if (mins >= 17 * 60 && mins < 18 * 60) return "closed";
+    return "open";
+  }
+  if (session === "cbot_grains") {
+    const c = zonedParts(tSec, CHI);
+    const m = c.hour * 60 + c.minute;
+    if (US_HOLIDAYS.has(ymd(c))) return "closed";
+    const weekday = c.weekday >= 1 && c.weekday <= 5;
+    if (weekday && (m < 7 * 60 + 45 || m >= 8 * 60 + 30 && m < 13 * 60 + 20)) return "open";
+    if (c.weekday >= 0 && c.weekday <= 4 && m >= 19 * 60) return "open";
+    return "closed";
+  }
+  if (session === "ice_softs") {
+    if (p.weekday === 0 || p.weekday === 6 || US_HOLIDAYS.has(ymd(p))) return "closed";
+    return mins >= 4 * 60 + 15 && mins < 13 * 60 + 30 ? "open" : "closed";
+  }
+  if (session === "psx") {
+    const k = zonedParts(tSec, KHI);
+    if (k.weekday === 0 || k.weekday === 6 || PSX_HOLIDAYS.has(ymd(k))) return "closed";
+    const km = k.hour * 60 + k.minute;
+    const at = (h, m) => h * 60 + m;
+    if (isPsxRamadan(ymd(k))) {
+      if (km >= at(9, 17) && km < (k.weekday === 5 ? at(12, 30) : at(13, 30))) return "open";
+      if (km >= at(9, 0) && km < at(9, 17)) return "pre";
+      return "closed";
+    }
+    if (k.weekday === 5) {
+      if (km >= at(9, 17) && km < at(12, 0) || km >= at(14, 32) && km < at(16, 30)) return "open";
+      if (km >= at(9, 0) && km < at(9, 17) || km >= at(14, 15) && km < at(14, 32)) return "pre";
+      return "closed";
+    }
+    if (km >= at(9, 32) && km < at(15, 30)) return "open";
+    if (km >= at(9, 15) && km < at(9, 32)) return "pre";
+    return "closed";
+  }
+  if (p.weekday === 0 || p.weekday === 6 || US_HOLIDAYS.has(ymd(p))) return "closed";
+  if (mins >= 9 * 60 + 30 && mins < 16 * 60) return "open";
+  if (mins >= 4 * 60 && mins < 9 * 60 + 30) return "pre";
+  if (mins >= 16 * 60 && mins < 20 * 60) return "post";
+  return "closed";
+}
+function isMarketOpen(session, tSec) {
+  return marketPhase(session, tSec) === "open";
+}
+
+// packages/shared/src/desk-claims.ts
+var MONTH = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+var DATE_RE = new RegExp(`\\b(${MONTH})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?!\\d)(?:\\s*,?\\s*(20\\d{2}))?`, "gi");
+
+// packages/shared/src/options.ts
+var SQRT2PI = Math.sqrt(2 * Math.PI);
+var YEAR_SEC = 365 * 86400;
+
+// packages/shared/src/option-risk.ts
+var DAY_T = 1 / 365;
+
+// packages/shared/src/taxlots.ts
+var DAY = 86400;
+var WASH_WINDOW = 30 * DAY;
+
 // apps/mcp/node_modules/zod/v4/classic/external.js
 var external_exports = {};
 __export(external_exports, {
@@ -34910,45 +35506,45 @@ var PATTERN_IS_COMPLETE = /* @__PURE__ */ new Set([
   "xid"
 ]);
 function generateStringFormatCheck(doc, ctx, def, accessor, needsValue = true) {
-  const fmt = def.format;
-  if (fmt === "base64") {
+  const fmt2 = def.format;
+  if (fmt2 === "base64") {
     const validator = addConstant(ctx, isValidBase642);
     doc.write(`if (!${validator}(${accessor})) return INVALID;`);
     return accessor;
   }
-  if (fmt === "base64url") {
+  if (fmt2 === "base64url") {
     const validator = addConstant(ctx, isValidBase64URL2);
     doc.write(`if (!${validator}(${accessor})) return INVALID;`);
     return accessor;
   }
-  if (fmt === "jwt") {
+  if (fmt2 === "jwt") {
     const validator = addConstant(ctx, isValidJWT3);
     const alg = addConstant(ctx, def.alg ?? null);
     doc.write(`if (!${validator}(${accessor}, ${alg})) return INVALID;`);
     return accessor;
   }
-  if (fmt === "ipv6") {
+  if (fmt2 === "ipv6") {
     const validator = addConstant(ctx, isValidIPv6);
     doc.write(`if (!${validator}(${accessor})) return INVALID;`);
     return accessor;
   }
-  if (fmt === "cidrv6") {
+  if (fmt2 === "cidrv6") {
     const validator = addConstant(ctx, isValidCIDRv6);
     doc.write(`if (!${validator}(${accessor})) return INVALID;`);
     return accessor;
   }
-  if (fmt === "credit_card") {
+  if (fmt2 === "credit_card") {
     const validator = addConstant(ctx, isValidCreditCard);
     doc.write(`if (!${validator}(${accessor})) return INVALID;`);
     return accessor;
   }
-  if (fmt === "iban") {
+  if (fmt2 === "iban") {
     const validator = addConstant(ctx, isValidIBAN);
     doc.write(`if (!${validator}(${accessor})) return INVALID;`);
     return accessor;
   }
   const formatDef = def;
-  if (fmt === "url" || fmt === "httpurl" || formatDef.normalize || formatDef.hostname !== void 0 || formatDef.protocol !== void 0) {
+  if (fmt2 === "url" || fmt2 === "httpurl" || formatDef.normalize || formatDef.hostname !== void 0 || formatDef.protocol !== void 0) {
     const parseConst = addConstant(ctx, validateURL);
     const defConst = addConstant(ctx, def);
     const trimVar = newVar(ctx);
@@ -34974,12 +35570,12 @@ function generateStringFormatCheck(doc, ctx, def, accessor, needsValue = true) {
   const customFn = def.fn;
   if (customFn) {
     if (isAsyncFunction(customFn))
-      throw new ZodCompileUnsupportedError(`async string format ${fmt}`);
+      throw new ZodCompileUnsupportedError(`async string format ${fmt2}`);
     const fnConst = addConstant(ctx, customFn);
     doc.write(`if (!${fnConst}(${accessor})) return INVALID;`);
     return accessor;
   }
-  if (PATTERN_IS_COMPLETE.has(fmt) && def.pattern) {
+  if (PATTERN_IS_COMPLETE.has(fmt2) && def.pattern) {
     const patternConst = addConstant(ctx, def.pattern);
     doc.write(`${patternConst}.lastIndex = 0;`);
     doc.write(`if (!${patternConst}.test(${accessor})) return INVALID;`);
@@ -41231,6 +41827,8 @@ function provenance(endpoint, data, nowSec = Date.now() / 1e3) {
   const synth = /* @__PURE__ */ new Set();
   const delayed = /* @__PURE__ */ new Map();
   const stale = /* @__PURE__ */ new Map();
+  const closed = /* @__PURE__ */ new Set();
+  const wide = /* @__PURE__ */ new Set();
   const warnings = /* @__PURE__ */ new Set();
   const assumptions = /* @__PURE__ */ new Set();
   const unavailable = /* @__PURE__ */ new Set();
@@ -41250,6 +41848,20 @@ function provenance(endpoint, data, nowSec = Date.now() / 1e3) {
       const sym = typeof o.symbol === "string" ? o.symbol : typeof parent?.symbol === "string" ? parent.symbol : void 0;
       if (sym && (o.synthSpread === true || o.syntheticSpread === true || o.synthetic === true)) synth.add(sym);
       if (sym && typeof o.delayedSec === "number" && o.delayedSec > 0) delayed.set(sym, o.delayedSec);
+      const own2 = typeof o.symbol === "string" ? o.symbol : void 0;
+      if (own2 && (o.closedMarket === true || o.wideSpread === true)) {
+        const why = [];
+        if (o.closedMarket === true) {
+          closed.add(own2);
+          why.push("session closed");
+        }
+        if (o.wideSpread === true) {
+          wide.add(own2);
+          const bp = typeof o.spreadBp === "number" && Number.isFinite(o.spreadBp) ? ` ${Math.round(o.spreadBp)}bp` : "";
+          why.push(`wide spread${bp}`);
+        }
+        warnings.add(`${own2}: not a tradable price (${why.join(", ")})`);
+      }
       const priced = ["bid", "last", "price", "mid", "value"].some((k) => typeof o[k] === "number") && !("side" in o) && !("fee" in o);
       const qsym = sym ?? (typeof o.key === "string" ? o.key : void 0);
       if (qsym && priced && typeof o.ageSec === "number" && o.ageSec > STALE_SEC) stale.set(qsym, Math.round(o.ageSec));
@@ -41298,6 +41910,8 @@ function provenance(endpoint, data, nowSec = Date.now() / 1e3) {
     syntheticSpread: [...synth],
     delayed: [...delayed].map(([symbol2, sec]) => ({ symbol: symbol2, sec })),
     stale: [...stale].map(([symbol2, ageSec]) => ({ symbol: symbol2, ageSec })),
+    ...closed.size ? { closedMarket: [...closed] } : {},
+    ...wide.size ? { wideSpread: [...wide] } : {},
     warnings: [...warnings].slice(0, 50),
     ...assumptions.size ? { assumptions: [...assumptions].slice(0, 20) } : {},
     ...unavailable.size ? { unavailable: [...unavailable].slice(0, 30) } : {},
@@ -41346,6 +41960,24 @@ function envelope(endpoint, data, opts = {}) {
 }
 
 // apps/mcp/src/tools.ts
+var FX_MAJORS = /* @__PURE__ */ new Set(["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "NZDUSD"]);
+function annotateQuote(q, now) {
+  const bid = Number(q.bid);
+  const ask = Number(q.ask);
+  const mid = (bid + ask) / 2;
+  const spreadBp = bid > 0 && Number.isFinite(mid) && mid > 0 ? (ask - bid) / mid * 1e4 : null;
+  let closedMarket = false;
+  let wideSpread = false;
+  try {
+    const inst = resolveInstrument(String(q.symbol ?? ""));
+    closedMarket = !isMarketOpen(inst.session, now);
+    const equity = inst.market === "stock" && inst.session === "us_equity";
+    const major = FX_MAJORS.has(inst.symbol);
+    wideSpread = spreadBp != null && (equity && spreadBp > 100 || major && spreadBp > 30);
+  } catch {
+  }
+  return { ...q, mid, spreadBp, ageSec: Math.round(now - (q.time ?? now)), closedMarket, wideSpread };
+}
 var isOptionSymbol = (s) => /^[A-Z]+-\d{1,2}[A-Z]{3}\d{2}-[\d.]+-[CP]$/i.test(s) || /^[A-Z.]{1,6}\d{6}[CP]\d{8}$/i.test(s);
 var text = (obj) => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj) }] });
 var fail = (msg) => ({ content: [{ type: "text", text: msg }], isError: true });
@@ -41373,7 +42005,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   tool("alerts_list", "List persistent price alerts and their status.", {}, RO, async () => text(envelope("GET /api/price-alerts", await api.get("price-alerts"))));
   tool("alerts_set", "Set a one-shot price crossing alert.", { symbol: external_exports.string(), price: external_exports.number().positive(), direction: external_exports.enum(["up", "down"]) }, { readOnlyHint: false }, async (a) => text(envelope("POST /api/price-alerts", await api.post("price-alerts", a))));
   tool("alerts_delete", "Delete a price alert.", { id: external_exports.string() }, { readOnlyHint: false }, async ({ id }) => text(envelope("DELETE /api/price-alerts", await api.del(`price-alerts/${encodeURIComponent(id)}`))));
-  tool("market_events", "Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends and Deribit crypto expiries; defaults to the active book and next 14 days. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Check coverage, asOf, estimated and warnings.", { from: external_exports.string().optional().describe("YYYY-MM-DD or unix seconds"), to: external_exports.string().optional(), symbols: external_exports.array(external_exports.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
+  tool("market_events", "Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends and Deribit crypto expiries; defaults to the active book and next 14 days. Each event has iso (UTC), local (wall clock in its own timezone, e.g. 2026-12-09 14:00 America/New_York) and inDays. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Check coverage, asOf, estimated and warnings.", { from: external_exports.string().optional().describe("YYYY-MM-DD or unix seconds"), to: external_exports.string().optional(), symbols: external_exports.array(external_exports.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
     const result = await api.get("events", { from, to, symbols: symbols ? symbols.join(",") || "," : void 0, accountId });
     return text(envelope("GET /api/events", result));
   });
@@ -41394,14 +42026,14 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   });
   tool(
     "market_quotes",
-    "Live bid/ask quotes with source, spread in bp and age in seconds. Omit symbols for every streamed symbol.",
+    "Live bid/ask quotes with source, spread in bp and age in seconds. closedMarket is set when that instrument's session is not in its regular open (pre-market, after-hours, or shut). wideSpread is set when an equity or ETF spread is over 100bp, or a major FX pair (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD) is over 30bp. Either flag means the quote is not a tradable price. Omit symbols for every streamed symbol.",
     { symbols: external_exports.array(external_exports.string()).optional().describe('e.g. ["BTCUSDT","EURUSD","SPY","XAUUSD"]') },
     RO,
     async ({ symbols }) => {
       const all = await api.get("quotes");
       const want = symbols?.map((s) => s.toUpperCase().replace(/[/\s]/g, ""));
       const now = Date.now() / 1e3;
-      const rows = all.filter((q) => !want || want.includes(q.symbol)).map((q) => ({ ...q, mid: (q.bid + q.ask) / 2, spreadBp: q.bid > 0 ? (q.ask - q.bid) / ((q.bid + q.ask) / 2) * 1e4 : null, ageSec: Math.round(now - q.time) }));
+      const rows = all.filter((q) => !want || want.includes(q.symbol)).map((q) => annotateQuote(q, now));
       const missing = want?.filter((s) => !rows.some((r) => r.symbol === s)) ?? [];
       return text(envelope("GET /api/quotes", rows, { notes: missing.length ? [`Not streaming yet: ${missing.join(", ")}. Use market_bars or add them to the watchlist.`] : void 0 }));
     }
@@ -41516,7 +42148,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   );
   tool(
     "deriv_payoff",
-    'Payoff and greeks of a multi-leg structure at expiry and on a chosen date (`greeks` are as of now; with `days`, the curve and `greeksAtHorizon` are at that date). Legs like "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C, long 0.5 BTCUSDT".',
+    "Payoff and greeks of a multi-leg structure at expiry and on a chosen date (`greeks` are as of now; with `days`, the curve and `greeksAtHorizon` are at that date). greeks.value is the structure's current mark in USD. greeks.pnl is that mark minus the entry premium, in USD. greeks.valuePerUnit is each leg's model price per share or coin, before the contract multiplier. Legs like \"long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C, long 0.5 BTCUSDT\".",
     { legs: external_exports.string(), iv: external_exports.number().optional().describe("override IV (fraction)"), days: external_exports.number().optional().describe("evaluate N days from now"), range: external_exports.number().optional().describe("price range \xB1 fraction"), spot: external_exports.number().optional() },
     RO,
     async (a) => text(envelope("POST /api/options/payoff", await api.post("options/payoff", a), { max: 150 }))
@@ -41905,7 +42537,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   );
   tool(
     "desk_snapshot",
-    "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record.",
+    "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).",
     { fresh: external_exports.boolean().default(false) },
     RO,
     async ({ fresh }) => text(envelope("GET /api/desk", await api.get("desk", { fresh: fresh ? 1 : void 0 }, 12e4)))
