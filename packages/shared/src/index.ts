@@ -25,3 +25,4 @@ export * from './options.ts';
 export * from './american.ts';
 export * from './varbacktest.ts';
 export * from './option-risk.ts';
+export * from './overfit.ts';
