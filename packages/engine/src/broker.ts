@@ -379,7 +379,12 @@ export class Broker {
         this.emit({ type: 'trade', trade: tr });
       }
     }
-    if (patch.price !== undefined) o.price = patch.price;
+    if (patch.price !== undefined && patch.price !== o.price) {
+      o.price = patch.price;
+      // a new price is a new place at the back of a different queue
+      o.queueAhead = undefined;
+      o.queueTraded = undefined;
+    }
     if (patch.stopPrice !== undefined) o.stopPrice = patch.stopPrice;
     if (patch.trailAmount !== undefined) o.trailAmount = patch.trailAmount;
     if (patch.trailPercent !== undefined) o.trailPercent = patch.trailPercent;
@@ -526,6 +531,24 @@ export class Broker {
         return this.fill(o, this.withSlippage(inst, q, o, px), 'taker');
       case 'limit': {
         const lim = o.price!;
+        // tick replay with the queue model: real prints decide, not the synthetic bid/ask
+        const queue = this.account.settings.queue;
+        if (queue && q.tradeQty !== undefined && kind === 'path' && !o.marketable) {
+          // the queue ahead is fixed when the order starts resting: what sits at a level then is ahead of it
+          if (o.queueAhead === undefined) {
+            o.queueAhead = Math.max(0, queue.factor * (q.levelDepth ?? 0));
+            o.queueTraded = 0;
+          }
+          const half = (inst.tickSize || 1e-9) / 2;
+          const through = buy ? q.last < lim - half : q.last > lim + half;
+          if (through) return this.fill(o, lim, 'maker');
+          const atPrice = Math.abs(q.last - lim) <= half;
+          // only the opposite side consumes a resting order: sellers hitting bids fill a buy limit
+          if (!atPrice || q.aggressor !== (buy ? 'sell' : 'buy')) return;
+          o.queueTraded = (o.queueTraded ?? 0) + q.tradeQty;
+          if (o.queueTraded >= o.queueAhead + (o.qty - o.filledQty)) return this.fill(o, lim, 'maker');
+          return;
+        }
         const touched = buy ? q.ask <= lim : q.bid >= lim;
         if (!touched) return;
         // simulated path: with 'through', the bar must trade beyond the limit (queue position)

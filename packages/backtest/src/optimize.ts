@@ -8,6 +8,7 @@
  *   - plateau robustness: how the neighbouring parameter sets did (a lone spike is a curve-fit)
  *   - walk-forward: optimise on one window, trade the next unseen one, stitch only unseen results
  */
+import { type TrialStats, emptyStats, mergeStats, statsOf, statsVariance } from './trials.ts';
 import { type Candle, deflatedSharpe, expectedMaxSharpe, moments } from '@trader/shared';
 import { defaultParams, runBacktest, type RunOptions, warmupBars } from './engine.ts';
 import { type PortfolioOptions, type PortfolioResult, type PortfolioStrategy, runPortfolioBacktest } from './portfolio.ts';
@@ -113,6 +114,11 @@ export interface OptimizeOptions extends RunOptions {
   maxDrawdown?: number;
   onProgress?: (done: number, total: number) => void;
   seed?: number;
+  /**
+   * Trials already run on this same data (from the multiple-testing ledger). The deflation counts them too:
+   * the 50 sets you tried yesterday are part of the search that produced today's winner.
+   */
+  priorTrials?: TrialStats;
 }
 
 export interface OptimizeResult<R extends Scored = BacktestResult> {
@@ -129,6 +135,12 @@ export interface OptimizeResult<R extends Scored = BacktestResult> {
   /** mean score of the best set's grid neighbours ÷ best score (1 = flat plateau, ~0 = isolated spike) */
   plateau: number | null;
   verdict: string;
+  /** per-bar Sharpe statistics of this run's trials — what the ledger records */
+  trialStats: TrialStats;
+  /** trials from earlier runs on the same data that the deflation also counted */
+  priorTrials: number;
+  /** total N used by the Deflated Sharpe: prior + this run */
+  cumulativeTrials: number;
 }
 
 export function optimize(candles: Candle[], strategy: Strategy<any>, opts: OptimizeOptions): OptimizeResult {
@@ -145,7 +157,7 @@ export function optimizePortfolio(data: Record<string, Candle[]>, strategy: Port
   return search((p, fast) => runPortfolioBacktest(data, strategy, { ...opts, onProgress: undefined, params: p, config: { ...opts.config, fast: fast || opts.config?.fast } }), { ...opts, space });
 }
 
-type SearchOptions = Pick<OptimizeOptions, 'objective' | 'minTrades' | 'maxTrials' | 'maxDrawdown' | 'onProgress' | 'seed'> & { space: SearchSpace };
+type SearchOptions = Pick<OptimizeOptions, 'objective' | 'minTrades' | 'maxTrials' | 'maxDrawdown' | 'onProgress' | 'seed' | 'priorTrials'> & { space: SearchSpace };
 
 /** The search itself, independent of what is being backtested. */
 function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: SearchOptions): OptimizeResult<R> {
@@ -196,16 +208,23 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
   let dsr: number | null = null;
   let luck = 0;
   let plateau: number | null = null;
+  const active = trials.filter((t) => t.trades > 0 && Number.isFinite(t.srBar));
+  const trialStats = statsOf(active.map((t) => t.srBar));
+  const prior = opts.priorTrials && opts.priorTrials.n > 0 ? opts.priorTrials : undefined;
+  const N = trials.length + (prior?.n ?? 0);
   if (best) {
     bestResult = run(best.params, false);
-    const srVar = moments(trials.filter((t) => t.trades > 0).map((t) => t.srBar)).std ** 2;
+    // variance of trial Sharpes across every trial on this data, this run's and earlier runs'
+    const srVar = (prior ? statsVariance(mergeStats(prior, trialStats)) : null) ?? moments(active.map((t) => t.srBar)).std ** 2;
     const eq = bestResult.equity.map((e) => e.equity);
     const rets = eq.slice(1).map((e, i) => (eq[i] > 0 ? e / eq[i] - 1 : 0));
-    dsr = deflatedSharpe(rets, trials.length, srVar);
-    luck = expectedMaxSharpe(trials.length, srVar) * Math.sqrt(bestResult.metrics.barsPerYear);
+    dsr = deflatedSharpe(rets, N, srVar);
+    luck = expectedMaxSharpe(N, srVar) * Math.sqrt(bestResult.metrics.barsPerYear);
     plateau = plateauScore(best, trials, space);
   }
-  return { objective, trials, tested: trials.length, gridSize, best, bestResult, deflatedSharpe: dsr, luckSharpe: luck, plateau, verdict: verdictOf(best, dsr, plateau) };
+  let verdict = verdictOf(best, dsr, plateau);
+  if (prior) verdict = `Deflated against all ${N} trials run on this data so far (${prior.n} in earlier runs, ${trials.length} now). ` + verdict;
+  return { objective, trials, tested: trials.length, gridSize, best, bestResult, deflatedSharpe: dsr, luckSharpe: luck, plateau, verdict, trialStats, priorTrials: prior?.n ?? 0, cumulativeTrials: N };
 }
 
 /** Neighbours = sets one grid step away in exactly one parameter. */
@@ -275,6 +294,8 @@ export interface WalkForwardResult {
   oosSharpe: number;
   oosMaxDrawdown: number;
   oosTrades: number;
+  /** pooled statistics of every in-sample trial across the folds (for the multiple-testing ledger) */
+  trialStats?: TrialStats;
   /** what oosTrades counts: closed trades, or rebalance orders for a portfolio */
   oosUnit?: 'trades' | 'orders';
   /** false when no fold found a parameter set that passed the filters */
@@ -315,6 +336,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
   let mult = 1;
   const oosRets: number[] = [];
   let oosTrades = 0;
+  let trialStats = emptyStats();
   let unit: 'trades' | 'orders' = 'trades';
   let anyValid = false;
   let isAnnSum = 0;
@@ -325,6 +347,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
     const isTo = oosFrom - 1;
     const isFrom = opts.anchored ? 0 : Math.max(0, isTo - L + 1 - warm);
     const opt = a.optimizeOn(isFrom, isTo, Math.min(isFrom + warm, isTo));
+    trialStats = mergeStats(trialStats, opt.trialStats);
     const fold: Fold = { fold: f + 1, isFrom: a.timeAt(isFrom), isTo: a.timeAt(isTo), oosFrom: a.timeAt(oosFrom), oosTo: a.timeAt(oosTo), params: opt.best?.params ?? null, isScore: opt.best?.score ?? null, isReturnAnn: null, oos: null };
     if (opt.best && opt.bestResult) {
       anyValid = true;
@@ -372,6 +395,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
     oosSharpe: m.std > 0 ? (m.mean / m.std) * Math.sqrt(bpy) : 0,
     oosMaxDrawdown: mdd,
     oosTrades,
+    trialStats,
     oosUnit: unit,
     anyValid,
     efficiency,
