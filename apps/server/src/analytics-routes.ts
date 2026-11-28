@@ -16,6 +16,7 @@ interface Deps {
   getCandles: (symbol: string, tf: string, range: { from?: number; to?: number; limit: number }) => Promise<{ candles: any[] }>;
   /** the account's option legs, for stress (empty when it has none) */
   optionLegs?: (id: string) => import('@trader/shared').OptionRiskLeg[];
+  optionsTca?: (id: string) => unknown;
   proposedOptionLegs?: (id: string, extra: { symbol: string; qty: number }[]) => Promise<{ legs: import('@trader/shared').OptionRiskLeg[]; unpriced: string[] }>;
 }
 
@@ -27,7 +28,12 @@ export function registerAnalyticsRoutes(app: any, d: Deps) {
     return { accountId, trades: repo.queryTrades({ accountId, run, mode: q.mode }) };
   };
 
-  app.get('/api/tca', async (req: any) => accountTca(d.acct(req.query.accountId), fetch, { days: req.query.days ? Number(req.query.days) : undefined }));
+  app.get('/api/tca', async (req: any) => {
+    const accountId = d.acct(req.query.accountId);
+    const out = await accountTca(accountId, fetch, { days: req.query.days ? Number(req.query.days) : undefined });
+    const options = d.optionsTca?.(accountId) ?? null;
+    return options ? { ...out, options: { ...options, note: 'options: spread paid vs the mid at each fill, plus fees, since the last reset' } } : out;
+  });
 
   app.get('/api/benchmark', async (req: any) => {
     const { accountId, trades } = tradesOf(req.query);

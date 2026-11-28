@@ -445,12 +445,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const trades = repo.queryTrades({ accountId, run, since, mode: req.query.mode });
     const notes = repo.allNotes();
     const extras = accountExtras(accountId);
-    const options = extras.options ? { realized: extras.options.realizedSinceReset, fees: extras.options.feesSinceReset, fills: extras.options.fillsSinceReset, openLegs: extras.options.positions.length, unrealized: extras.options.unrealized, note: 'options are not trades in this journal (no R or stops); their realised P&L and fees since the last reset are here and are in the balance' } : null;
+    const options = extras.options ? { realized: extras.options.realizedSinceReset, fees: extras.options.feesSinceReset, fills: extras.options.fillsSinceReset, openLegs: extras.options.positions.length, unrealized: extras.options.unrealized, attribution: extras.options.attribution, note: 'options are not trades in this journal (no R or stops); their realised P&L and fees since the last reset are here and are in the balance' } : null;
     return { accountId, run, options, lastReset: extras.lastReset, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
   });
 
   // TCA, benchmark, factor attribution, tax lots, crisis stress (analytics-routes.ts)
-  registerAnalyticsRoutes(app, { acct, broker: (id) => brokers.get(id) as any, run: (id) => brokers.run(id), getCandles: (s, tf, r) => hub.getCandles(s, tf, r), optionLegs: (id) => (brokers.get(id).account.mode === 'live' ? derivatives.optionLegs(id) : []), proposedOptionLegs: (id, extra) => derivatives.proposedOptionLegs(id, extra) });
+  registerAnalyticsRoutes(app, { acct, broker: (id) => brokers.get(id) as any, run: (id) => brokers.run(id), getCandles: (s, tf, r) => hub.getCandles(s, tf, r), optionLegs: (id) => (brokers.get(id).account.mode === 'live' ? derivatives.optionLegs(id) : []), proposedOptionLegs: (id, extra) => derivatives.proposedOptionLegs(id, extra), optionsTca: (id) => accountExtras(id).options?.tca ?? null });
 
   // portfolio risk of the open book (historical VaR / ES, correlations, worst days); ?add=SYM:usd,… tests a trade
   app.get('/api/risk', async (req: any) => {

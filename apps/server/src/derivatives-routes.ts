@@ -124,7 +124,7 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
       const mark = book.mark(p.contract);
       return { ...p, mark, unrealized: p.qty * p.contract.multiplier * (mark - p.avgPrice), quote: quoteOf(p.symbol) ?? null };
     });
-    return { accountId: id, positions, orders: [...book.orders.values()], fills: book.fills.slice(-50), greeks: book.greeks(), margin: book.margin(), unrealized: book.unrealized(), account: d.brokers.get(id).summary() };
+    return { accountId: id, positions, orders: [...book.orders.values()], fills: book.fills.slice(-50).map((f) => ({ ...f, open: book.positions.has(f.symbol) })), fillsNote: 'fills is history, closed legs included (open says whether the leg is still on); positions is the book', greeks: book.greeks(), margin: book.margin(), unrealized: book.unrealized(), account: d.brokers.get(id).summary() };
   };
 
   // ------------------------------------------------------------ routes
@@ -256,6 +256,8 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
         realizedSinceReset: sum((r) => r.reason !== 'option_fee'),
         feesSinceReset: -sum((r) => r.reason === 'option_fee'),
         fillsSinceReset: book.fills.filter((f) => f.time > cut).length,
+        tca: book.tca(cut),
+        attribution: book.attribution(),
       };
     },
     /** Fully-revalued legs for proposed option trades (fresh chains loaded first); see OptionsBook.proposedLegs. */

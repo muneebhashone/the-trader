@@ -62,8 +62,10 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
       if (sym && (o.synthSpread === true || o.syntheticSpread === true || o.synthetic === true)) synth.add(sym);
       if (sym && typeof o.delayedSec === 'number' && o.delayedSec > 0) delayed.set(sym, o.delayedSec);
       // a priced row (quote, macro board, FX) older than the threshold, by its time or a server-given age
-      const priced = ['bid', 'last', 'price', 'mid', 'value'].some((k) => typeof o[k] === 'number');
-      if (sym && priced && typeof o.ageSec === 'number' && o.ageSec > STALE_SEC) stale.set(sym, Math.round(o.ageSec));
+      // a quote, not a fill or an order (those have a side; their time is when they happened, not a price's age)
+      const priced = ['bid', 'last', 'price', 'mid', 'value'].some((k) => typeof o[k] === 'number') && !('side' in o) && !('fee' in o);
+      const qsym = sym ?? (typeof o.key === 'string' ? o.key : undefined);
+      if (qsym && priced && typeof o.ageSec === 'number' && o.ageSec > STALE_SEC) stale.set(qsym, Math.round(o.ageSec));
       else if (sym && priced && typeof o.time === 'number' && o.time > 1e9) {
         const t = o.time > 1e12 ? o.time / 1000 : o.time;
         const age = nowSec - t;

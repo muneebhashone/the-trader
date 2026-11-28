@@ -148,7 +148,13 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     text(envelope('GET /api/tv/technicals', await api.get(`tv/technicals/${encodeURIComponent(symbol)}`))),
   );
 
-  tool('market_macro', 'The macro board: indices, yields, dollar, volatility, commodities, from TradingView.', {}, RO, async () => text(envelope('GET /api/tv/macro', await api.get('tv/macro'))));
+  tool('market_macro', 'The macro board: indices, yields, dollar, volatility, commodities, from TradingView. Rows older than 15 minutes carry closedSince (their market is shut or the feed is behind): never quote those as live.', {}, RO, async () => {
+    const m = await api.get('tv/macro');
+    const now = Date.now() / 1000;
+    const rows = (m.rows ?? []).map((r: any) => (typeof r.ageSec === 'number' && r.ageSec > 900 ? { ...r, closedSince: new Date((now - r.ageSec) * 1000).toISOString(), live: false } : { ...r, live: typeof r.ageSec === 'number' }));
+    const old = rows.filter((r: any) => r.live === false).map((r: any) => r.key);
+    return text(envelope('GET /api/tv/macro', { ...m, rows }, { notes: old.length ? [`Not live (last print over 15 min ago, usually a closed market): ${old.join(', ')}. Say "closed since <closedSince>" next to these.`] : undefined }));
+  });
 
   tool(
     'market_movers',
@@ -306,10 +312,10 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     async ({ allRuns, ...q }) => text(envelope('GET /api/trades', await api.get('trades', { ...q, run: allRuns ? 'all' : undefined }), { max: 500 })),
   );
   tool('journal_trade', 'One trade in full: fills, note, feedback and entry/exit snapshots.', { id: z.string() }, RO, async ({ id }) => text(envelope('GET /api/trades/:id', await api.get(`trades/${encodeURIComponent(id)}`))));
-  tool('journal_stats', 'Performance and the live-money readiness checks: win rate, expectancy (R and $), profit factor, drawdown, breakdowns by setup/symbol/hour, and PSX after-tax P&L. Options are reported in their own `options` block (realised, fees, fills since the last reset), not as trades.', { accountId: acctId, days: z.number().optional() }, RO, async (q) =>
+  tool('journal_stats', 'Performance and the live-money readiness checks: win rate, expectancy (R and $), profit factor, drawdown, breakdowns by setup/symbol/hour, and PSX after-tax P&L. Options are reported in their own `options` block (realised, fees, fills since the last reset, and a greeks attribution of each open leg: delta / gamma / vega / theta / residual), not as trades.', { accountId: acctId, days: z.number().optional() }, RO, async (q) =>
     text(envelope('GET /api/stats', await api.get('stats', q))),
   );
-  tool('journal_tca', 'Transaction-cost analysis: implementation shortfall vs arrival split into delay, half-spread, impact and fees, by symbol, size vs ADV, order type and hour; algo shortfalls; shadow gaps.', { accountId: acctId, days: z.number().optional() }, RO, async (q) =>
+  tool('journal_tca', 'Transaction-cost analysis: implementation shortfall vs arrival split into delay, half-spread, impact and fees, by symbol, size vs ADV, order type and hour; algo shortfalls; shadow gaps. Options in their own block: spread paid vs the mid at each fill, plus fees, as a share of premium.', { accountId: acctId, days: z.number().optional() }, RO, async (q) =>
     text(envelope('GET /api/tca', await api.get('tca', q, 120_000))),
   );
   tool('journal_benchmark', 'Alpha (with t-stat), beta, tracking error, information ratio and up/down capture of the account against SPY, BTC or any symbol.', { accountId: acctId, benchmark: z.string().optional() }, RO, async (q) =>
@@ -369,7 +375,38 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
         if (p.quote?.time && Date.now() / 1000 - p.quote.time > 120) flags.push(`Quote is ${Math.round(Date.now() / 1000 - p.quote.time)}s old.`);
         if (p.quote && p.quote.bid && p.quote.ask && (p.quote.ask - p.quote.bid) / ((p.quote.ask + p.quote.bid) / 2) > 0.1) flags.push(`Wide market: ${(((p.quote.ask - p.quote.bid) / ((p.quote.ask + p.quote.bid) / 2)) * 100).toFixed(0)}% bid/ask.`);
         if (p.fillsNow === false) flags.push('Limit is not marketable: it will rest.');
-        const result: Record<string, unknown> = { preview: p, flags, next: 'For the book effect run risk_book / risk_scenarios after placing, or deriv_payoff on the combined legs now.' };
+        // the book before and after this leg, fully revalued (same engine as risk_book / risk_stress / risk_scenarios)
+        let risk: any;
+        if (p.ok) {
+          const signedQty = (o.side === 'buy' ? 1 : -1) * p.qty;
+          const addOptions = `${p.symbol}:${signedQty}`;
+          try {
+            const [before, after, sBefore, sAfter, scen] = await Promise.all([
+              api.get('risk', { accountId }, 120_000),
+              api.get('risk', { accountId, addOptions }, 120_000),
+              api.get('stress', { accountId }, 180_000),
+              api.get('stress', { accountId, addOptions }, 180_000),
+              api.post('risk/scenarios', { accountId, addOptions: [{ symbol: p.symbol, qty: signedQty }] }, 120_000).catch(() => null),
+            ]);
+            const worst = (s: any) => (s?.results ?? []).filter((r: any) => r.complete !== false).reduce((w: any, r: any) => (!w || r.pnl < w.pnl ? r : w), null);
+            const wb = worst(sBefore);
+            const wa = worst(sAfter);
+            const scenRows = (scen?.results ?? scen?.scenarios ?? []).filter((r: any) => r.complete !== false);
+            const worstScen = scenRows.reduce((w: any, r: any) => (!w || (r.pnlUsd ?? r.pnl) < (w.pnlUsd ?? w.pnl) ? r : w), null);
+            risk = {
+              var95: { before: before.var95, after: after.var95 },
+              var99: { before: before.var99, after: after.var99 },
+              es975: { before: before.es975, after: after.es975 },
+              worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
+              worstScenarioAfter: worstScen && { name: worstScen.name, pnl: worstScen.pnlUsd ?? worstScen.pnl },
+              method: after.options?.method,
+            };
+          } catch (e) {
+            risk = { error: `risk check unavailable: ${(e as Error).message}` };
+          }
+        }
+        if (p.after?.maxLossUsd != null) flags.push('Max loss is at expiry on cost basis (your fill prices); deriv_payoff values legs at the current marks, so the two differ by the unrealised P&L.');
+        const result: Record<string, unknown> = { preview: p, risk, flags };
         if (p.ok) {
           const summary = `${o.side} ${p.qty} ${p.symbol} ${p.type}${o.price ? ` @ ${o.price}` : ''} (fee ${p.feeUsd.toFixed(2)} USD)`;
           const pending = store.issue({ kind: 'option', body }, summary);
