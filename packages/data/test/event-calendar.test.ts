@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetYahooSession } from '../src/derivatives.ts';
-import { deribitExpirySeconds, deribitTenor, eventCalendar, parseBeaSchedule, parseDeribitInstruments, parseFredCalendarPage, parseFredReleaseDates } from '../src/event-calendar.ts';
+import { deribitExpirySeconds, deribitTenor, eventCalendar, parseBeaSchedule, parseDeribitInstruments, parseFredCalendarPage, parseFredReleaseDates, staticMacroInstants } from '../src/event-calendar.ts';
 
 const t = (s: string) => Date.parse(s) / 1000;
 const ics = `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20261210T083000\r\nSUMMARY:Consumer Price Index\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20261204T133000Z\r\nSUMMARY:Employment Situation\r\nEND:VEVENT\r\nEND:VCALENDAR`;
@@ -262,6 +262,7 @@ describe('eventCalendar', () => {
       [t('2026-12-09T19:30:00Z'), 'FOMC press conference (second day, 14:30 America/New_York)', false],
     ]);
     expect(decFomc[0]).toMatchObject({ iso: '2026-12-09T19:00:00.000Z', local: '2026-12-09 14:00 America/New_York', inDays: 10.79 });
+    expect(staticMacroInstants().some((e) => e.id === 'fomc' && e.time === t('2026-12-09T19:00:00Z'))).toBe(true);
     expect(decFomc.every((e) => e.asOf === '2026-11-29')).toBe(true);
 
     const july = await eventCalendar({ from: t('2026-07-01T00:00:00Z'), to: t('2026-07-31T23:59:59Z'), symbols: [] }, f);

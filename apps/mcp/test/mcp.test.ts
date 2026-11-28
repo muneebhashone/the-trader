@@ -5,6 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { compact, envelope, provenance } from '../src/provenance.ts';
 import { ConfirmStore } from '../src/confirm.ts';
 import { TraderApi } from '../src/api.ts';
+import { zonedToUtc } from '@trader/shared';
 import { annotateQuote, registerTools } from '../src/tools.ts';
 
 describe('provenance', () => {
@@ -133,6 +134,7 @@ describe('annotateQuote', () => {
     return Date.parse(iso) / 1000;
   };
   const q = (symbol: string, bid: number, ask: number, now: number) => annotateQuote({ symbol, bid, ask, time: now }, now);
+  const fresh = (row: object) => row as { ageSec?: number; closedSince?: string };
 
   it('flags a shut equity session and a spread past the equity or major-FX line', () => {
     const sat = at('2026-11-28T15:00:00Z');
@@ -140,12 +142,20 @@ describe('annotateQuote', () => {
     expect(spySat.spreadBp).toBeCloseTo(800, 6);
     expect(spySat.closedMarket).toBe(true);
     expect(spySat.wideSpread).toBe(true);
+    expect(spySat).not.toHaveProperty('ageSec');
+    const equityClose = new Date(zonedToUtc(2026, 11, 27, 16, 0, 'America/New_York') * 1000).toISOString();
+    expect(fresh(spySat).closedSince).toBe(equityClose);
+    expect(fresh(q('QQQ', 96, 104, sat)).closedSince).toBe(equityClose);
+    expect(q('NVDA', 96, 104, sat)).toMatchObject({ closedMarket: true, wideSpread: true, closedSince: equityClose });
+    expect(fresh(q('EURUSD', 1.1, 1.1002, sat)).closedSince).toBe(new Date(zonedToUtc(2026, 11, 27, 17, 0, 'America/New_York') * 1000).toISOString());
     expect(q('EURUSD', 1.1, 1.104, sat).wideSpread).toBe(true);
     expect(q('EURUSD', 1.1, 1.104, sat).closedMarket).toBe(true);
     const btc = q('BTCUSDT', 95000, 105000, sat);
     expect(btc.spreadBp).toBeCloseTo(1000, 6);
     expect(btc.closedMarket).toBe(false);
     expect(btc.wideSpread).toBe(false);
+    expect(btc).not.toHaveProperty('closedSince');
+    expect(fresh(btc).ageSec).toBe(0);
     expect(q('XAUUSD', 2000, 2200, sat)).toMatchObject({ closedMarket: true, wideSpread: false });
     expect(q('SPY', 199, 201, sat)).toMatchObject({ closedMarket: true, wideSpread: false });
     expect(q('EURUSD', 1997, 2003, sat).spreadBp).toBeCloseTo(30, 6);
@@ -153,7 +163,9 @@ describe('annotateQuote', () => {
     expect(q('ZZZZ', 96, 104, sat)).toMatchObject({ closedMarket: true, wideSpread: true });
 
     const wed = at('2026-11-25T15:00:00Z');
-    expect(q('SPY', 96, 104, wed)).toMatchObject({ closedMarket: false, wideSpread: true });
+    const spyWed = q('SPY', 96, 104, wed);
+    expect(spyWed).toMatchObject({ closedMarket: false, wideSpread: true, ageSec: 0 });
+    expect(spyWed).not.toHaveProperty('closedSince');
     expect(q('SPY', 100, 100.02, wed)).toMatchObject({ closedMarket: false, wideSpread: false });
     expect(q('EURUSD', 1.1, 1.1002, wed)).toMatchObject({ closedMarket: false, wideSpread: false });
 
@@ -356,6 +368,8 @@ describe('trader-mcp tools', () => {
       expect(r.error).toBe(false);
       expect(r.json.data[0].closedMarket).toBe(true);
       expect(r.json.data[0].wideSpread).toBe(true);
+      expect(r.json.data[0].ageSec).toBeUndefined();
+      expect(r.json.data[0].closedSince).toBe(new Date(zonedToUtc(2026, 11, 27, 16, 0, 'America/New_York') * 1000).toISOString());
       expect(r.json.provenance.warnings.join(' ')).toMatch(/not a tradable price/);
       expect(r.json.provenance.closedMarket).toEqual(['SPY']);
       expect(r.json.provenance.wideSpread).toEqual(['SPY']);
@@ -363,6 +377,74 @@ describe('trader-mcp tools', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('marks a shut scan by the last close and reports change in percent', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-28T15:00:00Z'));
+    try {
+      const now = Date.now() / 1000;
+      const { f } = fakeServer({
+        'GET /api/watchlist': () => ['SPY', 'QQQ', 'NVDA', 'BTCUSDT'],
+        'GET /api/quotes': () => [
+          { symbol: 'SPY', bid: 100, ask: 108, last: 104, changePct: 0.0123, time: now - 8, source: 'yahoo' },
+          { symbol: 'QQQ', bid: 100, ask: 106, last: 103, changePct: -0.01, time: now - 8, source: 'yahoo' },
+          { symbol: 'NVDA', bid: 100, ask: 110, last: 105, changePct: 0.02, time: now - 8, source: 'alpaca' },
+          { symbol: 'BTCUSDT', bid: 95000, ask: 95010, last: 95005, changePct: 0.015, time: now - 8, source: 'binance' },
+        ],
+      });
+      const { client, call } = await connect(new TraderApi('http://t', f));
+      const r = await call('market_scan');
+      expect(r.error).toBe(false);
+      const closed = new Date(zonedToUtc(2026, 11, 27, 16, 0, 'America/New_York') * 1000).toISOString();
+      const bySymbol = Object.fromEntries(r.json.data.map((row: { symbol: string }) => [row.symbol, row]));
+      for (const symbol of ['SPY', 'QQQ', 'NVDA']) {
+        expect(bySymbol[symbol].closedMarket).toBe(true);
+        expect(bySymbol[symbol].wideSpread).toBe(true);
+        expect(bySymbol[symbol].closedSince).toBe(closed);
+        expect(bySymbol[symbol].ageSec).toBeUndefined();
+        expect(bySymbol[symbol].changeUnit).toBe('percent');
+        expect(bySymbol[symbol].changeBasis).toBe('previous daily close');
+      }
+      expect(bySymbol.SPY.changePct).toBeCloseTo(1.23, 6);
+      expect(bySymbol.BTCUSDT.closedMarket).toBe(false);
+      expect(bySymbol.BTCUSDT.ageSec).toBe(8);
+      expect(bySymbol.BTCUSDT.changePct).toBeCloseTo(1.5, 6);
+      expect(bySymbol.BTCUSDT.changeBasis).toBe('24h rolling');
+      expect(bySymbol.BTCUSDT.closedSince).toBeUndefined();
+      expect(r.json.provenance.closedMarket.sort()).toEqual(['NVDA', 'QQQ', 'SPY']);
+      await client.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports macro changePct as percent against the previous daily close', async () => {
+    const { f } = fakeServer({
+      'GET /api/tv/macro': () => ({
+        rows: [
+          { key: 'SPX500', last: 100, changePct: 0.0123, ageSec: 10 },
+          { key: 'US10Y', last: 4.2, changePct: 0.012, ageSec: 10, unit: '%' },
+        ],
+      }),
+    });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const r = await call('market_macro');
+    expect(r.error).toBe(false);
+    expect(r.json.data.rows[0]).toMatchObject({
+      key: 'SPX500',
+      changePct: 1.23,
+      changeUnit: 'percent',
+      changeBasis: 'previous daily close (TradingView session)',
+    });
+    expect(r.json.data.rows[1]).toMatchObject({
+      key: 'US10Y',
+      changePct: 1.2,
+      changeUnit: 'percent',
+      unit: '%',
+      changeBasis: 'previous daily close (TradingView session)',
+    });
+    await client.close();
   });
 
   it('reports a stopped server as a readable tool error', async () => {

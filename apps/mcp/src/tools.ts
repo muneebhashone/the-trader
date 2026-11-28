@@ -11,7 +11,7 @@
  * Every result is a provenance envelope (see provenance.ts).
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { isMarketOpen, resolveInstrument } from '@trader/shared';
+import { isMarketOpen, lastSessionClose, resolveInstrument } from '@trader/shared';
 import { z } from 'zod';
 import { TraderApi, TraderHttpError, TraderOffline } from './api.ts';
 import { ConfirmStore } from './confirm.ts';
@@ -29,22 +29,55 @@ export function accountModeLabel(mode: unknown): string {
   return typeof mode === 'string' && mode ? mode : '?';
 }
 
-/** Bid/ask plus session and spread flags. `closedMarket` is true outside the regular open (pre, post, or shut). `wideSpread` is an equity/ETF over 100bp or a major FX pair over 30bp. */
-export function annotateQuote<T extends { symbol?: string; bid: number; ask: number; time?: number }>(q: T, now: number) {
+/** Macro `changePct` anchor. Scan uses `quoteChangeBasis` instead. */
+export const MACRO_CHANGE_BASIS = 'previous daily close (TradingView session)';
+
+/** Stored change is a fraction. MCP reports percent, rounded so binary noise does not leak. */
+export function percentFromFraction(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.round(value * 100 * 1e6) / 1e6;
+}
+
+/**
+ * What `changePct` is measured against. Crypto venues roll 24h. TradingView macro is the session close.
+ * Stocks, ETFs and FX are the previous daily close.
+ */
+export function quoteChangeBasis(source: unknown, symbol?: string): string {
+  const s = String(source ?? '').toLowerCase();
+  if (s === 'binance' || s === 'bybit' || s === 'okx' || s === 'okx-tradfi') return '24h rolling';
+  if (s === 'tradingview') return MACRO_CHANGE_BASIS;
+  if (!s) {
+    try {
+      const inst = resolveInstrument(String(symbol ?? ''));
+      if (inst.market === 'crypto' || inst.session === 'crypto') return '24h rolling';
+    } catch { /* an unknown symbol is not crypto */ }
+  }
+  return 'previous daily close';
+}
+
+/** Bid/ask plus session and spread flags. `closedMarket` is true outside the regular open (pre, post, or shut). `wideSpread` is an equity/ETF over 100bp or a major FX pair over 30bp. When the session is shut, `closedSince` is the last regular close and `ageSec` is omitted. */
+export function annotateQuote<T extends { symbol?: string; bid?: number; ask?: number; time?: number }>(q: T, now: number) {
   const bid = Number(q.bid);
   const ask = Number(q.ask);
   const mid = (bid + ask) / 2;
   const spreadBp = bid > 0 && Number.isFinite(mid) && mid > 0 ? ((ask - bid) / mid) * 1e4 : null;
   let closedMarket = false;
   let wideSpread = false;
+  let session: Parameters<typeof lastSessionClose>[0] | null = null;
   try {
     const inst = resolveInstrument(String(q.symbol ?? ''));
+    session = inst.session;
     closedMarket = !isMarketOpen(inst.session, now);
     const equity = inst.market === 'stock' && inst.session === 'us_equity';
     const major = FX_MAJORS.has(inst.symbol);
     wideSpread = spreadBp != null && ((equity && spreadBp > 100) || (major && spreadBp > 30));
   } catch { /* an unreadable symbol is not a flag */ }
-  return { ...q, mid, spreadBp, ageSec: Math.round(now - (q.time ?? now)), closedMarket, wideSpread };
+  const flags = { mid, spreadBp, closedMarket, wideSpread };
+  if (closedMarket) {
+    const close = session ? lastSessionClose(session, now) : null;
+    if (close != null) return { ...q, ...flags, closedSince: new Date(close * 1000).toISOString() };
+  }
+  return { ...q, ...flags, ageSec: Math.round(now - (q.time ?? now)) };
 }
 
 /** Deribit (BTC-27DEC26-100000-C) or OCC (SPY261218C00600000) option symbols */
@@ -126,7 +159,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
 
   tool(
     'market_quotes',
-    'Live bid/ask quotes with source, spread in bp and age in seconds. closedMarket is set when that instrument\'s session is not in its regular open (pre-market, after-hours, or shut). wideSpread is set when an equity or ETF spread is over 100bp, or a major FX pair (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD) is over 30bp. Either flag means the quote is not a tradable price. Omit symbols for every streamed symbol.',
+    'Live bid/ask quotes with source, spread in bp and age in seconds. closedMarket is set when that instrument\'s session is not in its regular open (pre-market, after-hours, or shut). When it is set, closedSince is the last regular-session close and ageSec is omitted. wideSpread is set when an equity or ETF spread is over 100bp, or a major FX pair (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD) is over 30bp. Either flag means the quote is not a tradable price. Omit symbols for every streamed symbol.',
     { symbols: z.array(z.string()).optional().describe('e.g. ["BTCUSDT","EURUSD","SPY","XAUUSD"]') },
     RO,
     async ({ symbols }) => {
@@ -175,13 +208,32 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     },
   );
 
-  tool('market_scan', 'The watchlist as one board: price, day change, spread, source, sorted by absolute move.', {}, RO, async () => {
+  tool('market_scan', 'The watchlist as one board: price, changePct in percent (changeUnit) with changeBasis (24h rolling on crypto venues, previous daily close otherwise), spread, source, sorted by absolute move. closedMarket is set outside the regular session; closedSince is then the last session close and ageSec is omitted. wideSpread matches market_quotes (equity or ETF over 100bp, major FX over 30bp). Either flag means the price is not tradable.', {}, RO, async () => {
     const [wl, quotes] = await Promise.all([api.get<string[]>('watchlist'), api.get<any[]>('quotes')]);
     const now = Date.now() / 1000;
     const rows = wl
       .map((s) => quotes.find((q) => q.symbol === s) ?? { symbol: s })
-      .map((q: any) => ({ symbol: q.symbol, last: q.last, changePct: q.changePct != null ? q.changePct * 100 : null, spreadBp: q.bid > 0 ? ((q.ask - q.bid) / ((q.bid + q.ask) / 2)) * 1e4 : null, source: q.source, synthSpread: q.synthSpread, delayedSec: q.delayedSec, time: q.time, ageSec: q.time ? Math.round(now - q.time) : null }))
-      .sort((a, b) => Math.abs(b.changePct ?? 0) - Math.abs(a.changePct ?? 0));
+      .map((q: any) => {
+        const ann = annotateQuote({ symbol: q.symbol, bid: q.bid, ask: q.ask, time: q.time }, now);
+        const row: Record<string, unknown> = {
+          symbol: q.symbol,
+          last: q.last ?? null,
+          changePct: percentFromFraction(q.changePct),
+          changeUnit: 'percent',
+          changeBasis: quoteChangeBasis(q.source, q.symbol),
+          spreadBp: ann.spreadBp,
+          source: q.source ?? null,
+          synthSpread: q.synthSpread ?? null,
+          delayedSec: q.delayedSec ?? null,
+          time: q.time ?? null,
+          closedMarket: ann.closedMarket,
+          wideSpread: ann.wideSpread,
+        };
+        if ('closedSince' in ann) row.closedSince = ann.closedSince;
+        else row.ageSec = ann.ageSec;
+        return row;
+      })
+      .sort((a, b) => Math.abs(Number(b.changePct) || 0) - Math.abs(Number(a.changePct) || 0));
     return text(envelope('GET /api/watchlist + /api/quotes', rows));
   });
 
@@ -197,10 +249,13 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     text(envelope('GET /api/tv/technicals', await api.get(`tv/technicals/${encodeURIComponent(symbol)}`))),
   );
 
-  tool('market_macro', 'The macro board: indices, yields, dollar, volatility, commodities, from TradingView. Rows older than 15 minutes carry closedSince (their market is shut or the feed is behind): never quote those as live.', {}, RO, async () => {
+  tool('market_macro', 'The macro board: indices, yields, dollar, volatility, commodities, from TradingView. changePct is percent (changeUnit) versus the previous daily close (changeBasis: TradingView session). The row unit is the level, not the change. Rows older than 15 minutes carry closedSince (their market is shut or the feed is behind): never quote those as live.', {}, RO, async () => {
     const m = await api.get('tv/macro');
     const now = Date.now() / 1000;
-    const rows = (m.rows ?? []).map((r: any) => (typeof r.ageSec === 'number' && r.ageSec > 900 ? { ...r, closedSince: new Date((now - r.ageSec) * 1000).toISOString(), live: false } : { ...r, live: typeof r.ageSec === 'number' }));
+    const rows = (m.rows ?? []).map((r: any) => {
+      const row = { ...r, changePct: percentFromFraction(r.changePct), changeUnit: 'percent', changeBasis: MACRO_CHANGE_BASIS };
+      return typeof r.ageSec === 'number' && r.ageSec > 900 ? { ...row, closedSince: new Date((now - r.ageSec) * 1000).toISOString(), live: false } : { ...row, live: typeof r.ageSec === 'number' };
+    });
     const old = rows.filter((r: any) => r.live === false).map((r: any) => r.key);
     return text(envelope('GET /api/tv/macro', { ...m, rows }, { notes: old.length ? [`Not live (last print over 15 min ago, usually a closed market): ${old.join(', ')}. Say "closed since <closedSince>" next to these.`] : undefined }));
   });
