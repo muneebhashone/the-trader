@@ -139,7 +139,7 @@ describe('sample-scaled research eligibility', () => {
     expect(wf.verdict).toMatch(/loosen/i);
   });
   it('distinguishes current effective configurations from ledger deflation trials and suppresses thin bands from the headline', () => {
-    const cp = cpcv(candles, slow, { ...base, minTrades: 1, groups: 4, testGroups: 1, priorTrials: { n: 100, sum: 0, sumSq: 0.01 } });
+    const cp = cpcv(candles, slow, { ...base, minTrades: 1, groups: 4, testGroups: 1, purge: 200, priorTrials: { n: 100, sum: 0, sumSq: 0.01 } });
     expect(cp.configEffectiveN).toBeCloseTo(1);
     expect(cp.ledgerEffectiveTrials!).toBeGreaterThan(cp.configEffectiveN);
     expect(cp.oosBandIsDistribution).toBe(false);

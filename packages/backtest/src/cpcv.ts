@@ -18,7 +18,7 @@
  * each test block from flat, with warm-up history before it and entries allowed only inside the block, the way
  * walk-forward scores its folds. PBO and SPA work on the full-sample matrix (CSCV is defined that way).
  */
-import { type Candle, cpcvPaths, cpcvSplits, deflatedSharpe, expectedMaxSharpe, hansenSpa, minBacktestLength, moments, pbo, sharpeOf } from '@trader/shared';
+import { type Candle, choose, cpcvPaths, cpcvSplits, deflatedSharpe, expectedMaxSharpe, hansenSpa, minBacktestLength, moments, pbo, sharpeOf } from '@trader/shared';
 import { runPortfolioBacktest, type PortfolioOptions, type PortfolioStrategy } from './portfolio.ts';
 import { runBacktest, warmupBars, type RunOptions } from './engine.ts';
 import { type OptimizeOptions, type SearchSpace, gridFromSpecs, product, spaceSize, selectionRuleFor, assessRequested, type RequestedConfig, type SelectionRule } from './optimize.ts';
@@ -49,7 +49,7 @@ export type CpcvVerdict = 'likely-real' | 'inconclusive' | 'likely-overfit';
 export interface CpcvResult {
   selectionRule: SelectionRule;
   requestedConfig: RequestedConfig;
-  groupsTried: { groups: number; cap: number; required: number; capped: boolean; reason: string }[];
+  groupsTried: { groups: number; testGroups: number; paths: number; minTrainBars: number; cap: number; required: number; capped: boolean; reason: string }[];
   walkForward?: { oosSharpe: number; efficiency: number | null; oosTrades: number; anyValid: boolean | undefined } | null;
   configs: number;
   gridSize: number;
@@ -64,9 +64,11 @@ export interface CpcvResult {
   oosSharpe: { mean: number; p5: number; p50: number; p95: number };
   details: { oosSharpeBand: { p5: number; p95: number } | null };
   /** how often each config was the train-set winner */
-  chosen: { params: Params; times: number }[];
+  chosen: { params: Params; times: number; borderlineActivity: boolean }[];
+  unmatchedTrainSplits: number;
+  trainingActivity: { testGroups: number[]; sampleYears: number; minTrades: number; requestedActivity: number | null; requestedBorderline: boolean; selected: boolean }[];
   pbo: { pbo: number; degradationSlope: number; probLoss: number; combinations: number } | null;
-  best: { params: Params; sharpe: number; trades: number } | null;
+  best: { params: Params; sharpe: number; trades: number; borderlineActivity: boolean } | null;
   /** DSR against the effective number of independent trials (drives the verdict) */
   deflatedSharpe: number | null;
   /** DSR against the raw trial count: the conservative bound */
@@ -99,7 +101,7 @@ export interface CpcvResult {
   vsHold: { holdSharpe: number; beta: number; alphaSpaPValue: number | null; beats: boolean } | null;
   trialStats: TrialStats;
   cumulativeTrials: number;
-  headline: { oosSharpeMedian: number | null; walkForwardOosSharpe: number | null; walkForwardEfficiency: number | null; dsr: number | null; pbo: number | null; verdict: CpcvVerdict; reasons: string[] };
+  headline: { oosSharpeMedian: number | null; oosSharpeStatistic: { label: string; value: number } | null; walkForwardOosSharpe: number | null; walkForwardEfficiency: number | null; dsr: number | null; pbo: number | null; verdict: CpcvVerdict; reasons: string[] };
 }
 
 const q = (xs: number[], p: number) => {
@@ -112,7 +114,7 @@ const q = (xs: number[], p: number) => {
 
 export interface CpcvPortfolioOptions extends PortfolioOptions, Omit<CpcvOptions, 'symbol' | 'tf' | 'config' | 'params' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'> {}
 
-type Column = { params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number; holds: number[]; holdDays: number[] };
+type Column = { params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number; holds: number[]; holdDays: number[]; activityIntervals: [number, number][]; isRequested: boolean; borderlineActivity: boolean };
 
 export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptions): CpcvResult {
   let benchmark: { time: number; hold: number }[] = [];
@@ -120,7 +122,7 @@ export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptio
   return calculateCpcv(candles.map(c => c.time), strategy, opts, (p) => {
     const r = runBacktest(candles, strategy, { ...opts, params: p, config: { ...opts.config, fast: true } } as any);
     if (!benchmark.length) { benchmark = r.equity; sourceWarnings.push(...r.warnings.filter(w => /funding history|perpetual benchmark/i.test(w))); }
-    return { ...r, holds: r.trades.map(t => (t.exitBar ?? candles.length - 1) - t.entryBar).filter(x => x >= 0), holdDays: r.trades.map(t => Math.max(0, ((t.closedAt ?? candles.at(-1)!.time) - t.openedAt) / 86400)) };
+    return { ...r, activityIntervals: r.trades.map(t => [t.entryBar, t.exitBar ?? candles.length - 1] as [number, number]), holds: r.trades.map(t => (t.exitBar ?? candles.length - 1) - t.entryBar).filter(x => x >= 0), holdDays: r.trades.map(t => Math.max(0, ((t.closedAt ?? candles.at(-1)!.time) - t.openedAt) / 86400)) };
   }, (p, a, b) => {
     const warm = Math.min(a, warmupBars(strategy, p) + 1);
     return runBacktest(candles.slice(a - warm, b), strategy, { ...opts, params: p, config: { ...opts.config, fast: true, tradeFrom: warm } } as any).equity;
@@ -135,7 +137,7 @@ export function cpcvPortfolio(data: Record<string, Candle[]>, strategy: Portfoli
   const run = (p: Params) => {
     const r = runPortfolioBacktest(data, strategy, { ...opts, params: p, config: { ...opts.config, fast: true } });
     if (!benchmark.length) { benchmark = r.equity; sourceWarnings.push(...r.warnings.filter(w => /funding/i.test(w))); }
-    return { ...r, holds: r.trades.map(t => Math.max(0, indexAt(t.closedAt ?? times.at(-1)!) - indexAt(t.openedAt))), holdDays: r.trades.map(t => Math.max(0, ((t.closedAt ?? times.at(-1)!) - t.openedAt) / 86400)) };
+    return { ...r, activityIntervals: r.activityTimes.map(t => { const i = Math.min(times.length - 1, indexAt(t)); return [i, i] as [number, number]; }), holds: r.trades.map(t => Math.max(0, indexAt(t.closedAt ?? times.at(-1)!) - indexAt(t.openedAt))), holdDays: r.trades.map(t => Math.max(0, ((t.closedAt ?? times.at(-1)!) - t.openedAt) / 86400)) };
   };
   return calculateCpcv(times, strategy, opts, run, (p, a, b) => {
     const warm = Math.max(1, Math.ceil(strategy.warmup?.({ ...Object.fromEntries(Object.entries(strategy.params).map(([k, v]) => [k, v.default])), ...p }) ?? 1)) + 1;
@@ -150,12 +152,12 @@ export function cpcvPortfolio(data: Record<string, Candle[]>, strategy: Portfoli
   }, sourceWarnings, 'orders');
 }
 
-function calculateCpcv(times: number[], strategy: { params: Strategy<any>['params'] }, opts: Omit<CpcvOptions, 'symbol' | 'tf' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'>, run: (p: Params) => { equity: {time: number; equity: number}[]; metrics: import('./types.ts').BacktestMetrics; holds: number[]; holdDays: number[]; activity?: number }, block: (p: Params, a: number, b: number) => {time: number; equity: number}[], holdSeries: () => number[], sourceWarnings: string[] = [], activity: 'closed trades' | 'orders' = 'closed trades'): CpcvResult {
+function calculateCpcv(times: number[], strategy: { params: Strategy<any>['params'] }, opts: Omit<CpcvOptions, 'symbol' | 'tf' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'>, run: (p: Params) => { equity: {time: number; equity: number}[]; metrics: import('./types.ts').BacktestMetrics; holds: number[]; holdDays: number[]; activityIntervals: [number, number][]; activity?: number }, block: (p: Params, a: number, b: number) => {time: number; equity: number}[], holdSeries: () => number[], sourceWarnings: string[] = [], activity: 'closed trades' | 'orders' = 'closed trades'): CpcvResult {
   const start = opts.config?.tradeFrom ?? 0;
   const sampleTimes = activity === 'closed trades' ? times.slice(Math.max(0, start)) : times.filter(t => t >= start);
   const selectionRule = selectionRuleFor(sampleTimes, opts.minTrades, opts.maxDrawdown, activity);
   let N = opts.groups ?? 6;
-  const k = opts.testGroups ?? 2;
+  let k = opts.testGroups ?? 2;
   const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
   const gridSize = spaceSize(space);
   let sets = [...product(space)];
@@ -180,6 +182,8 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   const groupsTried: CpcvResult['groupsTried'] = [];
   const sameRequested = (p: Params) => Object.keys(requestedParams).every(k => (p[k] ?? strategyDefaults[k]) === requestedParams[k]);
   const requestedExtra = requestedResult !== null && !sets.some(sameRequested);
+  if (requestedExtra && requestedConfig.eligible && requestedConfig.borderlineActivity) sets.push(requestedParams);
+  const separateRequested = requestedExtra && !sets.some(sameRequested);
   const cols: Column[] = [];
   const allTrialSharpes: number[] = [];
   let barsPerYear = 0;
@@ -200,50 +204,91 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     }
     if ((r.activity ?? r.metrics.trades) > 0 && r.metrics.barsPerYear > 0) allTrialSharpes.push(r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear));
     const holds = r.holds;
-    if ((r.activity ?? r.metrics.trades) >= selectionRule.minTrades && (opts.maxDrawdown === undefined || r.metrics.maxDrawdown <= opts.maxDrawdown)) cols.push({ params: p, rets, trades: r.metrics.trades, sharpe: r.metrics.sharpe, srBar: r.metrics.barsPerYear > 0 ? r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) : 0, holds, holdDays: r.holdDays });
+    if (((r.activity ?? r.metrics.trades) >= selectionRule.minTrades || (sameRequested(p) && requestedConfig.borderlineActivity)) && (opts.maxDrawdown === undefined || r.metrics.maxDrawdown <= opts.maxDrawdown)) cols.push({ params: p, rets, trades: r.metrics.trades, sharpe: r.metrics.sharpe, srBar: r.metrics.barsPerYear > 0 ? r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) : 0, holds, holdDays: r.holdDays, activityIntervals: r.activityIntervals, isRequested: sameRequested(p), borderlineActivity: sameRequested(p) && requestedConfig.borderlineActivity });
     opts.onProgress?.(n + 1, sets.length);
   });
   const ann = Math.sqrt(barsPerYear || 252);
-  if (cols.length && requestedExtra && requestedResult && (requestedResult.activity ?? requestedResult.metrics.trades) > 0 && requestedResult.metrics.barsPerYear > 0) allTrialSharpes.push(requestedResult.metrics.sharpe / Math.sqrt(requestedResult.metrics.barsPerYear));
+  if (cols.length && separateRequested && requestedResult && (requestedResult.activity ?? requestedResult.metrics.trades) > 0 && requestedResult.metrics.barsPerYear > 0) allTrialSharpes.push(requestedResult.metrics.sharpe / Math.sqrt(requestedResult.metrics.barsPerYear));
   const trialStats = cols.length ? statsOf(allTrialSharpes) : statsOf([]);
   const prior = opts.priorTrials && opts.priorTrials.n > 0 ? opts.priorTrials : undefined;
-  const Ntr = (cols.length ? sets.length + (requestedExtra ? 1 : 0) : 0) + (prior?.n ?? 0);
+  const Ntr = (cols.length ? sets.length + (separateRequested ? 1 : 0) : 0) + (prior?.n ?? 0);
   const reasons: string[] = [];
 
   const empty = (why: string): CpcvResult => ({
-    selectionRule, requestedConfig, groupsTried, configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, details: { oosSharpeBand: null }, chosen: [], pbo: null, best: null, effectiveConfigs: cols.length, configEffectiveN: 0, ledgerEffectiveTrials: null, oosBandIsDistribution: false, purge: 0,
-    deflatedSharpe: null, deflatedSharpeRawTrials: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: null, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
+    selectionRule, requestedConfig, groupsTried, configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, details: { oosSharpeBand: null }, chosen: [], unmatchedTrainSplits: 0, trainingActivity: [], pbo: null, best: null, effectiveConfigs: cols.length, configEffectiveN: 0, ledgerEffectiveTrials: null, oosBandIsDistribution: false, purge: 0,
+    deflatedSharpe: null, deflatedSharpeRawTrials: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: null, oosSharpeStatistic: null, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
   });
   if (!cols.length) return empty(`no configuration met the ${selectionRule.minTrades}-${activity} minimum${opts.maxDrawdown === undefined ? '' : ` and ${(opts.maxDrawdown * 100).toFixed(1)}% maximum drawdown`}; no trials added to the ledger. Lower minTrades or loosen maxDrawdown, or use a longer sample.`);
 
   // ---- CPCV paths
   const allHolds = cols.flatMap((c) => c.holds);
   const wantPurge = opts.purge ?? Math.max(5, Math.ceil(q(allHolds, 0.95)));
-  // Only reduce N if the requested layout caps the holding-period purge. Larger blocks make the cap less restrictive.
-  const candidates = [N, ...[10, 8, 6, 4, 3].filter(n => n < N && n > k)];
-  for (const groups of candidates) {
-    const cap = Math.floor(T / (4 * groups));
+  // Seek six paths without truncating the holding-period purge, while retaining at least 20 training bars in every split.
+  // Prefer the requested layout when it already qualifies, then modest layouts with 2–3 test groups.
+  const candidates: { groups: number; testGroups: number }[] = [];
+  const add = (groups: number, testGroups: number) => {
+    if (Number.isInteger(groups) && Number.isInteger(testGroups) && groups >= 2 && groups <= 10 && testGroups >= 1 && testGroups < groups && !candidates.some(x => x.groups === groups && x.testGroups === testGroups)) candidates.push({ groups, testGroups });
+  };
+  add(N, k);
+  for (const groups of [6, 7, 8, 9, 10, 5, 4, 3, 2]) for (const testGroups of [2, 3, 1]) add(groups, testGroups);
+  let chosenLayout: typeof candidates[number] | undefined;
+  let bestFallback: typeof candidates[number] | undefined;
+  let bestFallbackPaths = -1;
+  for (const candidate of candidates) {
+    const cap = Math.floor(T / (4 * candidate.groups));
     const capped = cap < wantPurge;
-    groupsTried.push({ groups, cap, required: wantPurge, capped, reason: capped ? `cap ${cap} bars is below required purge ${wantPurge}` : `cap ${cap} bars permits required purge ${wantPurge}` });
-    N = groups;
-    if (!capped) break;
+    const pathCount = choose(candidate.groups - 1, candidate.testGroups - 1);
+    const usablePurge = Math.min(cap, wantPurge);
+    const preview = cpcvSplits(T, { ...candidate, purge: usablePurge, embargo: (opts.embargo ?? 0.01) + usablePurge / T });
+    const minTrainBars = Math.min(...preview.splits.map(split => split.train.reduce((n, [a,b]) => n + b - a, 0)));
+    const reason = capped ? `cap ${cap} bars is below required purge ${wantPurge}` : minTrainBars < 20 ? `only ${minTrainBars} training bars in the smallest split (need 20)` : pathCount < 6 ? `purge fits but only ${pathCount} OOS paths (need 6)` : `purge fits, ${pathCount} paths and at least ${minTrainBars} training bars`;
+    groupsTried.push({ ...candidate, paths: pathCount, minTrainBars, cap, required: wantPurge, capped, reason });
+    if (!capped && minTrainBars >= 20 && pathCount >= 6) { chosenLayout = candidate; break; }
+    if (!capped && minTrainBars >= 20 && pathCount > bestFallbackPaths) { bestFallback = candidate; bestFallbackPaths = pathCount; }
   }
+  // If no uncapped six-path layout exists, keep the uncapped layout with the most paths; otherwise maximize block span.
+  if (!chosenLayout) chosenLayout = bestFallback ?? [...candidates].sort((a,b) => a.groups - b.groups || a.testGroups - b.testGroups)[0];
+  if (!chosenLayout) throw new Error('no valid CPCV group layout');
+  N = chosenLayout.groups;
+  k = chosenLayout.testGroups;
   const purge = Math.min(Math.floor(T / (4 * N)), wantPurge);
   const purgeCapped = purge < wantPurge;
+  const chosenPaths = choose(N - 1, k - 1);
+  const coverageReason = chosenPaths < 6 ? `Fewer than 6 OOS paths: every 2–10 group layout with at least 6 paths either caps the required ${wantPurge}-bar purge or has fewer than 20 training bars in a split; selected ${N} groups / ${k} test groups produces ${chosenPaths} path(s)${purgeCapped ? ' with a capped purge' : ' without capping the purge'}.` : null;
+  if (coverageReason) sourceWarnings.push(coverageReason);
   const { splits, bounds } = cpcvSplits(T, { groups: N, testGroups: k, purge, embargo: (opts.embargo ?? 0.01) + purge / T });
   const sliceRets = (c: (typeof cols)[number], ranges: [number, number][]) => ranges.flatMap(([a, b]) => Array.from(c.rets.subarray(a, b)));
-  const pick = splits.map((s) => {
-    let best = 0;
+  // Apply the same activity heuristic to each purged training window, counting only complete trades or orders
+  // wholly within an available range. Disjoint ranges do not count the time gaps between them.
+  const typicalBar = times.length > 1 ? (times[times.length - 1] - times[0]) / (times.length - 1) : 0;
+  const borderlineBySplit: boolean[] = [];
+  const trainingActivity: CpcvResult['trainingActivity'] = [];
+  const pick = splits.map((split) => {
+    const trainSeconds = split.train.reduce((n, [a, b]) => n + (b > a ? times[b - 1] - times[a] + typicalBar : 0), 0);
+    const trainRule = selectionRuleFor([0, trainSeconds], opts.minTrades, opts.maxDrawdown, activity);
+    let best = -1;
     let bestSr = -Infinity;
+    let borderline = false;
+    let requestedActivity: number | null = null;
+    let requestedBorderline = false;
     cols.forEach((c, j) => {
-      const sr = sharpeOf(sliceRets(c, s.train));
-      if (sr > bestSr) [best, bestSr] = [j, sr];
+      const count = c.activityIntervals.filter(([entry, exit]) => split.train.some(([a, b]) => entry >= a && exit < b)).length;
+      const near = c.isRequested && count > 0 && count < trainRule.minTrades && count >= trainRule.borderlineMinimum;
+      if (c.isRequested) { requestedActivity = count; requestedBorderline = near; }
+      if (count < trainRule.minTrades && !near) return;
+      const sr = sharpeOf(sliceRets(c, split.train));
+      if (sr > bestSr) { best = j; bestSr = sr; borderline = near; }
     });
+    trainingActivity.push({ testGroups: split.testGroups, sampleYears: trainRule.sampleYears, minTrades: trainRule.minTrades, requestedActivity, requestedBorderline, selected: best >= 0 });
+    borderlineBySplit.push(borderline);
     return best;
   });
+  const unmatchedTrainSplits = pick.filter(j => j < 0).length;
+  if (unmatchedTrainSplits) sourceWarnings.push(`${unmatchedTrainSplits} CPCV splits had no configuration meeting the training-window activity rule; their test blocks remain flat.`);
   // score: the chosen config re-run on each test block from flat (warm-up before it, entries only inside it)
   const blockCache = new Map<string, number[]>();
   const blockRets = (j: number, g: number): number[] => {
+    if (j < 0) return new Array<number>(bounds[g][1] - bounds[g][0]).fill(0);
     const key = `${j}:${g}`;
     const hit = blockCache.get(key);
     if (hit) return hit;
@@ -266,8 +311,8 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   const paths = cpcvPaths(splits, N);
   const pathSharpes = paths.map((use) => sharpeOf(use.flatMap((split, g) => blockRets(pick[split], g))) * ann);
   const tally = new Map<number, number>();
-  for (const j of pick) tally.set(j, (tally.get(j) ?? 0) + 1);
-  const chosen = [...tally].sort((a, b) => b[1] - a[1]).map(([j, times]) => ({ params: cols[j].params, times }));
+  for (const j of pick) if (j >= 0) tally.set(j, (tally.get(j) ?? 0) + 1);
+  const chosen = [...tally].sort((a, b) => b[1] - a[1]).map(([j, times]) => ({ params: cols[j].params, times, borderlineActivity: cols[j].borderlineActivity || pick.some((x, i) => x === j && borderlineBySplit[i]) }));
 
   // ---- PBO, DSR, MinBTL, SPA on the matrix
   const matrix = Array.from({ length: T }, (_, t) => cols.map((c) => c.rets[t]));
@@ -316,7 +361,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   // prior ledger trials are scaled by the same redundancy (they searched the same kind of grid)
   // floored at the number of distinct configs the splits actually chose and at 2, so MinBTL can never round to 0 years
   const distinctChosen = new Set(chosen.map((c) => JSON.stringify(c.params))).size;
-  const nEff = Math.max(2, distinctChosen, Math.round(effectiveConfigs + ((prior?.n ?? 0) + (requestedExtra ? 1 : 0)) * (effectiveConfigs / Math.max(1, cols.length))));
+  const nEff = Math.max(2, distinctChosen, Math.round(effectiveConfigs + ((prior?.n ?? 0) + (separateRequested ? 1 : 0)) * (effectiveConfigs / Math.max(1, cols.length))));
   const oosBandIsDistribution = nEff >= 3 && pathSharpes.length >= 6;
   if (!oosBandIsDistribution) sourceWarnings.push(`OOS band is not a distribution: too few effective configurations (${nEff}) or paths (${pathSharpes.length}).`);
   // DSR deflates by the effective number of independent trials (Bailey & López de Prado 2014: correlated trials are
@@ -359,11 +404,15 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   // ---- headline
   const med = q(pathSharpes, 0.5);
   const P = pboOut?.pbo ?? null;
+  const statisticLabel = paths.length === 1 ? 'single path Sharpe' : paths.length === 2 ? 'mean of 2 paths' : 'median path Sharpe';
+  const statistic = paths.length === 2 ? (pathSharpes[0] + pathSharpes[1]) / 2 : med;
+  if (coverageReason) reasons.push(coverageReason);
   if (P !== null) reasons.push(`PBO ${(P * 100).toFixed(0)}%: the in-sample winner ranks below median out of sample in ${(P * 100).toFixed(0)}% of ${pboOut!.combinations} splits`);
   if (dsr !== null) reasons.push(`Deflated Sharpe ${(dsr * 100).toFixed(0)}% against ${nEff} effective trials (${Ntr} raw: ${dsrRaw === null ? 'n/a' : `${(dsrRaw * 100).toFixed(0)}%`}); luck alone reaches SR ${luckSharpe.toFixed(2)}`);
   if (purgeCapped) reasons.push(`purge capped at ${purge} bars (a quarter of a block) though the 95th-percentile hold is longer: trades straddle train and test, so no verdict is given (inconclusive); use fewer groups or more data`);
-  reasons.push(`CPCV: median OOS Sharpe ${med.toFixed(2)} over ${paths.length} paths${oosBandIsDistribution ? ` (5–95%: ${q(pathSharpes, 0.05).toFixed(2)} to ${q(pathSharpes, 0.95).toFixed(2)})` : '; band is not a distribution and is reported only in details'}`);
-  reasons.push(`Purge layouts tried: ${groupsTried.map(g => `${g.groups} groups: ${g.reason}`).join('; ')}; selected ${N} groups.`);
+  reasons.push(`CPCV: ${statisticLabel} ${statistic.toFixed(2)} over ${paths.length} paths${oosBandIsDistribution ? ` (5–95%: ${q(pathSharpes, 0.05).toFixed(2)} to ${q(pathSharpes, 0.95).toFixed(2)})` : '; band is not a distribution and is reported only in details'}`);
+  reasons.push('Training activity is counted only for completed trades or orders inside each purged train window; each split uses its own duration-scaled threshold.');
+  reasons.push(`Purge layouts tried: ${groupsTried.map(g => `${g.groups} groups, ${g.testGroups} test: ${g.reason}`).join('; ')}; selected ${N} groups.`);
   reasons.push(`configEffectiveN ${effectiveConfigs.toFixed(2)}: correlation-adjusted eligible configurations in this run; used to scale prior trials and any separately tested request for deflation.`);
   reasons.push(`ledgerEffectiveTrials ${nEff}: effective trials across this and prior dataset searches, used for DSR and MinBTL (${Ntr} raw).`);
   if (minBtl && !minBtl.ok) reasons.push(`MinBTL: ${nEff} effective trials (of ${Ntr} raw) need ${minBtl.years.toFixed(1)} years of data for SR ${bestCol.sharpe.toFixed(2)} to mean anything; this sample has ${haveYears.toFixed(1)}`);
@@ -376,10 +425,12 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   let verdict: CpcvVerdict = 'inconclusive';
   const spaOk = spa !== null && spa.pValue < 0.05;
   // A positive out-of-sample median is never called overfit: it is at most inconclusive.
-  if (purgeCapped) verdict = 'inconclusive';
+  if (purgeCapped || paths.length < 6 || unmatchedTrainSplits > 0) verdict = 'inconclusive';
   else if (med <= 0) verdict = 'likely-overfit';
   else if (P !== null && P < 0.2 && dsr !== null && dsr > 0.95 && (minBtl?.ok ?? false) && spaOk && (vsHold?.beats ?? false) && !purgeCapped) verdict = 'likely-real';
   if (P !== null && P > 0.5 && verdict !== 'likely-overfit') reasons.push('PBO above ½ blocks likely-real: the in-sample winner is not reliably the out-of-sample winner');
+  if (unmatchedTrainSplits) reasons.push(`${unmatchedTrainSplits} training splits found no eligible configuration; flat test blocks and an inconclusive verdict.`);
+  if (requestedConfig.borderlineActivity) reasons.push(`Requested configuration has borderline activity (${requestedConfig.activity} of ${selectionRule.minTrades}); the 20% tolerance is applied only to it.`);
   if (cols.length < 2) reasons.push('only one configuration traded: PBO needs a search to judge');
 
   return {
@@ -394,8 +445,10 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     oosSharpe: { mean: pathSharpes.reduce((a, b) => a + b, 0) / Math.max(1, pathSharpes.length), p5: q(pathSharpes, 0.05), p50: med, p95: q(pathSharpes, 0.95) },
     details: { oosSharpeBand: { p5: q(pathSharpes, 0.05), p95: q(pathSharpes, 0.95) } },
     chosen,
+    unmatchedTrainSplits,
+    trainingActivity,
     pbo: pboOut,
-    best: { params: bestCol.params, sharpe: bestCol.sharpe, trades: bestCol.trades },
+    best: { params: bestCol.params, sharpe: bestCol.sharpe, trades: bestCol.trades, borderlineActivity: bestCol.borderlineActivity },
     deflatedSharpe: dsr,
     deflatedSharpeRawTrials: dsrRaw,
     luckSharpe,
@@ -415,6 +468,6 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     warnings: [...sourceWarnings],
     trialStats,
     cumulativeTrials: Ntr,
-    headline: { oosSharpeMedian: med, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr, pbo: P, verdict, reasons },
+    headline: { oosSharpeMedian: paths.length > 2 ? med : null, oosSharpeStatistic: { label: statisticLabel, value: statistic }, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr, pbo: P, verdict, reasons },
   };
 }

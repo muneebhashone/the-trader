@@ -151,6 +151,8 @@ export interface PortfolioResult {
   /** rebalance orders that were placed (the portfolio's sample size: it rarely closes a whole position) */
   orders: number;
   activity: number;
+  /** Times of rebalance orders actually placed, for train-window activity filters. */
+  activityTimes: number[];
   /** weights at each rebalance (for a stacked-area chart) */
   weights: { time: number; w: Record<string, number> }[];
   plots: Record<string, { time: number; value: number | null }[]>;
@@ -340,6 +342,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
 
   /** phase 'reduce' only shrinks or closes (freeing margin); 'increase' does the rest */
   let orders = 0;
+  const activityTimes: number[] = [];
   const rebalanceTo = (s: string, w: number, stop: number | undefined, phase: Phase) => {
     const inst = insts.get(s)!;
     const q = broker.quotes.get(s);
@@ -372,6 +375,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     if (Math.abs(d) < inst.minQty) return;
     broker.placeOrder({ symbol: s, side: d > 0 ? 'buy' : 'sell', type: 'market', qty: Math.abs(d), kind: reducing ? 'close' : 'entry', reduceOnly: reducing, leverage: levFor(inst) });
     orders++;
+    activityTimes.push(now);
     if (stop !== undefined) broker.setPositionStops(s, { sl: stop });
   };
 
@@ -643,6 +647,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     trades: closed,
     orders,
     activity: orders,
+    activityTimes,
     equity,
     bySymbol,
     weights: weightsLog,
