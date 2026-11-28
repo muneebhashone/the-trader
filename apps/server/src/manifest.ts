@@ -110,7 +110,7 @@ function headline(out: any): RunManifest['headline'] {
     deflatedSharpe: pick(r.deflatedSharpe),
     efficiency: pick(r.efficiency),
     outOfSample: typeof r.oosSharpe === 'number' || r.headline ? 'yes' : 'no',
-    ...(r.headline ? { sharpe: r.headline.oosSharpeMedian, pbo: r.headline.pbo, verdict: r.headline.verdict } : {}),
+    ...(r.headline ? { sharpe: r.headline.oosSharpeStatistic?.value ?? r.headline.oosSharpeMedian, pbo: r.headline.pbo, verdict: r.headline.verdict } : {}),
   };
 }
 

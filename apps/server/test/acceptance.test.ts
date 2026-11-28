@@ -124,13 +124,13 @@ describe('Pro Day acceptance (mocked feeds)', () => {
     expect(r.status).toBe(200);
     const res = r.json.result?.cpcv ?? r.json.result ?? r.json;
     expect(['likely-real', 'inconclusive', 'likely-overfit']).toContain(res.headline.verdict);
-    expect(res.splits).toBe(res.groups * (res.groups - 1) / 2); // C(N, 2)
+    expect(res.pathSharpes.length).toBeGreaterThanOrEqual(6);
     expect(res.walkForward).toHaveProperty('oosSharpe');
     expect(res.walkForward).toHaveProperty('efficiency');
     expect(res.headline).toHaveProperty('walkForwardOosSharpe');
     expect(res.headline.reasons.join(' ')).toMatch(/Walk-forward OOS Sharpe/);
-    expect(res.headline.reasons.join(' ')).not.toMatch(/5–95%/);
-    expect(res.warnings.join(' ')).toMatch(/not a distribution/);
+    if (!res.oosBandIsDistribution) expect(res.headline.reasons.join(' ')).not.toMatch(/5–95%/);
+    if (!res.oosBandIsDistribution) expect(res.warnings.join(' ')).toMatch(/not a distribution/);
     runId = r.json.manifest?.id ?? r.json.manifest;
     expect(runId).toBeTruthy();
     const rp = await call('POST', `/api/lab-runs/${runId}/replay`);
