@@ -617,19 +617,32 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   app.get('/api/state', async () => bridge.buildState());
   // the coach's Desk: views + calls scored live against candles (cached 5 min; ?fresh=1 to rescore)
   let deskCache: { at: number; data: unknown } | null = null;
-  app.get('/api/desk', async (req: any) => {
-    if (!deskCache || req.query?.fresh || Date.now() - deskCache.at > 300_000) {
-      const data = await deskSnapshot(hub);
-      // a call that the candles resolved (hit or miss) is a fact: write it back so the desk file never shows it open
+  let deskBuilding: Promise<unknown> | null = null;
+  const buildDesk = () =>
+    (deskBuilding ??= (async () => {
       try {
-        saveResolutions(data.calls);
-      } catch {
-        /* read-only checkout: keep serving the scored view */
+        const data = await deskSnapshot(hub);
+        // a call that the candles resolved (hit or miss) is a fact: write it back so the desk file never shows it open
+        try {
+          saveResolutions(data.calls);
+        } catch {
+          /* read-only checkout: keep serving the scored view */
+        }
+        deskCache = { at: Date.now(), data };
+        return data;
+      } finally {
+        deskBuilding = null;
       }
-      deskCache = { at: Date.now(), data };
-    }
-    return deskCache.data;
+    })());
+  app.get('/api/desk', async (req: any) => {
+    if (!deskCache || req.query?.fresh || Date.now() - deskCache.at > 300_000) await buildDesk();
+    return deskCache!.data;
   });
+  // warm it at start and keep it warm, so the session brief (2.5 s budget) never misses the desk's contradictions
+  if (!opts.noStreams) {
+    setTimeout(() => void buildDesk().catch(() => {}), 3_000).unref?.();
+    setInterval(() => void buildDesk().catch(() => {}), 240_000).unref?.();
+  }
   app.post('/api/snapshots', async (req: any) => {
     const { reqId, tradeId, kind = 'manual', symbol = '', png, unavailable } = req.body ?? {};
     if (unavailable) {
