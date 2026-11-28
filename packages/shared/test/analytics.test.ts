@@ -261,6 +261,9 @@ describe('crisis stress', () => {
   it('a symbol with no data and no proxy is excluded, not assumed flat', () => {
     const r = stressTest([{ symbol: 'OGDC', exposureUsd: 1000 }], {}, 1000, covid).results[0];
     expect(r.missing).toEqual(['OGDC']);
-    expect(r.pnl).toBe(0);
+    // nothing had data: no number (a 0 would read as 'no loss')
+    expect(r.pnl).toBeNull();
+    expect(r.covered).toBe(0);
+    expect(r.note).toMatch(/not run/);
   });
 });
