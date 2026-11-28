@@ -20,6 +20,7 @@ import {
   portfolioLookaheadAudit,
   resolveUniverse,
   runPortfolioBacktest,
+  runPortfolioBacktestWithSurvivorship,
   spaceSize,
   walkForwardPortfolio,
 } from '@trader/backtest';
@@ -133,6 +134,11 @@ export function formatPortfolio(r: PortfolioResult): string {
     `  Trades ${m.trades}  win ${pct(m.winRate, 0)}  fees ${m.fees.toFixed(2)}  financing ${m.financing.toFixed(2)}`,
   ];
   if (m.monteCarlo) lines.push(`  Monte Carlo (trade order): closed-trade max DD p95 ${pct(m.monteCarlo.maxDrawdown.p95)}, P(loss) ${pct(m.monteCarlo.probLoss, 0)}`);
+  if (r.survivorship) {
+    lines.push('', `  Delisting sensitivity (retrospective; ${r.survivorship.affectedMemberDays} affected member-days):`, `    Names: ${r.survivorship.affectedNames.join(', ') || '(none)'}`, '    Assumption     CAGR       Sharpe    max DD');
+    for (const s of r.survivorship.scenarios) lines.push(`    ${(s.assumption === 'last' ? 'last price' : s.assumption === 'haircut30' ? '-30%' : '-100%').padEnd(14)} ${pct(s.cagr).padStart(8)}  ${s.sharpe.toFixed(2).padStart(8)}  ${pct(s.maxDrawdown).padStart(8)}  (${s.affectedMemberDays} member-days; ${s.affectedNames.join(', ') || 'none'})`);
+    lines.push(...r.survivorship.warnings.map((w) => `    - ${w}`));
+  }
   lines.push('', '  Contribution by symbol:');
   const rows = [...r.bySymbol].sort((a, b) => b.pnl - a.pnl);
   for (const b of rows) lines.push(`    ${b.symbol.padEnd(10)} ${(b.pnl >= 0 ? '+' : '') + b.pnl.toFixed(2).padStart(11)}  trades ${String(b.trades).padStart(4)}  held ${pct(b.exposure, 0).padStart(4)} of the time at ~${pct(b.avgWeight, 0)}`);
@@ -201,7 +207,7 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
         else if (notes.length) console.log(`historical financing for ${notes.length} symbol(s) (--verbose lists sources)`);
       };
       if (cmd === 'portfolio') {
-        const r = runPortfolioBacktest(data, strategy, base);
+        const r = pit ? runPortfolioBacktestWithSurvivorship(data, strategy, base) : runPortfolioBacktest(data, strategy, base);
         const audit = flags.audit ? portfolioLookaheadAudit(data, strategy, base) : undefined;
         return (
           out({ ...r, equity: flags.full ? r.equity : undefined, weights: flags.full ? r.weights : r.weights.slice(-1), audit, skipped, coverage }, () => {

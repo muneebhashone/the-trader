@@ -15,6 +15,7 @@ import {
   portfolioLookaheadAudit,
   runBacktest,
   runPortfolioBacktest,
+  runPortfolioBacktestWithSurvivorship,
   walkForward,
   walkForwardPortfolio,
 } from '@trader/backtest';
@@ -39,7 +40,7 @@ async function portfolio() {
   const base = { tf: job.tf, params: job.params, config: job.config, instruments: job.instruments, fx: job.fx, financing, membership, dividends: job.dividendsBySymbol };
   const data = job.universe!;
   if (job.mode === 'portfolio') {
-    const r = runPortfolioBacktest(data, strategy, { ...base, onProgress: progress });
+    const r = membership ? runPortfolioBacktestWithSurvivorship(data, strategy, { ...base, onProgress: progress }) : runPortfolioBacktest(data, strategy, { ...base, onProgress: progress });
     const audit = job.audit ? portfolioLookaheadAudit(data, strategy, base) : undefined;
     return { kind: 'portfolio', result: r, audit, financingSources: Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, f.source])) };
   }
