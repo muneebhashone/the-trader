@@ -136,6 +136,8 @@ export interface BacktestConfig {
   /** absolute spread override; default the instrument's typical spread */
   spread?: number;
   slippage?: 'off' | 'realistic' | 'harsh';
+  /** Scale execution fees and adverse slippage in replay. */
+  costMultiplier?: number;
   /** resting limits (entries and targets): 'through' (default) needs price to trade beyond them; 'touch' fills at a touch */
   limitFill?: 'touch' | 'through';
   /** 'next_open' (default, no lookahead) or 'close' (fill on the signal bar's close; optimistic) */

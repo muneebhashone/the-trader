@@ -5,6 +5,8 @@
  */
 import { type TrialStats, datasetKey, priorFromLedger } from '@trader/backtest';
 import * as repo from './repo.ts';
+import { allStrategies, allPortfolioStrategies } from '@trader/backtest';
+import { STRATEGY_DIRS } from './paths.ts';
 
 export function priorTrials(symbols: string[], tf: string, from: number, to: number): { stats: TrialStats; runs: number; strategies: string[]; key: string } {
   const key = datasetKey(symbols, tf);
@@ -26,7 +28,9 @@ export function recordTrials(symbols: string[], tf: string, strategy: string, ki
 }
 
 /** The whole ledger grouped by dataset, for `trader trials` and /api/trials. */
-export function trialsSummary() {
+export async function trialsSummary() {
+  const [single, portfolio] = await Promise.all([allStrategies(STRATEGY_DIRS), allPortfolioStrategies(STRATEGY_DIRS)]);
+  const loaded = new Set([...single.strategies, ...portfolio.strategies].map(s => s.name));
   const rows = repo.trialsFor();
   const by = new Map<string, { key: string; runs: number; trials: number; strategies: Map<string, number>; from: number; to: number; last: number }>();
   for (const r of rows) {
@@ -41,5 +45,5 @@ export function trialsSummary() {
   }
   return [...by.values()]
     .sort((a, b) => b.last - a.last)
-    .map((g) => ({ ...g, strategies: Object.fromEntries(g.strategies) }));
+    .map((g) => ({ ...g, strategies: Object.fromEntries(g.strategies), strategySources: Object.fromEntries([...g.strategies.keys()].map(name => [name, loaded.has(name) ? 'loaded' : 'not loaded'])) }));
 }
