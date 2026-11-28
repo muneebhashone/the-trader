@@ -1,0 +1,206 @@
+import type { Candle, Instrument, Trade } from '@trader/shared';
+import type { MonteCarloResult } from '@trader/shared';
+
+export interface ParamSpec {
+  default: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  /** what the parameter does, shown in `trader strategies` */
+  label?: string;
+}
+
+export type Params = Record<string, number>;
+
+export interface EntryRequest {
+  /** units to trade; if omitted, size comes from `risk` (needs `stop`) or from `notional` */
+  qty?: number;
+  /** fraction of equity to lose if the stop is hit, e.g. 0.01. Default: the run's `risk` setting */
+  risk?: number;
+  /** fraction of equity to deploy as notional when there is no stop, e.g. 1 = 100% (default) */
+  notional?: number;
+  /** 'market' fills at the next bar's open. 'limit' / 'stop' rest at `price` until filled or cancelled */
+  type?: 'market' | 'limit' | 'stop';
+  price?: number;
+  stop?: number;
+  target?: number;
+  /** cancel a resting entry after this many bars (default: never) */
+  expireBars?: number;
+  tag?: string;
+}
+
+export interface PositionView {
+  side: 'long' | 'short';
+  qty: number;
+  entry: number;
+  /** bars since the position opened (0 on the bar it opened) */
+  bars: number;
+  unrealized: number;
+  stop?: number;
+  target?: number;
+}
+
+/** Everything a strategy can see on a bar. Prices are only ever up to the current (closed) bar. */
+export interface BarContext<P extends Params = Params> {
+  readonly i: number;
+  readonly time: number;
+  readonly params: P;
+  readonly inst: Instrument;
+  /** price of bar `i - back` (back = 0 is the bar that just closed) */
+  open(back?: number): number;
+  high(back?: number): number;
+  low(back?: number): number;
+  close(back?: number): number;
+  volume(back?: number): number;
+  candle(back?: number): Candle;
+  /** highest high / lowest low of the last `n` bars ending `back` bars ago */
+  highest(n: number, back?: number): number;
+  lowest(n: number, back?: number): number;
+  /** causal indicator values at bar `i - back` (null during warm-up) */
+  ind: Indicators;
+  readonly position: PositionView | null;
+  readonly equity: number;
+  readonly balance: number;
+  /** number of resting (unfilled) entry orders */
+  readonly pendingEntries: number;
+  buy(req?: EntryRequest): void;
+  sell(req?: EntryRequest): void;
+  /** close the open position at the next bar's open */
+  exit(reason?: string): void;
+  /** move / set / remove (null) the stop and target of the open position */
+  setStops(s: { stop?: number | null; target?: number | null }): void;
+  /** cancel resting entry orders */
+  cancelEntries(): void;
+  /** free-form state that persists across bars of one run */
+  state: Record<string, unknown>;
+  /** record a value for this bar (plotted / exported with the result) */
+  plot(name: string, value: number | null): void;
+}
+
+export interface Indicators {
+  sma(period: number, back?: number): number | null;
+  ema(period: number, back?: number): number | null;
+  rsi(period?: number, back?: number): number | null;
+  atr(period?: number, back?: number): number | null;
+  stdev(period: number, back?: number): number | null;
+  bb(period?: number, mult?: number, back?: number): { upper: number; middle: number; lower: number } | null;
+  macd(fast?: number, slow?: number, signal?: number, back?: number): { macd: number; signal: number; hist: number } | null;
+  stoch(k?: number, smooth?: number, d?: number, back?: number): { k: number; d: number } | null;
+  /** donchian channel of the `n` bars *before* bar i - back (so a breakout of it is visible on bar i) */
+  donchian(n: number, back?: number): { upper: number; lower: number } | null;
+  /**
+   * Your own indicator: `compute` gets the full candle array once and returns one value per bar
+   * (memoised by `name`). It must be causal — value[i] may only use candles[0..i]. Pivots, zigzags and
+   * centred averages usually are not; the lookahead audit (`trader backtest --audit`) catches them.
+   */
+  custom(name: string, compute: (candles: readonly Candle[]) => (number | null)[], back?: number): number | null;
+  /** session VWAP (resets at UTC midnight) */
+  vwap(back?: number): number | null;
+}
+
+export interface Strategy<P extends Params = Params> {
+  name: string;
+  description: string;
+  params: { [K in keyof P]: ParamSpec };
+  /** bars needed before the first signal (default: the largest period-like parameter + 1) */
+  warmup?: (p: P) => number;
+  onBar: (ctx: BarContext<P>) => void;
+}
+
+export interface BacktestConfig {
+  balance?: number;
+  /** default risk per trade (fraction of equity) when a stop is given and no qty: 0.01 */
+  risk?: number;
+  leverage?: number;
+  /** absolute spread override; default the instrument's typical spread */
+  spread?: number;
+  slippage?: 'off' | 'realistic' | 'harsh';
+  /** resting limits (entries and targets): 'through' (default) needs price to trade beyond them; 'touch' fills at a touch */
+  limitFill?: 'touch' | 'through';
+  /** 'next_open' (default, no lookahead) or 'close' (fill on the signal bar's close; optimistic) */
+  fill?: 'next_open' | 'close';
+  /** charge overnight financing using the instrument's catalog rates (default true) */
+  financing?: boolean;
+  /**
+   * lower-timeframe bars used to walk each bar intrabar (the "bar magnifier"). Without it, every bar is
+   * walked open → nearer extreme → farther extreme → close, which decides which of stop or target hit first.
+   */
+  magnifier?: Candle[];
+  /** first bar index allowed to open trades (walk-forward uses this to keep warm-up out of the test) */
+  tradeFrom?: number;
+  /** close any open position at the last bar (default true) */
+  closeAtEnd?: boolean;
+  /** skip the per-trade Monte Carlo and bootstrap (faster, used inside the optimiser) */
+  fast?: boolean;
+}
+
+export interface EquityPoint {
+  time: number;
+  equity: number;
+  /** buy-and-hold equity on the same capital */
+  hold: number;
+  exposure: number; // signed position notional / equity
+}
+
+export interface BacktestMetrics {
+  bars: number;
+  years: number;
+  barsPerYear: number;
+  startEquity: number;
+  endEquity: number;
+  totalReturn: number;
+  cagr: number;
+  annVol: number;
+  sharpe: number; // annualised
+  sortino: number; // annualised
+  calmar: number | null;
+  maxDrawdown: number; // fraction (mark-to-market, per bar)
+  maxDrawdownBars: number;
+  ulcer: number;
+  exposure: number; // fraction of bars in the market
+  trades: number;
+  winRate: number;
+  profitFactor: number | null;
+  expectancyUsd: number;
+  expectancyR: number | null;
+  avgWinR: number | null;
+  avgLossR: number | null;
+  avgHoldBars: number;
+  fees: number;
+  financing: number;
+  longestLossStreak: number;
+  /** P(true Sharpe > 0), given sample size, skew and tails */
+  psr: number | null;
+  holdReturn: number;
+  holdMaxDrawdown: number;
+  holdSharpe: number;
+  /** 95% bootstrap interval of expectancy in R */
+  expectancyRCI: { lo: number; hi: number } | null;
+  monteCarlo: MonteCarloResult | null;
+  rejectedOrders: number;
+}
+
+export interface BacktestTrade extends Trade {
+  tag?: string;
+  entryBar: number;
+  exitBar?: number;
+  /** pnl as a fraction of equity at entry */
+  ret: number;
+}
+
+export interface BacktestResult {
+  strategy: string;
+  params: Params;
+  symbol: string;
+  tf: string;
+  from: number;
+  to: number;
+  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread'>> & { spread: number; magnifier: boolean };
+  metrics: BacktestMetrics;
+  trades: BacktestTrade[];
+  equity: EquityPoint[];
+  plots: Record<string, (number | null)[]>;
+  /** every buy/sell/exit call, by the bar that made it (used by the lookahead audit) */
+  signals: { bar: number; action: string }[];
+  warnings: string[];
+}

@@ -1,0 +1,123 @@
+[
+  {
+    "id": "treasury-cash-futures-basis",
+    "title": "The Treasury cash-futures basis",
+    "subtitle": "The trade that broke in March 2020 and is now too big to unwind",
+    "category": "playbooks",
+    "tier": 4,
+    "markets": ["forex"],
+    "who": "Hedge funds with repo financing and a prime broker; leveraged, and systematically important to the plumbing.",
+    "gist": "Buy the cash Treasury, sell the futures, finance the cash leg in repo — the spread is small, so you lever it 50x and discover that the risk is in the financing, not the bond.",
+    "mechanism": "A Treasury future and its cheapest-to-deliver bond must converge at delivery. Before delivery, the future typically trades rich to the cash bond by roughly the cost of carry. The trade is: buy the cash bond with repo financing, short the future, and collect the convergence.\n\nThe spread is a handful of basis points, so the trade is run at enormous leverage — historically 50-100x — with the repo leg rolled daily. That makes the position a **funding-liquidity short**: it is profitable as long as repo rolls, and it becomes a forced seller the moment haircuts rise.\n\nIn March 2020 the basis widened violently as repo markets seized and dealers could not intermediate. The unwind was a buyer's strike that forced the Fed into unprecedented Treasury purchases.",
+    "exploit": "You will not run the trade, but you must read it:\n\n- **a widening basis is a funding-stress signal**, not a bond-market signal. It says dealers and repo are strained, which is when *every* market's liquidity evaporates.\n- the basis is one of the few real-time measures of dealer balance-sheet capacity, because it is exactly the price of intermediation\n- when the basis blows out, the correct response elsewhere is to reduce gross exposure rather than express a directional view\n\nThis is the trade that taught the market that \"basis risk\" and \"funding risk\" are the same risk with different timing.",
+    "decay": "Permanent as a mechanism, but the trade's size and crowding are structural risks rather than sources of edge. Competes on financing rate, which is exactly the advantage a large balance sheet has.",
+    "risk": "The failure mode is not the spread — it is the margin call. A trade with a 2bp expected return and a 50x lever is a liquidity option sold to the repo market, and it is exercised exactly when you cannot post more collateral.",
+    "difficulty": "high",
+    "capital": "institutional",
+    "halfLife": "permanent",
+    "tags": ["basis", "repo", "leverage", "liquidity"],
+    "sources": [
+      { "label": "BIS quarterly review", "url": "https://www.bis.org/publ/qtrpdf/r_qt2006.htm" }
+    ]
+  },
+  {
+    "id": "crypto-basis-and-funding",
+    "title": "Perpetual funding and crypto basis",
+    "subtitle": "The only market where the cost of leverage is published every eight hours",
+    "category": "playbooks",
+    "tier": 2,
+    "markets": ["crypto"],
+    "who": "Basis desks, market-neutral funds, and the exchanges that monetise the funding flow.",
+    "gist": "Perpetual futures pay a funding rate to keep price near spot — that payment is a public, real-time quote for the cost of leverage, and it is arbitrageable.",
+    "mechanism": "A perpetual swap has no expiry, so the exchange uses a funding payment between longs and shorts to anchor it to spot. When longs dominate, funding is positive and longs pay shorts.\n\nThe cash-and-carry trade is: buy spot, short the perp, collect funding. The annualised yield is the funding rate times the number of periods, and it can be very large in bull markets. The trade is market-neutral on price and exposed to **exchange, custody and liquidation risk** — which is exactly what blew up in 2022.\n\nBecause funding is published, this is the rare case where the price of leverage is observable in real time by anyone.",
+    "exploit": "Two uses:\n\n- **as a trade**: cash-and-carry when annualised funding exceeds your cost of capital plus counterparty risk. Size for exchange failure, not for price.\n- **as a signal**: extreme positive funding means leveraged longs are paying dearly to stay long. That is crowding, and it unwinds violently. Extreme negative funding marks capitulation.\n\nThe signal is more robust than the trade. Funding is a direct measure of positioning cost, published continuously — no other asset class gives you this.",
+    "decay": "The mechanism is permanent. The *yield* decays as capital floods in: basis spreads compress quickly once a trade is widely known, and they blow out again only when leverage is forced out.",
+    "risk": "The trade is 'risk-free' only if the exchange survives, the custodian delivers, and your liquidation price is not hit on the short leg during a wick. In 2022, market-neutral funds lost money on counterparty failure, not on basis.",
+    "difficulty": "medium",
+    "capital": "small",
+    "halfLife": "months",
+    "tags": ["basis", "funding", "crypto", "carry"]
+  },
+  {
+    "id": "variance-risk-premium",
+    "title": "The variance risk premium",
+    "subtitle": "Implied volatility is systematically above realised — and that gap is the most reliably harvested premium in markets",
+    "category": "playbooks",
+    "tier": 3,
+    "markets": ["stocks", "forex", "commodity"],
+    "who": "Vol arbitrage funds, options market makers, and every structured-product desk.",
+    "gist": "Selling volatility earns a premium because buyers pay up for protection — but the payoff is a negative skew, so the strategy looks brilliant until it does not.",
+    "mechanism": "Implied volatility exceeds subsequent realised volatility on average, across indices and most single names. The buyer of options pays for convexity and insurance; the seller collects the difference.\n\nThis is a genuine risk premium, not an anomaly: the seller is providing crash insurance and must be compensated. The distribution of returns from short volatility is characterised by many small gains and rare catastrophic losses — the classic negative skew.\n\nLeverage and the accounting of that tail are what determine whether the strategy survives. Every \"income\" product sold to retail is a packaged version of this trade.",
+    "exploit": "The professional approach is not \"sell vol\" but \"sell vol at a price that compensates for the tail\":\n\n- measure the premium relative to its own history, and only sell when it is wide\n- **define the tail**: use spreads rather than naked options, or size so a 5-sigma day is survivable\n- separate the *carry* (steady, small) from the *convexity* (rare, large) and never let the second destroy the first\n\nThe diagnostic that matters: a short-vol book should be judged on its worst month, not its average. If you cannot state your maximum loss in advance, you are not running the trade, you are renting it.",
+    "decay": "The premium is persistent because it is compensation for risk, but it compresses in calm regimes and in crowded products. It never goes to zero — insurance always costs something.",
+    "risk": "The failure mode is a single gap: February 2018's VIX spike destroyed inverse-volatility products in a day. Sizing for the average day is how you lose years of carry in an afternoon.",
+    "difficulty": "medium",
+    "capital": "medium",
+    "halfLife": "permanent",
+    "tags": ["volatility", "carry", "tail-risk"],
+    "sources": [
+      { "label": "Cboe volatility data", "url": "https://www.cboe.com/us/options/market_statistics/" }
+    ]
+  },
+  {
+    "id": "merger-arbitrage",
+    "title": "Merger arbitrage",
+    "subtitle": "You are not betting on the deal — you are selling insurance against it breaking",
+    "category": "playbooks",
+    "tier": 3,
+    "markets": ["stocks"],
+    "who": "Event-driven funds with legal and regulatory expertise, and the financing to hold through a review.",
+    "gist": "Buying the target after announcement earns the spread, but the spread is compensation for deal-break risk and the timing of closing.",
+    "mechanism": "After an all-cash deal is announced, the target trades below the offer price. The gap reflects: time value, financing risk, regulatory risk, and the probability of a break. The arbitrageur earns the gap by holding to close.\n\nThe economics are those of an insurance writer: many small gains, occasional large losses when a deal breaks. The edge is not in predicting deals — it is in **pricing the risks better than the market**: antitrust analysis, financing conditions, shareholder votes, and the specific regulatory bodies involved.\n\nThe most important variable is the *break price*, which is not zero: after a break, the target typically falls toward its pre-announcement level, which is why the loss is a multiple of the gain.",
+    "exploit": "The trade is a credit-like analysis of a legal process:\n\n- compute the spread annualised, then compare to the probability-weighted break loss. A 3% spread with a 10% break risk is not a trade.\n- the edge is in **regulatory and structural detail** — which agency reviews, what the remedy package looks like, whether the financing has a market-out\n- spread widening on a deal that has not changed is the market repricing break probability; that is where the mispricing appears\n\nFor non-specialists, the practical use is as a **risk-appetite gauge**: merger spreads widening across the board is a signal that event risk is repricing, which typically precedes broader de-risking.",
+    "decay": "Permanent as a strategy; the spread compresses with competition. Active antitrust environments widen spreads, which is when the premium is worth having.",
+    "risk": "Deal breaks are correlated with market stress, so the strategy is short a put on the market. And regulatory outcomes are genuinely binary — the 2018 AT&T/Time Warner litigation was a coin flip that happened to land.",
+    "difficulty": "high",
+    "capital": "medium",
+    "halfLife": "permanent",
+    "tags": ["event-driven", "legal", "insurance"],
+    "sources": [
+      { "label": "FTC/DOJ merger review", "url": "https://www.ftc.gov/enforcement/mergers" }
+    ]
+  },
+  {
+    "id": "convertible-arbitrage",
+    "title": "Convertible arbitrage",
+    "subtitle": "Long the bond, short the stock — earning the volatility and the credit spread while pretending to be neutral",
+    "category": "playbooks",
+    "tier": 4,
+    "markets": ["stocks"],
+    "who": "Specialist funds; the strategy's returns are driven by the issuance cycle and by financing.",
+    "gist": "A convertible embeds a call option on the issuer's stock; hedging the equity leg leaves you long volatility and short credit — two premiums, one instrument.",
+    "mechanism": "Buying a convertible and shorting the underlying delta produces a position that is long the embedded volatility and long the credit spread of an issuer that is usually lower-rated. The fund earns the volatility premium and the credit spread, and is exposed to the correlation between the two.\n\nThe supply side matters enormously: issuance is concentrated in periods when companies want cheap financing, and the terms (conversion premium, coupon, puts) determine how much edge exists. When issuance dries up, spreads compress and returns fall.\n\nThis is one of the genuine institutional strategies that is hard to replicate at retail scale — because the short-delta hedge needs constant rebalancing, borrow, and financing.",
+    "exploit": "If you cannot run the full strategy, extract its signals:\n\n- **convertible issuance is a financing-stress signal**. A company issuing a convertible with a high conversion premium is paying up for capital while pretending it is not dilution.\n- **convertible arbitrage unwinds are forced selling**: when funds face redemptions, they sell the liquid leg, which is often the underlying stock short — pushing prices in ways unrelated to fundamentals.\n- for the retail version, a convertible is often the best expression of a credit-plus-equity view in one instrument, with defined downside via the bond floor (assuming the issuer survives).",
+    "decay": "Cyclical, driven by issuance and by volatility. The strategy's capacity is limited by issuance, and returns compress when too much capital chases too few deals.",
+    "risk": "The 'arbitrage' label is false comfort: if the issuer deteriorates, the bond floor collapses and the equity hedge stops working — the two legs become correlated exactly when you need them not to be.",
+    "difficulty": "extreme",
+    "capital": "large",
+    "halfLife": "years",
+    "tags": ["arbitrage", "credit", "volatility"]
+  },
+  {
+    "id": "fx-carry-and-intervention",
+    "title": "FX carry and the intervention game",
+    "subtitle": "Get paid to hold a currency until the carry is wiped out in a week",
+    "category": "playbooks",
+    "tier": 3,
+    "markets": ["forex"],
+    "who": "Macro funds, real-money accounts, and the central banks on the other side.",
+    "gist": "Borrow in a low-yielding currency, hold a high-yielding one, collect the differential — a strategy with a positive average return and a fat left tail.",
+    "mechanism": "Interest-rate differentials are the structural driver of FX. A carry position earns the differential and loses on depreciation. Historically the differential has more than compensated, because high-yielders tend to appreciate or hold — the 'forward premium puzzle'.\n\nThe catch is the payoff distribution: carry strategies earn steadily and then lose years of return in a single risk-off episode, when funding currencies rally and leveraged positions unwind simultaneously. Every participant is positioned the same way, so the exit is a stampede.\n\nThe second structural layer is intervention. Central banks with managed currencies defend levels with reserves, and the reserve data is published — so a shrinking reserve buffer is a public countdown to a devaluation.",
+    "exploit": "Run carry as a **risk-managed short-volatility position**, not as a yield harvest:\n\n- size for the crash, not for the carry. The trade is compensated only if you survive the unwind.\n- monitor the funding currency's funding stress — a rising cross-currency basis means the carry trade is becoming expensive to finance, which is the early warning\n- **watch reserves**: for a managed currency, months of import cover and the pace of reserve decline tell you how long the peg can hold. This is the most asymmetric trade in macro when the buffer is nearly gone.\n\nThe genuine edge is not in the carry; it is in knowing *when the peg breaks*. That is a solvency question with public data.",
+    "decay": "The forward premium puzzle persists because it is compensation for crash risk. Individual carry pairs decay as the differential compresses.",
+    "risk": "The classic failure: years of carry earned, then a 20% depreciation in a month. Leverage makes it terminal. Peg breaks are also discontinuous — you cannot stop out gracefully when the market gaps.",
+    "difficulty": "medium",
+    "capital": "medium",
+    "halfLife": "years",
+    "tags": ["fx", "carry", "intervention", "tail-risk"],
+    "sources": [
+      { "label": "IMF COFER reserves", "url": "https://data.imf.org" },
+      { "label": "BIS", "url": "https://www.bis.org/statistics/" }
+    ]
+  }
+]

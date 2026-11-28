@@ -114,6 +114,23 @@ export function TopBar({ onSearch }: { onSearch: (initial?: string) => void }) {
         {Icons.replay}
         <span className="text-[12px]">Replay</span>
       </button>
+      <button
+        className="icon-btn"
+        onClick={() => S().set({ edgeOpen: true })}
+        title="The Edge Library — the structural advantages, the grey markets, the illegal ones, and how each decays"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z" />
+        </svg>
+        <span className="hidden text-[12px] 2xl:inline">Edge</span>
+      </button>
+      <button className="icon-btn" onClick={() => S().set({ backtestOpen: true })} title="Strategy Lab — backtest, optimise and walk-forward a strategy through the real paper broker">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M9 3h6M10 3v6L4.5 18.5A2 2 0 0 0 6.2 21h11.6a2 2 0 0 0 1.7-2.5L14 9V3" />
+          <path d="M7 15h10" />
+        </svg>
+        <span className="hidden text-[12px] 2xl:inline">Lab</span>
+      </button>
       <div className="seg ml-1" title="Chart layout">
         {([1, 2, 4] as const).map((n) => (
           <button

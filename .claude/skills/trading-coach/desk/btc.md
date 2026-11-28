@@ -17,7 +17,8 @@ Flips bullish on: reclaim 65,300 and hold, then a higher low; ETF flows turning 
 ## What drives it now
 - Spot ETF flows: −$1.25bn last week, record IBIT single-day outflow.
 - Risk appetite / Nasdaq (AI sell-off): BTC trades as a high-beta risk asset here, not a hedge.
-- Corporate treasury stress: Strategy (MSTR) −30% — watch for forced selling narratives.
+- Corporate treasury stress: Strategy (MSTR) −30% w/w to $77.80, holds 850,849 BTC at avg $75,452 (BTC ~20% below its cost). **MSCI removes MSTR from several indexes after the Nov 30 close**: passive selling of MSTR, and a "will they have to sell BTC?" narrative. They don't have to, but narratives move price.
+- Wintermute: "50k range without renewed ETF inflows". November ETF outflows ~$3.5bn (vs $0.5bn in Oct).
 - Fed hike path (same as gold).
 
 ## What would make me wrong
@@ -30,4 +31,5 @@ Flips bullish on: reclaim 65,300 and hold, then a higher low; ETF flows turning 
 
 ## Log
 - 2026-11-22: Dossier opened. Calls #3, #4 logged.
-- 2026-11-25: Bounce stalled at 64,603 (Nov 23), short of 65,300. Lower highs on 4h, ~58.4k after PCE dip. Day calls #6, #7 logged.
+- 2026-11-22 (late): Added MSCI/MSTR removal (Nov 30) and the ETF outflow totals. View unchanged.
+- 2026-11-25: Bounce stalled at 64,603 (Nov 23), short of 65,300. Lower highs on 4h, ~58.4k after PCE dip. Day calls #14, #15 logged (#6, #7 in the old log).

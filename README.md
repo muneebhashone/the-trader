@@ -21,6 +21,7 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - Crypto: live Binance prices and order book, with Bybit/OKX as fallbacks.
 - Forex, metals and US stocks/ETFs stream in real time from TradingView with a real bid/ask, with no keys needed. Yahoo is the fallback.
 - Commodities stream in real time from TradingView spot CFDs: gold, silver, platinum, palladium, WTI and Brent oil, natural gas, copper, corn, wheat, soybeans, coffee, sugar and cocoa. They trade in lots of one exchange contract, with real exchange hours. OKX perps and Yahoo futures are the fallbacks.
+- PSX (Pakistan Stock Exchange): eight liquid names (OGDC, PPL, PSO, LUCK, HBL, MEBL, ENGRO, SYS) quote in PKR through the same feeds, on the real PSX session: Mon–Thu 09:32–15:30, and Friday 09:17–12:00 and 14:32–16:30 PKT, with the 2026 holiday calendar. Sizing is cash-only (no leverage, whole shares) because PSX retail is a cash market. Real per-side costs are charged: brokerage of 0.15% or Rs 0.03/share, whichever is higher, plus PSX laga and the SECP levy, plus 15% sales tax, about 0.35% round trip. The ±10% daily price band is enforced, and blank short selling is refused, as the PSX rulebook requires. Any other PSX name can be opened by typing its Yahoo form, e.g. `FFC.KA`. PKR is converted to the USD account through the live USDPKR rate.
 - Optional free OANDA / Alpaca keys in `.env` (see `.env.example`) take priority over TradingView when set. Optional TradingView account cookies unlock what your plan allows (Pine indicators, longer intraday history).
 - The feed reconnects by itself. When TradingView can't serve a request (older intraday history, an outage), the next feed does, so charts never go blank.
 
@@ -43,6 +44,41 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - Size by risk %, with leverage and margin.
 - Realistic costs: spread, slippage, fees, swap/funding, margin call and liquidation.
 
+**Strategy Lab: backtest, optimise, walk-forward** (top bar → *Lab*, or the CLI)
+- Every backtest fill goes through **the same broker as the paper account**, so a backtest pays the same spread, fees, slippage, swaps and stop-outs. There is no second, friendlier cost model.
+- No lookahead by construction. A strategy sees bars up to the one that just closed, and its orders fill at the **next bar's open**. A stop the next bar gaps through fills at the gap.
+- **Bar magnifier:** walk each bar with real lower-timeframe bars, so when a bar touches both your stop and your target, real data decides which came first. Without it, the backtest counts those bars and warns you.
+- **Trade-through limit fills** by default: a resting limit needs price to trade beyond it, because at exactly your price you would be queued and often missed.
+- The report covers return, CAGR, Sharpe, Sortino, Calmar, drawdown and its duration, and exposure. Alongside them:
+  - the **Probabilistic Sharpe Ratio**: the chance the true Sharpe is above 0
+  - a bootstrap CI of expectancy
+  - a trade-order Monte Carlo of drawdown and ruin
+  - a buy-and-hold benchmark
+  - plain-language warnings
+- **Optimiser:** grid search with the **Deflated Sharpe Ratio**, which asks whether the winner beats the best of N worthless tries. It also gives a **plateau score**: do neighbouring settings work too, or is the winner a lone spike? A score heatmap shows which.
+- **Walk-forward:** tune on one window, trade the next unseen one, repeat, and stitch only the unseen results. It reports efficiency and parameter churn. This is where most strategies die, and the Lab says so.
+- **Lookahead audit:** re-runs the strategy on truncated history and checks custom indicators for repainting.
+- Seven built-in published systems: buy-and-hold, SMA cross, Donchian/Turtle, Connors RSI(2), Bollinger reversion, MACD trend, and trend pullback. Write your own in `strategies/*.ts`; `strategies/example-breakout.ts` documents the API.
+
+**Live-money readiness and trading rules**
+- **Readiness** (top of Stats, or `trader readiness`) runs nine checks on your journal:
+  - 100+ trades
+  - an edge whose 95% bootstrap interval clears zero
+  - expectancy of at least 0.1R
+  - drawdown of 20% or less
+  - stops on every trade
+  - consistent sizing
+  - no tilt flags
+  - no stop-outs
+  - consistency across the record
+
+  It ends with the next thing to fix.
+- **Trading rules** (Account → Settings) are enforced by the broker the way a prop firm enforces them: require a stop, a max risk per trade, a daily loss limit, max trades per day, and a cool-off after a losing streak.
+
+**Portfolio risk** (`trader risk`, `/api/risk`)
+- It shows the book's historical 1-day VaR (95/99%), expected shortfall (97.5%), the correlation matrix, each position's share of the tail loss, and the worst real days replayed against today's positions.
+- `--add BTCUSDT:3000` tests a trade before you place it. The output warns when two positions are really one bet.
+
 **Bar Replay**
 - Pick a date, hide the future, and trade candle by candle on a separate Replay account.
 
@@ -59,6 +95,20 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - 12 famous market scenarios to replay.
 - A 120-term glossary.
 - Everything is unlocked.
+
+**Edge — the unfair-advantage library** (top bar, or `Ctrl K` → *Edge library*)
+- 65 entries on where the money actually comes from: open data nobody reads, market plumbing (order flow, dark pools, rebalances, gamma, borrow), capital and access advantages, forced flows, the professional playbooks (basis, carry, variance premium, merger and convertible arb), and the grey markets.
+- **China**: T+1 and price limits, the dragon-tiger list, the northbound flow that stopped being published in 2024, 场外配资, snowballs and DMA, the day short selling was switched off, the legal definition of HFT, A-share options routed through Hong Kong, QDII premium, the policy put.
+- **Russia**: blocked assets and the OTC exit, Type-C accounts, stablecoin rails, mirror trades, the sanctioned-commodity discount, trapped rupees.
+- **Illegal**: insider trading, spoofing, front-running, painting the tape, naked shorting, pumps, window dressing, expert networks.
+- Every entry answers the same four questions: *who holds it*, *the mechanism*, *how you exploit it or defend against it*, *why it decays and how it kills you*. Tier is accessibility, not quality — T1 you can act on this week, T5 needs an entity or a jurisdiction.
+- **Live signals** tab: the datasets the entries point at, fetched from the publishers and cached locally, each showing its own as-of date:
+  - CFTC positioning for gold, silver, WTI, BTC and ES, with crowding percentiles against each contract's own history.
+  - Today's Reg SHO threshold list, cross-referenced against your watchlist.
+  - SEC fails-to-deliver, from the latest half-month archive (the ZIP is read with a small built-in reader — no dependency), aggregated per symbol and matched to your watchlist.
+  - PSX (Pakistan Stock Exchange): KSE-100, ALLSHR, KSE30 and the other indices plus the day's trades, volume and value, from the data portal snapshot.
+  Nothing is estimated: a failed feed reports its error instead of a number.
+- **"What applies to me"** filter: set your capital band and the markets you trade, and the library hides the edges you structurally cannot reach (prime brokerage, IPO allocation, institutional basis trades) instead of wasting your attention.
 
 **Accounts**
 - $10,000 start. Resets are logged so blow-ups stay visible.
@@ -78,6 +128,7 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 
 Open Claude Code in this folder while the app is running and ask things like:
 
+- “brief me on the markets” / “what do you think of gold?”
 - “review my last 5 trades”
 - “what am I looking at?”
 - “give me a mission”
@@ -86,12 +137,24 @@ Open Claude Code in this folder while the app is running and ask things like:
 
 The `trading-coach` skill (`.claude/skills/trading-coach/`) reads your live state, journal and chart snapshots. It replies by drawing on your chart, grading trades in the journal, and adding missions and messages to the **Coach** tab.
 
+**The Desk.** The coach keeps market views and makes probabilistic calls (probability, target, invalidation, deadline) in `.claude/skills/trading-coach/desk/`. Every call is scored automatically against real candles, misses included, with a calibration (Brier) score. You can see the views and the track record under **Coach → Desk**.
+
 The coach uses a command-line tool you can also run yourself:
 
 ```
 npm run -s trader -- help
 npm run -s trader -- trades --last 10
 npm run -s trader -- stats
+npm run -s trader -- scan     # the whole market board in one table
+npm run -s trader -- calls    # the coach's calls and its track record
+npm run -s trader -- edge     # the unfair-advantage library (add a word to search)
+npm run -s trader -- edge-live # CFTC positioning + Reg SHO threshold list, live
+npm run -s trader -- readiness # are you ready for real money?
+npm run -s trader -- risk      # VaR / ES / correlations of the open book
+npm run -s trader -- strategies
+npm run -s trader -- backtest donchian-breakout BTCUSDT 1d --from 2018-01-01 --audit
+npm run -s trader -- optimize donchian-breakout BTCUSDT 1d --from 2018-01-01 --only entry,exit
+npm run -s trader -- walkforward donchian-breakout BTCUSDT 1d --from 2018-01-01 --only entry,exit
 ```
 
 ## Folders
@@ -100,6 +163,8 @@ npm run -s trader -- stats
 - `bridge/`: the app ↔ coach exchange: `state.json`, `snapshots/`, `coach-inbox/`.
 - `content/`: lessons, glossary and scenarios as JSON.
 - `packages/engine`: the broker simulator (tested: `npm test`).
+- `packages/backtest`: the backtester, optimiser and walk-forward, on top of the broker.
+- `strategies/`: your own strategies (one `.ts` file each).
 - `packages/data`: market data feeds.
 - `apps/server`: API + websocket.
 - `apps/web`: the UI.

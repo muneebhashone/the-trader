@@ -10,7 +10,9 @@ export const BRIDGE_DIR = path.join(ROOT, 'bridge');
 export const SNAPSHOT_DIR = path.join(BRIDGE_DIR, 'snapshots');
 export const INBOX_DIR = path.join(BRIDGE_DIR, 'coach-inbox');
 export const STATE_FILE = path.join(BRIDGE_DIR, 'state.json');
+export const DESK_DIR = path.join(ROOT, '.claude', 'skills', 'trading-coach', 'desk');
 export const CONTENT_DIR = path.join(ROOT, 'content');
+export const STRATEGY_DIR = path.join(ROOT, 'strategies');
 export const WEB_DIST = path.join(ROOT, 'apps', 'web', 'dist');
 
 export function ensureDirs() {

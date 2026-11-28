@@ -22,6 +22,7 @@ A TradingView-style workspace with a built-in learning system, and Claude (via C
 | Crypto | Binance public REST + WebSocket (fallback: Coinbase / Kraken) | None | Yes, tick level | Years of klines |
 | Forex | OANDA v20 practice account | Free | Yes, streaming bid/ask | Years of candles |
 | Stocks / ETFs | Alpaca Market Data (IEX feed) | Free | Yes (IEX) | Years of bars |
+| PSX equities (Pakistan) | TradingView / Yahoo (`.KA`) | None | Yes (PKR) | Daily+ |
 
 - Keys live in a local `.env`, never committed.
 - **Crypto feed fallback:** Binance by default. If it's unreachable from the user's network, the app automatically switches to Bybit, OKX, Kraken or Coinbase (all public, no signup). It works with or without a VPN, and nothing is region-restricted in the app.
@@ -252,6 +253,7 @@ CLI ─────────────────────────�
 - User is in Pakistan: PKT time display, no region restrictions, automatic crypto feed fallback, offshore-style leverage limits.
 - Starter watchlist: defaults in §2 (includes gold, XAU/USD, which is very popular with traders in Pakistan). Any symbol can be added later from the search bar.
 - Everything is unlocked (freestyle). Resets and liquidations are still logged.
+- PSX is modelled as the cash market it is: `maxLeverage` 1, whole shares, no overnight financing, session 09:32–15:30 PKT Mon–Fri. `USDPKR` is subscribed unconditionally so the engine converts PKR notionals to the USD account; without that rate `ccyToUsd` falls back to 1:1 and would price a ₨310 share as $310.
 
 ## Implementation notes (v0.1 as built)
 - Crypto fallbacks implemented: Bybit and OKX (REST polling). Kraken/Coinbase not implemented.

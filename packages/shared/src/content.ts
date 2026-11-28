@@ -107,3 +107,73 @@ export interface GlossaryEntry {
 }
 
 export const TRACKS = ['Foundations', 'Price Action', 'Indicators', 'Risk', 'Markets', 'Strategy', 'Psychology'] as const;
+
+// ------------------------------------------------------------------ edge library
+//
+// The unfair-advantage library. Every entry answers the same four questions, which
+// is what separates it from a list of "tips":
+//   1. who actually holds this edge,
+//   2. the mechanism (why the money exists),
+//   3. how you exploit it *or* defend against it,
+//   4. why it decays and what kills you.
+// `tier` is accessibility, not quality: 1 = anyone can act on it today,
+// 5 = you need a legal entity, a broker relationship, or a jurisdiction.
+
+export type EdgeCategory = 'data' | 'structure' | 'access' | 'flows' | 'playbooks' | 'china' | 'russia' | 'illegal';
+export type EdgeTier = 1 | 2 | 3 | 4 | 5;
+export type EdgeHalfLife = 'permanent' | 'years' | 'months' | 'weeks' | 'fragile';
+
+export interface EdgeSource {
+  label: string;
+  url?: string;
+}
+
+/** Live panels an edge maps onto, so the library can point at current data. */
+export type EdgeLiveKey = 'cot' | 'threshold' | 'ftd' | 'psx';
+
+export interface EdgeEntry {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: EdgeCategory;
+  tier: EdgeTier;
+  markets: string[];
+  /** Who holds this edge in practice. */
+  who: string;
+  /** The one-sentence version. */
+  gist: string;
+  /** Why the money exists — the plumbing. Markdown. */
+  mechanism: string;
+  /** What you actually do with it, or how you defend against it. Markdown. */
+  exploit: string;
+  /** Why the edge erodes. Markdown. */
+  decay: string;
+  /** How it kills you. Markdown. */
+  risk: string;
+  difficulty: 'low' | 'medium' | 'high' | 'extreme';
+  capital: 'none' | 'small' | 'medium' | 'large' | 'institutional';
+  halfLife: EdgeHalfLife;
+  tags?: string[];
+  sources?: EdgeSource[];
+  /** Which Live signals panel(s) show this edge's data right now. */
+  live?: EdgeLiveKey[];
+}
+
+export const EDGE_CATEGORIES: { id: EdgeCategory; label: string; blurb: string }[] = [
+  { id: 'data', label: 'Data', blurb: 'Public information nobody bothers to read — filings, positioning, fails, factor returns.' },
+  { id: 'structure', label: 'Structure', blurb: 'Market plumbing: order flow, dark pools, rebalances, gamma, borrow, auctions.' },
+  { id: 'access', label: 'Access', blurb: 'Capital, instruments and venues you are not offered: private markets, leverage, locates.' },
+  { id: 'flows', label: 'Flows', blurb: 'Reading the crowd: positioning, forced sellers, passive inflows, squeezes.' },
+  { id: 'playbooks', label: 'Playbooks', blurb: 'The professional strategies whose edge is structural: basis, carry, vol premium, arb.' },
+  { id: 'china', label: 'China', blurb: 'The most engineered equity market on earth — and the grey channels around it.' },
+  { id: 'russia', label: 'Russia', blurb: 'A severed market: blocked assets, Type-C accounts, stablecoin rails, mirror trades.' },
+  { id: 'illegal', label: 'Illegal', blurb: 'Actually against the rules. Enforcement is probabilistic — price that in.' },
+];
+
+export const EDGE_TIERS: { tier: EdgeTier; label: string; blurb: string }[] = [
+  { tier: 1, label: 'Open', blurb: 'Free data or a public filing. You can act this week.' },
+  { tier: 2, label: 'Craft', blurb: 'Needs real work: a script, a database, a model, patience.' },
+  { tier: 3, label: 'Structural', blurb: 'Gated by venue, account type, or a relationship.' },
+  { tier: 4, label: 'Capital', blurb: 'Gated by the size of your balance sheet or your mandate.' },
+  { tier: 5, label: 'Jurisdiction', blurb: 'Gated by where you live, what entity you own, or which rail you use.' },
+];

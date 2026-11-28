@@ -24,6 +24,28 @@ function fmt(tz: string): Intl.DateTimeFormat {
 
 const WD: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
+/**
+ * PSX exchange holidays (weekdays only). Source: PSX holiday calendar notice of 20 Jan 2026
+ * (psx.com.pk/psx/exchange/general/calendar-holidays), with Eid Milad-un-Nabi moved to 26 Aug by the
+ * PSX notice of 20 Aug 2026. Islamic dates are moon-dependent and PSX can add ad-hoc closures; add
+ * 2027 when PSX publishes it (usually late December).
+ */
+export const PSX_HOLIDAYS = new Set<string>([
+  '2026-02-05', // Kashmir Day
+  '2026-03-20', // Juma-tul-Wida
+  '2026-03-23', // Eid-ul-Fitr / Pakistan Day
+  '2026-05-01', // Labour Day
+  '2026-05-26', // Eid-ul-Azha
+  '2026-05-27', // Eid-ul-Azha
+  '2026-05-28', // Eid-ul-Azha / Youm-e-Takbeer
+  '2026-06-25', // Ashura
+  '2026-06-26', // Ashura
+  '2026-08-14', // Independence Day
+  '2026-08-26', // Eid Milad-un-Nabi
+  '2026-11-09', // Iqbal Day
+  '2026-12-25', // Quaid Day
+]);
+
 export interface ZonedParts {
   year: number;
   month: number;
@@ -65,6 +87,7 @@ export function zonedToUtc(year: number, month: number, day: number, hour: numbe
 
 const NY = 'America/New_York';
 const CHI = 'America/Chicago';
+const KHI = 'Asia/Karachi';
 
 // NYSE full-day holidays (2024–2027)
 const US_HOLIDAYS = new Set([
@@ -114,6 +137,24 @@ export function marketPhase(session: SessionKind, tSec: number): MarketPhase {
     // ICE US softs (coffee/cocoa/sugar): roughly 04:15-13:30 New York, Mon-Fri
     if (p.weekday === 0 || p.weekday === 6 || US_HOLIDAYS.has(ymd(p))) return 'closed';
     return mins >= 4 * 60 + 15 && mins < 13 * 60 + 30 ? 'open' : 'closed';
+  }
+  if (session === 'psx') {
+    // PSX regular market, continuous trading (psx.com.pk trading hours, checked Nov 2026):
+    //   Mon–Thu 09:32–15:30; Friday 09:17–12:00 and 14:32–16:30 (Juma break), Asia/Karachi.
+    // The pre-open auctions (09:15–09:30, Fri 09:00–09:15 / 14:15–14:30) read as 'pre'.
+    // Ramadan hours (shorter, moon-dependent) are not modelled.
+    const k = zonedParts(tSec, KHI);
+    if (k.weekday === 0 || k.weekday === 6 || PSX_HOLIDAYS.has(ymd(k))) return 'closed';
+    const km = k.hour * 60 + k.minute;
+    const at = (h: number, m: number) => h * 60 + m;
+    if (k.weekday === 5) {
+      if ((km >= at(9, 17) && km < at(12, 0)) || (km >= at(14, 32) && km < at(16, 30))) return 'open';
+      if ((km >= at(9, 0) && km < at(9, 17)) || (km >= at(14, 15) && km < at(14, 32))) return 'pre';
+      return 'closed';
+    }
+    if (km >= at(9, 32) && km < at(15, 30)) return 'open';
+    if (km >= at(9, 15) && km < at(9, 32)) return 'pre';
+    return 'closed';
   }
   // us equity
   if (p.weekday === 0 || p.weekday === 6 || US_HOLIDAYS.has(ymd(p))) return 'closed';
@@ -167,6 +208,17 @@ export function dayOrderExpiry(session: SessionKind, tSec: number): number {
   if (session === 'forex' || session === 'cme') return nextForexRollover(tSec);
   if (session === 'cbot_grains') return nextDaily(tSec, 13, 20, CHI, [1, 2, 3, 4, 5]);
   if (session === 'ice_softs') return nextDaily(tSec, 13, 30, NY, [1, 2, 3, 4, 5]);
+  if (session === 'psx') {
+    // the session close: 15:30 Mon–Thu, 16:30 Friday; skips weekends and PSX holidays
+    let t = tSec;
+    for (let i = 0; i < 15; i++) {
+      const k = zonedParts(t, KHI);
+      const close = zonedToUtc(k.year, k.month, k.day, k.weekday === 5 ? 16 : 15, 30, KHI);
+      if (close > tSec && k.weekday !== 0 && k.weekday !== 6 && !PSX_HOLIDAYS.has(ymd(k))) return close;
+      t = zonedToUtc(k.year, k.month, k.day, 12, 0, KHI) + 86400;
+    }
+    return tSec + 86400;
+  }
   const p = zonedParts(tSec, NY);
   const close = zonedToUtc(p.year, p.month, p.day, 16, 0, NY);
   return close > tSec ? close : nextDaily(tSec, 16, 0, NY, [1, 2, 3, 4, 5]);

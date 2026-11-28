@@ -1,1 +1,1 @@
-{"name":"@trader/cli","version":"0.1.0","private":true,"type":"module","dependencies":{"@resvg/resvg-js":"^2.6.2","@trader/data":"*","@trader/server":"*","@trader/shared":"*"}}
+{"name":"@trader/cli","version":"0.1.0","private":true,"type":"module","dependencies":{"@resvg/resvg-js":"^2.6.2","@trader/backtest":"*","@trader/data":"*","@trader/server":"*","@trader/shared":"*"}}

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { type AccountMode, type AccountSettings, type Market, type SlippageMode, fmtPct, fmtUsd, formatTime } from '@trader/shared';
+import { type AccountMode, type AccountSettings, type Market, type SlippageMode, type TradingRules, fmtPct, fmtUsd, formatTime } from '@trader/shared';
+import { DEFAULT_RULES } from '@trader/engine';
 import { get, patch, post } from '../../lib/api';
 import { refreshAccounts } from '../../lib/actions';
 import { S, effectiveAccountId, toast, useStore } from '../../lib/store';
@@ -342,6 +343,13 @@ function SettingsForm({ a }: { a: AccountView }) {
             <option value="harsh">harsh</option>
           </select>
         </label>
+        <label className="flex flex-col gap-0.5" title="Replay only: 'through' needs the bar to trade beyond your limit price (realistic queue position); 'touch' fills on a touch">
+          <span className="label">Limit fills (replay)</span>
+          <select value={d.limitFill ?? 'touch'} onChange={(e) => upd({ limitFill: e.target.value as 'touch' | 'through' })}>
+            <option value="touch">on touch</option>
+            <option value="through">trade-through</option>
+          </select>
+        </label>
         <label className="flex flex-col gap-0.5" title="Positions are force-closed when margin level falls to this">
           <span className="label">Stop-out level %</span>
           <input
@@ -418,6 +426,37 @@ function SettingsForm({ a }: { a: AccountView }) {
         </label>
         <label className="flex items-center gap-1">
           <input type="checkbox" checked={d.showPkr} onChange={(e) => upd({ showPkr: e.target.checked })} /> Show PKR equivalent
+        </label>
+      </div>
+      <RulesEditor rules={d.rules ?? DEFAULT_RULES} onChange={(rules) => upd({ rules })} />
+    </div>
+  );
+}
+
+/** Prop-firm-style guardrails the broker enforces on new exposure. */
+function RulesEditor({ rules, onChange }: { rules: TradingRules; onChange: (r: TradingRules) => void }) {
+  const set = (p: Partial<TradingRules>) => onChange({ ...rules, ...p });
+  const numIn = (label: string, title: string, value: number, apply: (v: number) => void, step = 1, scale = 1) => (
+    <label className="flex flex-col gap-0.5" title={title}>
+      <span className="label">{label}</span>
+      <input type="number" className="num" min={0} step={step} disabled={!rules.enabled} value={Number((value * scale).toFixed(4))} onChange={(e) => apply(Math.max(0, Number(e.target.value) || 0) / scale)} />
+    </label>
+  );
+  return (
+    <div className="mt-1 flex flex-col gap-1.5" style={{ borderTop: '1px solid var(--border)', paddingTop: 6 }}>
+      <label className="flex items-center gap-1" title="The broker refuses new trades that break these rules — the way a prop firm would. Closing is always allowed.">
+        <input type="checkbox" checked={rules.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+        <span style={{ fontWeight: 600 }}>Trading rules</span>
+        <span className="label">— enforced by the broker; 0 turns a limit off</span>
+      </label>
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', opacity: rules.enabled ? 1 : 0.5 }}>
+        {numIn('Max risk / trade %', 'Loss at the stop as a % of equity', rules.maxRiskPct, (v) => set({ maxRiskPct: v }), 0.25, 100)}
+        {numIn('Daily loss limit %', 'No new trades for the rest of the UTC day once today is down this much', rules.maxDailyLossPct, (v) => set({ maxDailyLossPct: v }), 0.5, 100)}
+        {numIn('Max trades / day', 'New positions per UTC day', rules.maxTradesPerDay, (v) => set({ maxTradesPerDay: Math.round(v) }))}
+        {numIn('Cool off after N losses', 'Losing trades in a row that trigger a pause', rules.cooldownAfterLosses, (v) => set({ cooldownAfterLosses: Math.round(v) }))}
+        {numIn('Cool-off minutes', 'How long the pause lasts', rules.cooldownMinutes, (v) => set({ cooldownMinutes: Math.round(v) }), 5)}
+        <label className="flex items-center gap-1 self-end" title="Every new position must have a stop loss">
+          <input type="checkbox" disabled={!rules.enabled} checked={rules.requireStop} onChange={(e) => set({ requireStop: e.target.checked })} /> Require a stop
         </label>
       </div>
     </div>

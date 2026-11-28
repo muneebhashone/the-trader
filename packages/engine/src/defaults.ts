@@ -1,4 +1,14 @@
-import type { AccountSettings } from '@trader/shared';
+import type { AccountSettings, TradingRules } from '@trader/shared';
+
+export const DEFAULT_RULES: TradingRules = {
+  enabled: false,
+  requireStop: true,
+  maxRiskPct: 0.01,
+  maxDailyLossPct: 0.03,
+  maxTradesPerDay: 5,
+  cooldownAfterLosses: 3,
+  cooldownMinutes: 60,
+};
 
 export const DEFAULT_SETTINGS: AccountSettings = {
   slippage: 'realistic',
