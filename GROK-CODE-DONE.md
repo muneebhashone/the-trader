@@ -4,13 +4,17 @@ On `grok-work` (not pushed).
 
 ## What changed
 
-**Desk contradictions.** `deskContradictions` in `packages/shared/src/desk-claims.ts` reads open views and calls. A level claim is flagged only when the sentence names a board instrument and says it is above or below a number, and the live print disagrees. Targets, invalidations, stops, closes, squeezes, flushes, and a number that carries its own date are left alone. Two texts that give different dates for the same event (Fed, CPI, jobs, PCE, GDP, BoJ, ECB, BoE, OPEC) are flagged. The same instant in two zones is not: Dec 10 00:00 PKT and Dec 9 14:00 America/New_York agree. `GET /api/desk` returns `contradictions` (claim, file, view, board value, as-of). The macro board is raced at 3 seconds so a stuck TradingView socket cannot hang the brief. The SessionStart hook prints `Desk contradictions:` when that array is non-empty. Premarket step 6 says the snapshot already did this check. `macro.md` and the dossiers are still not in the snapshot.
+**CFTC freshness.** `presentEdge` computes it at request time, so the 6h cache cannot freeze the answer. Tuesday data, released Friday 15:30 America/New_York. A US federal holiday on Wednesday, Thursday, or Friday of that week moves the release to the next weekday (Thanksgiving 2026: the Nov 24 report is due Monday Nov 30). NYSE holidays are not this calendar: Good Friday does not delay it, Veterans Day does. Status is `current`, `delayed-by-holiday`, or `stale`, and `cot.freshness.note` always says which. A holiday does not excuse a report older than the one that should already be public. The same object is on the TFF section. Cache key is `edgeData:v2`.
 
-**Event clocks.** Each `market_events` row now has `iso` (UTC), `local` (wall clock in the event's own zone, `YYYY-MM-DD HH:MM Zone`), and `inDays`. FRED's public page stays America/Chicago. A BLS time stamped Z is still shown in America/New_York. Date-only FOMC and OPEC stay UTC.
+**TFF.** Traders in Financial Futures, futures only (`gpe5-46if`): CME bitcoin and ether cash-settled. Asset managers, leveraged funds, and dealers, each with net, open-interest share, week change, and a percentile against that side's own history. Micro, nano, and bitcoin-cash names do not match. Both rows are in `relevant` when the book or the watchlist has any crypto.
 
-**Off-hours quotes.** `market_quotes` sets `closedMarket` when the instrument's session is not the regular open, and `wideSpread` when an equity or ETF spread is over 100bp or a major FX spread is over 30bp. Equality at 100bp or 30bp is not wide. Crypto and gold are not judged on the FX line. Provenance lists those symbols and warns `not a tradable price`.
+**Relevance.** `GET /api/edge-data?relevantTo=BTCUSDT,ETHUSDT` and `market_positioning` `relevantTo`. Omitted, the server uses the active account's positions, option underlyings, and the watchlist. `relevant` is that book. `other` is the rest. A bitcoin book does not lead with the Reg SHO sample or the PSX board. The top-level `cot` / `threshold` / `ftd` / `psx` arrays are still there. `edge-live` prints the same split.
 
-**Payoff value.** `greeks.value` is the structure's current mark in USD (signed). The old mark-minus-entry figure is `greeks.pnl`. `greeks.valuePerUnit` is each leg's model price per share or coin, before the contract multiplier. The options panel was not changed.
+**OANDA.** `USD_PKR` (and `PKR_USD`) is never sent. After the account catalog loads, any other name it does not list is skipped the same way, and a failed catalog call is retried next time. `fetchQuotes` filters before the pricing request, so one missing pair cannot 400 the batch or mark the feed down. `health.feeds.unavailable` is `{ source, status, detail }` and the desk brief prints `Unavailable:` once. Yahoo or TradingView can still quote the pair.
+
+**Account mode.** Stored `mode` stays `live` or `replay`. `account_state` returns `mode` / `modeLabel` as `paper (live market data)` or `replay`, and `storedMode` as the database value, with a provenance note that `live` is paper on live prices. The session brief uses the same words.
+
+**Spot ETF flows.** Farside's bitcoin and ether tables are in `etfFlows` (source URL, as-of, unit US$m, last 15 sessions). Parentheses are outflows. The fetch sends a browser User-Agent. A page with no dated rows is an error on that table, not a zero-flow day. Bitcoin flows are relevant for a bitcoin book; ether flows for an ether book.
 
 ## Tests
 
@@ -19,12 +23,12 @@ Mock fetch only. No test opens the network.
 - `npm run plugin` — rebuilt
 - `npm run -s typecheck` — pass
 - `npm run -s plugin:check` — plugin is up to date
-- `npx vitest run` — 50 files, 439 tests, all passed
+- `npx vitest run` — 51 files, 459 tests, all passed
 
-Fixture desk text covers the 5% yield, DXY at 105, BTC 60k, VIX 20, the skips, the dated print beside a live claim, a missing board, Fed Dec 9 vs Dec 10, the PKT/New York pair, and a resolved call. The hook is spawned against a local server. Quote flags use a frozen Saturday and a Wednesday regular session.
+Freshness fixtures cover the 2026 Thanksgiving gap (Friday, Sunday, Monday 15:29 and 15:31), Veterans Day, Christmas, Juneteenth, Independence Day observed, and Good Friday. The OANDA test stubs `fetch`. The brief is spawned against a local server.
 
 ## What I could not verify
 
-- No browser pass. The options panel does not render `greeks.value`, and nothing in the web UI was edited.
-- No live `/api/desk` against TradingView. The snapshot wiring is fail-soft and timed, and the parser tests use fixture strings and a fixture board.
-- No live Alpaca quote. Spread and session flags are computed from the quote and `isMarketOpen`, with the clock injected.
+- No browser pass. `AccountTab` still renders the stored mode, so the chip on a paper account still says `live`. Nothing in the web UI was edited.
+- No live CFTC, Farside, or OANDA call in this run. Parsers and the skip use fixtures. An earlier probe got HTTP 200 from `farside.co.uk/btc/` with a browser User-Agent and a static `table.etf`; PowerShell's client got 403. That is why the flow table is included.
+- The default watchlist includes OGDC, so a default install still ranks the PSX board as relevant. A bitcoin-only `relevantTo` puts it under `other`.

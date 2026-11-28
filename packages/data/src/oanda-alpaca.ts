@@ -4,6 +4,19 @@ import { type CandleRange, type MarketDataProvider, ProviderError } from './prov
 
 const GRAN: Record<number, string> = { 60: 'M1', 300: 'M5', 900: 'M15', 1800: 'M30', 3600: 'H1', 14400: 'H4', 86400: 'D', 604800: 'W' };
 
+/**
+ * Names the v20 practice and live catalogs do not list. One unknown name in a pricing
+ * request 400s the whole batch and takes the feed down. USD_PKR is always subscribed
+ * (PSX marks convert through it) and OANDA has no PKR pair.
+ */
+export const OANDA_NOT_OFFERED = new Set(['USD_PKR', 'PKR_USD']);
+
+export interface UnavailableInstrument {
+  source: 'oanda';
+  status: 'unavailable';
+  detail: string;
+}
+
 /** OANDA v20 (free practice account). Real streaming-grade bid/ask for forex & metals. */
 export class OandaProvider implements MarketDataProvider {
   readonly id = 'oanda';
@@ -11,20 +24,71 @@ export class OandaProvider implements MarketDataProvider {
   readonly nativeTfs = Object.keys(GRAN).map(Number);
   private base: string;
   private accountId: string | null = null;
+  /** Account instrument names, once a non-empty catalog has loaded. Null until then, so a failed call is retried. */
+  private offered: Set<string> | null = null;
+  private instrumentRows: any[] | null = null;
 
   constructor(private token: string, env: string = 'practice') {
     this.base = env === 'live' ? 'https://api-fxtrade.oanda.com' : 'https://api-fxpractice.oanda.com';
   }
 
   canServe(inst: Instrument) {
-    return inst.market === 'forex' && !!inst.sources.oanda;
+    const name = inst.sources.oanda;
+    if (inst.market !== 'forex' || !name) return false;
+    if (OANDA_NOT_OFFERED.has(name)) return false;
+    if (this.offered && !this.offered.has(name)) return false;
+    return true;
+  }
+
+  /** Set once the static list or a loaded catalog says this pair is not on the venue. */
+  unavailableReason(inst: Instrument): UnavailableInstrument | null {
+    const name = inst.sources.oanda;
+    if (inst.market !== 'forex' || !name) return null;
+    if (OANDA_NOT_OFFERED.has(name) || (this.offered != null && !this.offered.has(name))) {
+      return { source: 'oanda', status: 'unavailable', detail: `${inst.symbol} (${name} is not offered)` };
+    }
+    return null;
   }
 
   private get<T>(path: string) {
     return getJson<T>(this.base + path, { headers: { Authorization: `Bearer ${this.token}`, 'Accept-Datetime-Format': 'UNIX' } });
   }
 
+  private async ensureAccount(): Promise<string> {
+    if (!this.accountId) {
+      const a = await this.get<any>('/v3/accounts');
+      this.accountId = a.accounts?.[0]?.id ?? null;
+      if (!this.accountId) throw new ProviderError('oanda: no account');
+    }
+    return this.accountId;
+  }
+
+  /** Load the account's instrument catalog. A failed or empty response leaves `offered` null so the next call retries. */
+  private async loadOffered(): Promise<void> {
+    if (this.offered?.size) return;
+    try {
+      await this.accountInstruments();
+    } catch {
+      /* static exclusions still apply */
+    }
+  }
+
+  private async accountInstruments(): Promise<any[]> {
+    if (this.instrumentRows) return this.instrumentRows;
+    const id = await this.ensureAccount();
+    const j = await this.get<any>(`/v3/accounts/${id}/instruments`);
+    const rows: any[] = j.instruments ?? [];
+    const names = new Set<string>();
+    for (const i of rows) if (typeof i?.name === 'string' && i.name) names.add(i.name);
+    if (names.size) {
+      this.offered = names;
+      this.instrumentRows = rows;
+    }
+    return rows;
+  }
+
   async fetchCandles(inst: Instrument, tfSec: number, range: CandleRange): Promise<Candle[]> {
+    if (!this.canServe(inst)) throw new ProviderError(`oanda: ${inst.sources.oanda ?? inst.symbol} is not offered`, false, []);
     const g = GRAN[tfSec];
     if (!g) throw new ProviderError(`oanda: unsupported tf ${tfSec}`);
     const out = new Map<number, Candle>();
@@ -52,14 +116,11 @@ export class OandaProvider implements MarketDataProvider {
   }
 
   async fetchQuotes(insts: Instrument[]): Promise<Quote[]> {
+    await this.loadOffered();
     const list = insts.filter((i) => this.canServe(i));
     if (!list.length) return [];
-    if (!this.accountId) {
-      const a = await this.get<any>('/v3/accounts');
-      this.accountId = a.accounts?.[0]?.id;
-      if (!this.accountId) throw new ProviderError('oanda: no account');
-    }
-    const j = await this.get<any>(`/v3/accounts/${this.accountId}/pricing?instruments=${list.map((i) => i.sources.oanda).join(',')}`);
+    const id = await this.ensureAccount();
+    const j = await this.get<any>(`/v3/accounts/${id}/pricing?instruments=${list.map((i) => i.sources.oanda).join(',')}`);
     const out: Quote[] = [];
     for (const p of j.prices ?? []) {
       const inst = list.find((i) => i.sources.oanda === p.instrument);
@@ -76,15 +137,10 @@ export class OandaProvider implements MarketDataProvider {
    * New York weekday's 17:00 rollover charges (0 = Sun … 6 = Sat). Keyed by OANDA name (EUR_USD).
    */
   async financingRates(): Promise<Map<string, { long: number; short: number; days: number[] }>> {
-    if (!this.accountId) {
-      const a = await this.get<any>('/v3/accounts');
-      this.accountId = a.accounts?.[0]?.id;
-      if (!this.accountId) throw new ProviderError('oanda: no account');
-    }
-    const j = await this.get<any>(`/v3/accounts/${this.accountId}/instruments`);
+    const rows = await this.accountInstruments();
     const WD: Record<string, number> = { SUNDAY: 0, MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6 };
     const out = new Map<string, { long: number; short: number; days: number[] }>();
-    for (const i of j.instruments ?? []) {
+    for (const i of rows) {
       const f = i.financing;
       if (!f) continue;
       const days = [0, 0, 0, 0, 0, 0, 0];

@@ -18,6 +18,8 @@ const get = async (p, ms = 2500) => {
   }
 };
 const usd = (x) => (x == null ? '?' : `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { maximumFractionDigits: 0 })}`);
+/** Stored `live` is the paper book on live prices. Replay is the historical book. Do not rename the stored value. */
+const modeLabel = (mode) => (mode === 'live' ? 'paper (live market data)' : mode === 'replay' ? 'replay' : mode ?? '?');
 
 const [accounts, health, route, desk] = await Promise.all([get('accounts'), get('health'), get('route/status'), get('desk', 2500)]);
 const lines = ['# Trading desk (The Trader)'];
@@ -26,7 +28,7 @@ if (!accounts) {
 } else {
   const a = accounts.accounts.find((x) => x.accountId === accounts.active);
   const s = a?.summary;
-  lines.push(`Account ${a?.account.name} (${a?.account.mode}, paper): equity ${usd(s?.equity)}, unrealised ${usd(s?.unrealizedPnl)}, free margin ${usd(s?.freeMargin)}. Rules ${a?.account.settings.rules?.enabled ? 'ON' : 'off'}.`);
+  lines.push(`Account ${a?.account.name} (${modeLabel(a?.account.mode)}): equity ${usd(s?.equity)}, unrealised ${usd(s?.unrealizedPnl)}, free margin ${usd(s?.freeMargin)}. Rules ${a?.account.settings.rules?.enabled ? 'ON' : 'off'}.`);
   const pos = a?.positions ?? [];
   if (pos.length) lines.push(`Open: ${pos.map((p) => `${p.symbol} ${p.qty > 0 ? 'long' : 'short'} ${Math.abs(p.qty)} (P&L ${usd(p.unrealizedPnl)}${p.sl ? `, SL ${p.sl}` : ', NO STOP'})`).join('; ')}.`);
   const opt = a?.options;
@@ -40,10 +42,16 @@ if (!accounts) {
   if (a?.lastReset) lines.push(`Last reset ${a.lastReset.time.slice(0, 16).replace('T', ' ')} UTC (the run before it made ${usd(a.lastReset.runPnl)}, balance ${usd(a.lastReset.finalBalance)}): that P&L is not in today's equity or journal.`);
   if (a?.orders?.length) lines.push(`${a.orders.length} working order(s).`);
 }
-if (health?.feeds?.providers) {
-  const down = Object.entries(health.feeds.providers).filter(([, v]) => v.active && !v.ok).map(([k]) => k);
+if (health?.feeds?.providers || health?.feeds?.unavailable) {
+  const down = Object.entries(health.feeds.providers ?? {}).filter(([, v]) => v.active && !v.ok).map(([k]) => k);
   const tv = health.feeds.tradingview;
-  lines.push(`Feeds: crypto via ${health.feeds.cryptoStream ?? '?'}${tv ? `, TradingView ${tv.connected ? 'connected' : 'DOWN'}${tv.lastDataAgoSec != null ? ` (last data ${tv.lastDataAgoSec}s ago)` : ''}` : ''}${down.length ? `; DOWN: ${down.join(', ')}` : ''}.`);
+  const unavailable = (Array.isArray(health.feeds.unavailable) ? health.feeds.unavailable : [])
+    .map((u) => (typeof u === 'string' ? u : u?.detail || (u?.source ? `${u.source}: ${u.status ?? 'unavailable'}` : '')))
+    .filter(Boolean);
+  const feeds = health.feeds.providers
+    ? `Feeds: crypto via ${health.feeds.cryptoStream ?? '?'}${tv ? `, TradingView ${tv.connected ? 'connected' : 'DOWN'}${tv.lastDataAgoSec != null ? ` (last data ${tv.lastDataAgoSec}s ago)` : ''}` : ''}${down.length ? `; DOWN: ${down.join(', ')}` : ''}`
+    : 'Feeds';
+  lines.push(`${feeds}${unavailable.length ? `. Unavailable: ${unavailable.join('; ')}` : ''}.`);
 }
 if (route) lines.push(`Broker bridge: kill switch ${route.killed ? 'ENGAGED' : 'armed'}; ${(route.venues ?? []).map((v) => `${v.venue} ${v.env} ${v.ok ? 'ok' : 'not connected'}`).join(', ') || 'no venues configured'}. Real-money routing is blocked from this session by the desk guard.`);
 if (desk?.calls) {
