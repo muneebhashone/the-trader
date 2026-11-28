@@ -18,12 +18,13 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 1. `research_strategies`: pick or confirm the strategy (or write `strategies/<name>.ts`; see `strategies/example-breakout.ts` for the API). Check `audit: true` passes for custom code (lookahead/repaint).
    Write new strategies outside the repo, in the folder the **server** reads: its `TRADER_STRATEGIES`, else `<server TRADER_ROOT>/strategies`, else `~/.the-trader/strategies` (the strategies listing returns these as `dirs`: use the last one; never write into the repo's `strategies/`). They may override a repo strategy of the same name. Cite the manifest's strategy file path and hash; changes to that external file do not make the repository dirty.
 2. **Baseline:** `research_run` mode `backtest` with default params over the full period. Note trades, CAGR, Sharpe, max DD, PSR, exposure, `vsHold`, and every warning.
-3. **Search:** mode `optimize` with `optimize: [...]` over the pre-registered ranges. Record the DSR, the plateau score (is the winner a lone spike?) and N trials.
+3. **Search:** mode `optimize` with `optimize: [...]` over the pre-registered ranges. Report `requestedConfig` metrics and any ineligibility reason alongside the selected winner; record the DSR, the plateau score (is the winner a lone spike?) and N trials.
 4. **Out of sample:** mode `walkforward` (anchored or rolling, ≥5 folds). Report OOS Sharpe/return, walk-forward efficiency and parameter churn. This is where most ideas die; say so if it dies.
 5. **CPCV (the headline):** run `research_run` in mode `cpcv` (same `optimize` list). It takes a `symbol` or a portfolio `universe` (pairs, baskets): portfolio ideas get the same headline test, with equal-weight buy-and-hold of the universe as the alpha benchmark (it only binds when the book is net long). Report:
    - Show median path Sharpe and walk-forward OOS Sharpe/efficiency together. If `oosBandIsDistribution` is false, put `result.details.oosSharpeBand` 5–95% only in details and state it is not a distribution; otherwise report the band.
    - PBO, the Deflated Sharpe and MinBTL; distinguish `configEffectiveN` (correlation-adjusted configurations in this run) from `ledgerEffectiveTrials` (effective trials across this and prior searches, used by DSR and MinBTL).
    - SPA against cash and against hold (`result.vsHold`);
+   - Report `requestedConfig` metrics and its eligibility, and `groupsTried` showing why the purge layout was chosen.
    - `result.headline.verdict` with every reason, the CPCV OOS band warning and `result.walkForward` OOS Sharpe and efficiency (if omitted, run `research_walkforward` separately). When `purgeCapped`, include `fallbackBootstrap` Sharpe CI and P(Sharpe > 0), block length and the warning that this fallback does not correct for selection; the verdict remains inconclusive.
 
    `likely-overfit` kills the idea. `inconclusive` caps the memo at INCONCLUSIVE. An edge that beats cash but not holding is beta, so say so.
@@ -40,7 +41,7 @@ Robustness: other markets · funding · magnifier · cost ×1.5
 Survivorship (PIT portfolio): last / −30% / −100% CAGR, Sharpe, max DD · affected names and member-days · unpriced members · retrospective limitations
 Verdict: KILL | INCONCLUSIVE | PAPER-TRADE   (one line why, against the kill criteria)
 If PAPER-TRADE: `npm run -s trader -- run start <strategy> <symbol> <tf> --set …`, and the drift check to watch (`run drift <id>`)
-Provenance: data sources, periods, costs model, calibration used, run ids + replay MATCH, code commit
+Provenance: data sources, periods, dataHash and replayInputHash, costs model, calibration used, run ids + replay MATCH, code commit
 ```
 Never call anything "ready for live". The strongest verdict is PAPER-TRADE, then forward-test drift decides.
 

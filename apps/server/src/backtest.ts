@@ -155,6 +155,7 @@ export class BacktestService {
     const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
     const universe: Record<string, Candle[]> = {};
     const skipped: string[] = [];
+    const dataWarnings: string[] = [];
     const sources = new Set<string>();
     let next = 0;
     let loaded = 0;
@@ -167,6 +168,7 @@ export class BacktestService {
             if (r.candles.length < 30) throw new Error(`${r.candles.length} bars`);
             universe[resolveInstrument(s).symbol] = r.candles;
             r.sources.forEach((x) => sources.add(x));
+            dataWarnings.push(...r.warnings);
           } catch (e) {
             skipped.push(`${s}: ${(e as Error).message.slice(0, 80)}`);
           }
@@ -239,9 +241,9 @@ export class BacktestService {
     const coverage = pit ? membershipCoverage(pit.mem, pit.symbols, universe, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
     if (mode !== 'portfolio') job.priorTrials = priorTrials(syms, tf, ...range).stats;
     const out = await this.spawn(job, id);
-    const manifest = this.record(id, req, job, out);
+    const manifest = this.record(id, req, job, out, [...sources]);
     if (mode !== 'portfolio') recordTrials(syms, tf, req.strategy, mode, ...range, out?.result?.trialStats);
-    return { id, manifest, sources: [...sources], coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
+    return { id, manifest, sources: [...sources], warnings: dataWarnings.sort(), coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
   }
 
   /** Write the run manifest (never fails the run: a manifest that can't be written is reported, not thrown). */
@@ -307,7 +309,7 @@ export class BacktestService {
     const inst = resolveInstrument(req.symbol);
     const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
     const own = req.data ? loadCsv(req.data.path, tf) : undefined;
-    const { candles, sources } = own ? { candles: own.candles.filter(c => (req.from === undefined || c.time >= req.from) && (req.to === undefined || c.time <= req.to)), sources: [own.source] } : await loadHistory(fetch, inst.symbol, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 5000 : undefined });
+    const { candles, sources, warnings: historyWarnings } = own ? { candles: own.candles.filter(c => (req.from === undefined || c.time >= req.from) && (req.to === undefined || c.time <= req.to)), sources: [own.source], warnings: own.warnings } : await loadHistory(fetch, inst.symbol, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 5000 : undefined });
     if (candles.length < (own ? 2 : 50)) throw new Error(`only ${candles.length} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
     const strategy = await findStrategy(req.strategy, STRATEGY_DIRS);
     const assets = await loadStrategyAssets(fetch, strategy, tf, candles);
@@ -341,7 +343,7 @@ export class BacktestService {
       params: req.params ?? {},
       config: { ...(req.config ?? {}), costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
       candles,
-      dataWarnings: own?.warnings,
+      dataWarnings: historyWarnings,
       assets,
       magnifier,
       audit: req.audit,
@@ -363,7 +365,7 @@ export class BacktestService {
     const out = await this.spawn(job, id);
     const manifest = this.record(id, req, job, out, sources);
     if (mode !== 'backtest') recordTrials([inst.symbol], tf, req.strategy, mode, ...range, out?.result?.trialStats);
-    return { id, manifest, sources, source: own?.source, warnings: own?.warnings, bars: candles.length, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
+    return { id, manifest, sources, source: own?.source, warnings: historyWarnings, bars: candles.length, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
   }
 }
 

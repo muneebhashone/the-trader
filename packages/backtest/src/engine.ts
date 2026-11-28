@@ -625,6 +625,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   if (cfg.impact && IMPACT.has(inst.market) && !liquidity(candles[n - 1].time)) warnings.push('No volume in this data: market impact could not be modelled (fills assume unlimited liquidity).');
 
   const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast);
+  if (inst.perp && metrics.maxExposure > 0) warnings.push(`Perpetual positions use fixed quantity after entry, not a continuously rebalanced exposure target; price moves, P&L and funding can change notional/equity. Maximum absolute exposure at bar closes: ${metrics.maxExposure.toFixed(2)}x (intrabar peaks may be higher).`);
   if (metrics.trades < 30) warnings.unshift(`Only ${metrics.trades} trades — far too few to separate skill from luck (aim for 100+).`);
 
   return {
@@ -705,6 +706,7 @@ export function computeMetrics(equity: EquityPoint[], trades: BacktestTrade[], b
     maxDrawdownBars: longest,
     ulcer: ulcerIndex(eq),
     exposure: equity.length ? equity.filter((e) => e.exposure !== 0).length / equity.length : 0,
+    maxExposure: equity.reduce((max, e) => Math.max(max, Math.abs(e.exposure)), 0),
     trades: trades.length,
     winRate: trades.length ? wins.length / trades.length : 0,
     profitFactor: gl < 0 ? gp / -gl : null,

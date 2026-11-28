@@ -40,9 +40,14 @@ describe('external strategy folder', () => {
     const service = new BacktestService({ getCandles: async () => { throw new Error('offline'); } } as any, () => {});
     const from = 1600000000, to = from + 99 * 86400;
     const before = priorTrials(['SPY'], '1d', from, to).stats.n;
+    let dataHash: string | undefined;
     for (const mode of ['optimize', 'cpcv'] as const) {
       const r: any = await service.run({ mode, strategy: 'external-slow', symbol: 'SPY', data: { path: csv }, minTrades: 1000, maxTrials: 1, config: { financing: false, dividends: false, fast: true } as any });
       expect(r.result.best).toBeNull();
+      if (dataHash) expect(r.manifest.dataHash).toBe(dataHash);
+      dataHash = r.manifest.dataHash;
+      expect(r.result.requestedConfig.metrics).not.toBeNull();
+      expect(r.result.requestedConfig.label).toMatch(/ineligible/);
       expect(r.result.trialStats.n).toBe(0);
       expect(priorTrials(['SPY'], '1d', from, to).stats.n).toBe(before);
     }

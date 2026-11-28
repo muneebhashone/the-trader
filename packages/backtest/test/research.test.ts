@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { type Candle, normInv, seededRng } from '@trader/shared';
 import {
   datasetKey,
+  loadHistory,
   cpcv,
   type Strategy,
   isMemberAt,
@@ -96,6 +97,17 @@ describe('point-in-time membership', () => {
   });
 });
 
+describe('closed price history', () => {
+  it('sorts fetched bars and excludes the currently forming bar with a warning', async () => {
+    const now = Math.floor(Date.now() / 1000), start = Math.floor(now / 86400) * 86400;
+    const mk = (time: number, close: number) => ({ time, open: close, high: close, low: close, close, volume: 1 });
+    const fetch = async () => ({ source: 'test', candles: [mk(start, 110), mk(start - 86400, 100)] });
+    const a = await loadHistory(fetch, 'BTCUSDT', '1d');
+    expect(a.candles).toEqual([mk(start - 86400, 100)]);
+    expect(a.warnings.join(' ')).toMatch(/incomplete.*closed bars/);
+  });
+});
+
 describe('sample-scaled research eligibility', () => {
   const slow: Strategy = {
     name: 'slow-clock', description: 'approximately three trades per year', params: {}, warmup: () => 1,
@@ -183,6 +195,6 @@ describe('multiple-testing ledger', () => {
     const c = series(900, 0.0003, 12);
     const w = walkForward(c, smaCross, { symbol: 'SPY', tf: '1d', space: { fast: [5, 10], slow: [50, 100] }, minTrades: 1, folds: 3, config: { slippage: 'off' } });
     expect(w.trialStats!.n).toBeGreaterThan(0);
-    expect(w.trialStats!.n).toBeLessThanOrEqual(3 * 4);
+    expect(w.trialStats!.n).toBeLessThanOrEqual(3 * 5);
   });
 });

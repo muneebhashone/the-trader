@@ -30,7 +30,7 @@ export function formatBacktest(r: BacktestResult): string {
     const b = m.vsHold;
     L.push(`  vs hold     alpha ${pct(b.alphaAnn)}/yr (t ${num(b.alphaT, 1)})  beta ${num(b.beta)}  tracking error ${pct(b.trackingError)}  IR ${num(b.informationRatio)}  capture up ${num(b.upCapture)} / down ${num(b.downCapture)}`);
   }
-  L.push(`  Vol (ann.)  ${pct(m.annVol)}  Ulcer ${num(m.ulcer * 100, 1)}  Exposure ${pct(m.exposure, 0)}`);
+  L.push(`  Vol (ann.)  ${pct(m.annVol)}  Ulcer ${num(m.ulcer * 100, 1)}  Exposure ${pct(m.exposure, 0)} of bars · peak notional/equity ${num(m.maxExposure, 2)}x (bar closes)`);
   L.push(`  Trades      ${m.trades}  win ${pct(m.winRate, 0)}  PF ${num(m.profitFactor)}  exp ${usd(m.expectancyUsd)}/trade  ${m.expectancyR !== null ? `${num(m.expectancyR)}R` : ''}`);
   if (m.expectancyRCI) L.push(`              95% CI of expectancy: ${num(m.expectancyRCI.lo)}R … ${num(m.expectancyRCI.hi)}R`);
   L.push(`  Avg win/loss ${num(m.avgWinR)}R / ${num(m.avgLossR)}R   avg hold ${num(m.avgHoldBars, 1)} bars   worst losing streak ${m.longestLossStreak}`);
@@ -49,7 +49,9 @@ export function formatBacktest(r: BacktestResult): string {
 
 export function formatOptimize(o: OptimizeResult, top = 10): string {
   const L: string[] = [];
-  L.push(`Tested ${o.tested} of ${o.gridSize} parameter sets, ranked by ${o.objective}.`);
+  L.push(`Tested ${o.tested} configurations (${o.gridSize} grid combinations plus any separate requested configuration), ranked by ${o.objective}.`);
+  const requested = o.requestedConfig;
+  L.push(`${requested.label}: ${JSON.stringify(requested.params)} · Sharpe ${num(requested.metrics?.sharpe)} · return ${pct(requested.metrics?.totalReturn)} · max DD ${pct(requested.metrics?.maxDrawdown)} · activity ${requested.activity ?? 'n/a'}`);
   L.push('');
   const rows = o.trials.slice(0, top);
   const keys = rows.length ? Object.keys(rows[0].params) : [];

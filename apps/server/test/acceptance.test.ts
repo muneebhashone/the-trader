@@ -124,7 +124,7 @@ describe('Pro Day acceptance (mocked feeds)', () => {
     expect(r.status).toBe(200);
     const res = r.json.result?.cpcv ?? r.json.result ?? r.json;
     expect(['likely-real', 'inconclusive', 'likely-overfit']).toContain(res.headline.verdict);
-    expect(res.splits).toBe(15); // C(6, 2)
+    expect(res.splits).toBe(res.groups * (res.groups - 1) / 2); // C(N, 2)
     expect(res.walkForward).toHaveProperty('oosSharpe');
     expect(res.walkForward).toHaveProperty('efficiency');
     expect(res.headline).toHaveProperty('walkForwardOosSharpe');
