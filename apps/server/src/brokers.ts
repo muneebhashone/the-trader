@@ -220,7 +220,22 @@ export class BrokerManager {
         break;
     }
     this.markDirty(accountId);
-    this.saveMetaSoon(accountId);
+    // algo progress and the trading-rule counters change with these events. Write them now, in the same tick as
+    // the fill they describe, so a crash can't restart an algo that forgot its fills or reset the daily limits.
+    if (e.type === 'algo' || e.type === 'fill' || e.type === 'trade_opened' || e.type === 'trade_closed') this.saveMeta(accountId);
+    else this.saveMetaSoon(accountId);
+  }
+
+  private saveMeta(accountId: string) {
+    const t = this.metaTimers.get(accountId);
+    if (t) {
+      clearTimeout(t);
+      this.metaTimers.delete(accountId);
+    }
+    const b = this.brokers.get(accountId);
+    if (!b) return;
+    const s = b.serialize();
+    repo.kvSet(`broker:${accountId}`, { lastClosed: s.lastClosed, nextRollover: s.nextRollover, time: s.time, discipline: s.discipline, algos: s.algos });
   }
 
   private saveMetaSoon(accountId: string) {
@@ -229,10 +244,7 @@ export class BrokerManager {
       accountId,
       setTimeout(() => {
         this.metaTimers.delete(accountId);
-        const b = this.brokers.get(accountId);
-        if (!b) return;
-        const s = b.serialize();
-        repo.kvSet(`broker:${accountId}`, { lastClosed: s.lastClosed, nextRollover: s.nextRollover, time: s.time, discipline: s.discipline, algos: s.algos });
+        this.saveMeta(accountId);
       }, 500),
     );
   }
