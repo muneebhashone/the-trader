@@ -6,6 +6,8 @@ import {
   conversionSeries,
   gridFromSpecs,
   loadHistory,
+  loadStrategyAssets,
+  findStrategy,
   type Objective,
   OBJECTIVES,
   type Params,
@@ -39,6 +41,7 @@ export interface BacktestJob {
   inst?: Instrument;
   financing?: FinancingPayload;
   fx?: Record<string, Candle[]>;
+  assets?: Record<string, Candle[]>;
   dividends?: { exTime: number; amount: number }[];
   dividendsBySymbol?: Record<string, { exTime: number; amount: number }[]>;
   strategy: string;
@@ -255,6 +258,8 @@ export class BacktestService {
     const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
     const { candles, sources } = await loadHistory(fetch, inst.symbol, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 5000 : undefined });
     if (candles.length < 50) throw new Error(`only ${candles.length} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
+    const strategy = await findStrategy(req.strategy, STRATEGY_DIR);
+    const assets = await loadStrategyAssets(fetch, strategy, tf, candles);
     let magnifier: Candle[] | undefined;
     if (req.magnify) {
       if (!(tfSeconds(req.magnify) < tfSeconds(tf))) throw new Error('the magnifier timeframe must be lower than the test timeframe');
@@ -284,6 +289,7 @@ export class BacktestService {
       params: req.params ?? {},
       config: { ...(req.config ?? {}), calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined },
       candles,
+      assets,
       magnifier,
       audit: req.audit,
       space,

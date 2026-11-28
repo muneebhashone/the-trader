@@ -10,6 +10,7 @@ import {
   optimize,
   runBacktest,
   smaCross,
+  pairsZscore,
   spaceSize,
   walkForward,
   type Strategy,
@@ -17,6 +18,28 @@ import {
 
 const DAY = 86400;
 const T0 = Date.UTC(2020, 0, 1) / 1000;
+
+it('exposes only asset bars closed by the main bar close', () => {
+  const main = walk(12);
+  const other = walk(12).map(c => ({ ...c, time: c.time + DAY / 2 }));
+  const seen: number[] = [];
+  const strategy: Strategy<{}> = { name: 'clock', description: '', params: {}, warmup: () => 1, onBar(ctx) {
+    const a = ctx.asset('SPY');
+    seen.push(a.bars ? a.candle().time : -1);
+    if (a.bars) expect(a.candle().time + DAY).toBeLessThanOrEqual(ctx.time + DAY);
+  } };
+  runBacktest(main, strategy, { symbol: 'SPY', tf: '1d', assets: { SPY: other }, config: { fast: true } });
+  expect(seen[0]).toBe(-1);
+  expect(seen[1]).toBe(other[0].time);
+});
+
+it('runs and audits the pairs example', () => {
+  const main = walk(100, { seed: 1 });
+  const assets = { SPY: walk(100, { seed: 2 }) };
+  const opts = { symbol: 'AAPL', tf: '1d', assets, config: { fast: true } };
+  expect(runBacktest(main, pairsZscore, opts).plots.zscore.some(x => x !== null)).toBe(true);
+  expect(lookaheadAudit(main, pairsZscore, opts).ok).toBe(true);
+});
 
 it('builds typed parameter grids and respects fixed values', () => {
   const strategy = { params: {
@@ -161,7 +184,7 @@ describe('lookahead audit', () => {
   it('passes every built-in strategy', () => {
     const c = walk(700, { seed: 21, drift: 0.0003 });
     for (const s of BUILTIN_STRATEGIES) {
-      const a = lookaheadAudit(c, s, base);
+      const a = lookaheadAudit(c, s, { ...base, assets: { SPY: walk(700, { seed: 22 }) } });
       expect(a.ok, `${s.name}: ${JSON.stringify(a.mismatches)}`).toBe(true);
     }
   });
