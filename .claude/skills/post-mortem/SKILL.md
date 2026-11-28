@@ -1,0 +1,29 @@
+---
+name: post-mortem
+description: Daily or weekly post-mortem for a professional trader in The Trader. Use when the user says "post-mortem", "review my day/week", "how did I do", "end of day", "weekly review", or "what am I doing wrong". Splits P&L into setup, cost, factor exposure and luck, checks the desk's calls and calibration, and writes the review with the one change to make next.
+---
+
+# Post-mortem
+
+Output: `bridge/desk/reports/<YYYY-MM-DD>-postmortem-<day|week>.md` and a 5-line summary in chat. Desk tone: direct, specific, no consolation.
+
+## Steps
+1. **What happened:** `journal_trades` for the period (closed and open) and `journal_stats` with `days`: net P&L, trades, win rate, expectancy in R, profit factor, max drawdown, rule breaches, mistake flags (no stop, moved stop, oversize, revenge size).
+2. **Where the money came from:** group by setup (from trade notes), symbol, side and hour. Expectancy and count per group; groups with fewer than 30 trades are "too few to tell".
+3. **What it cost:** `journal_tca`: total implementation shortfall split into delay, half-spread, impact and fees, as bp and as a % of gross P&L. Name the most expensive habit (market orders into wide spreads, chasing, trading the open).
+4. **Was it skill or beta:** for a week or longer, `journal_benchmark` (alpha with its t-stat, beta) and `journal_attribution` (FF5 + momentum). A t-stat under 2 is "not distinguishable from zero"; say it.
+5. **Luck check:** the bootstrap CI of expectancy in `journal_stats.readiness`. If it straddles zero, the period proves nothing either way.
+6. **Execution quality vs plan:** for each loser, did it hit the planned stop, or gap through it? MAE/MFE: winners cut early (MFE ≫ exit) or losers held past the stop.
+7. **The desk's calls:** `desk_snapshot`: calls resolved this period, hit rate vs stated probabilities, Brier. Update `.claude/skills/trading-coach/desk/lessons.md` with one line per miss that teaches something.
+
+## Review layout
+```
+# Post-mortem — <period>
+Result: net $X (Y R) · N trades · win% · expectancy R (95% CI lo..hi) · PF · max DD
+By setup: <setup: n, expectancy R, $>   (n < 30 marked)
+Costs: shortfall $C = Z% of gross · delay/spread/impact/fees · worst habit
+Skill vs beta: alpha (t) · beta · factor loadings   (week+ only)
+Mistakes: <flagged trades, $ cost of each class>
+Calls: <resolved, hits vs expected, Brier>
+Keep doing: <1> · Stop doing: <1> · The one change for next period: <1, measurable>
+```
