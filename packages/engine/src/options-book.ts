@@ -129,6 +129,8 @@ export interface OptionPreview {
   quote?: { bid: number | null; ask: number | null; mark: number | null; markIv: number | null; time: number; source: string } | null;
   /** the position on this underlying after the trade, valued at expiry (premium paid/received included) */
   after?: { legs: { symbol: string; qty: number }[]; maxLossUsd: number | null; maxGainUsd: number | null; definedRisk: boolean; note?: string };
+  /** where the account's rules leave this underlying after the trade */
+  ruleAfter?: string;
 }
 
 /**
@@ -535,6 +537,8 @@ export class OptionsBook {
     if (need > EPS && need > free + 1e-6) return { ...out, ok: false, error: `Insufficient margin: need ${need.toFixed(2)} USD, free ${free.toFixed(2)} USD` };
     const ruleErr = this.ruleError(c, req.side, qty, price);
     if (ruleErr) return { ...out, ok: false, error: ruleErr };
+    const rs = this.ruleStatus(c.underlying, after);
+    if (rs) out.ruleAfter = rs.within ? `within the rules after this trade (max loss ${rs.maxLossUsd == null ? 'n/a' : (-rs.maxLossUsd).toFixed(0)} USD${rs.pctEquity != null ? `, ${(rs.pctEquity * 100).toFixed(2)}% of equity` : ''})` : `STILL IN BREACH after this trade: ${rs.reason ?? `max loss ${(-(rs.maxLossUsd ?? 0)).toFixed(0)} USD = ${((rs.pctEquity ?? 0) * 100).toFixed(2)}% of equity vs ${(rs.limitPct * 100).toFixed(2)}% limit`}; see risk_hedge for the cheapest fix`;
     return out;
   }
 
@@ -600,6 +604,120 @@ export class OptionsBook {
         out.push({ underlying: u, maxLossUsd: pay.maxLossUsd, pctEquity: -(pay.maxLossUsd ?? 0) / eq, rule: `max loss at expiry above the ${(r.maxRiskPct * 100).toFixed(2)}% per-trade limit` });
     }
     return out;
+  }
+
+  /** Where the account's rules leave this underlying after a set of trades (null when rules are off). */
+  ruleStatus(underlying: string, positions: OptionPosition[] = [...this.positions.values()]): { within: boolean; maxLossUsd: number | null; pctEquity: number | null; limitPct: number; reason?: string } | null {
+    const r = this.broker.account.settings.rules;
+    if (!r?.enabled) return null;
+    const group = positions.filter((p) => p.contract.underlying === underlying && Math.abs(p.qty) > EPS);
+    if (!group.length) return { within: true, maxLossUsd: 0, pctEquity: 0, limitPct: r.maxRiskPct };
+    const c = group[0].contract;
+    const pay = expiryPayoff(group, this.spotOf(c) ?? c.strike);
+    const eq = this.broker.summary().equity;
+    if (pay.multiExpiry) return { within: true, maxLossUsd: null, pctEquity: null, limitPct: r.maxRiskPct, reason: 'multi-expiry: not judged' };
+    if (!pay.definedRisk) return { within: !r.requireStop, maxLossUsd: null, pctEquity: null, limitPct: r.maxRiskPct, reason: 'unlimited loss (net short calls)' };
+    const pct = eq > 0 ? -(pay.maxLossUsd ?? 0) / eq : null;
+    return { within: !(r.maxRiskPct > 0) || (pct ?? 0) <= r.maxRiskPct + 1e-9, maxLossUsd: pay.maxLossUsd, pctEquity: pct, limitPct: r.maxRiskPct };
+  }
+
+  /**
+   * The cheapest trades that bring an underlying's options inside the rules: every single leg (buy or sell, 1..2x the
+   * largest held size, on the given contracts, which should share the book's expiry) plus closing each held leg, then
+   * every pair of the 20 most improving single moves. Priced at the touch with the book's fees; ranked by cash out
+   * (premium paid + fees, net of any credit). Returns up to `top` fixes with the max loss, % of equity and greeks
+   * change after each, or why none was found.
+   */
+  hedgeToRule(underlying: string, contracts: OptionContract[], top = 3) {
+    const status = this.ruleStatus(underlying);
+    if (!status) return { status: null, fixes: [], note: 'rules are off: nothing to fix against' };
+    if (status.within) return { status, fixes: [], note: 'already within the rules' };
+    const held = [...this.positions.values()].filter((p) => p.contract.underlying === underlying);
+    const maxQty = Math.max(...held.map((p) => Math.abs(p.qty)), 1);
+    const step = held[0]?.contract.style === 'equity' ? 1 : 0.1;
+    const sizes = [...new Set([step, maxQty / 2, maxQty, maxQty * 2].map((q) => Math.max(step, Math.round(q / step) * step)))];
+    type Move = { symbol: string; contract: OptionContract; side: Side; qty: number; price: number; fee: number };
+    const moves: Move[] = [];
+    const add = (c: OptionContract, side: Side, qty: number) => {
+      const q = this.market.quote(c.symbol);
+      const price = side === 'buy' ? q?.ask : q?.bid;
+      if (price == null || !(price > 0)) return;
+      moves.push({ symbol: c.symbol, contract: c, side, qty: Number(qty.toFixed(8)), price, fee: this.fee(c, qty, price) });
+    };
+    for (const p of held) add(p.contract, p.qty > 0 ? 'sell' : 'buy', Math.abs(p.qty)); // close each leg
+    for (const c of contracts) {
+      if (c.underlying !== underlying || c.expiry <= this.broker.now()) continue;
+      for (const n of sizes) {
+        add(c, 'buy', n);
+        add(c, 'sell', n);
+      }
+    }
+    const apply = (ms: Move[]) => {
+      let ps = [...this.positions.values()].map((p) => ({ ...p }));
+      for (const m of ms) {
+        const signed = m.side === 'buy' ? m.qty : -m.qty;
+        const x = ps.find((p) => p.symbol === m.symbol);
+        if (x) {
+          // closing at the touch realises the difference: carry it as a change in avgPrice so the payoff stays in cash terms
+          const nq = x.qty + signed;
+          if (Math.abs(nq) < EPS) {
+            ps = ps.filter((p) => p !== x);
+            continue;
+          }
+          x.avgPrice = Math.sign(x.qty) === Math.sign(nq) && Math.abs(nq) > Math.abs(x.qty) ? (x.avgPrice * x.qty + m.price * signed) / nq : x.avgPrice;
+          x.qty = nq;
+        } else ps.push({ symbol: m.symbol, contract: m.contract, qty: signed, avgPrice: m.price, openedAt: 0, realized: 0, fees: 0 });
+      }
+      return ps;
+    };
+    // cash out of the moves (premium paid − received + fees); realised P&L of closes is already money spent or got
+    const cash = (ms: Move[]) => ms.reduce((a, m) => a + (m.side === 'buy' ? 1 : -1) * m.qty * m.contract.multiplier * m.price + m.fee, 0);
+    // a close realises vs entry: judge the remaining structure's max loss from today's marks for closed legs, i.e.
+    // what the book can still lose from here plus what the fix costs
+    const lossFromHere = (ms: Move[]) => {
+      const ps = apply(ms).map((p) => ({ ...p, avgPrice: this.mark(p.contract) ?? p.avgPrice }));
+      const st = this.ruleStatus(underlying, ps);
+      const added = ms.filter((m) => !held.some((h) => h.symbol === m.symbol));
+      return { st, ps, added };
+    };
+    const score = (ms: Move[]) => {
+      const { st } = lossFromHere(ms);
+      return st;
+    };
+    const singles = moves.map((m) => ({ ms: [m], st: score([m]) })).filter((x) => x.st);
+    const best = [...singles].sort((a, b) => (b.st!.maxLossUsd ?? -Infinity) - (a.st!.maxLossUsd ?? -Infinity)).slice(0, 20);
+    const pairs: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }[] = [];
+    for (let i = 0; i < best.length; i++)
+      for (let j = i + 1; j < best.length; j++) {
+        if (best[i].ms[0].symbol === best[j].ms[0].symbol) continue;
+        const ms = [best[i].ms[0], best[j].ms[0]];
+        pairs.push({ ms, st: score(ms) });
+      }
+    const ok = [...singles, ...pairs].filter((x) => x.st?.within);
+    const fixes = ok
+      .map((x) => ({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, pctEquityAfter: x.st!.pctEquity }))
+      .sort((a, b) => a.cashOutUsd - b.cashOutUsd || (b.maxLossAfterUsd ?? 0) - (a.maxLossAfterUsd ?? 0))
+      .slice(0, top);
+    const view = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => ({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, pctEquityAfter: x.st!.pctEquity });
+    // closing every leg at the touch: always a fix, and the yardstick for the others
+    const closeMoves = held.map((p) => moves.find((m) => m.symbol === p.symbol && m.qty === Number(Math.abs(p.qty).toFixed(8)) && m.side === (p.qty > 0 ? 'sell' : 'buy'))).filter((m): m is Move => !!m);
+    const closeAll = closeMoves.length === held.length ? { legs: closeMoves.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(closeMoves) } : null;
+    // when nothing fits, the defined-risk moves that come closest (lowest max loss after)
+    const closest = fixes.length
+      ? []
+      : [...singles, ...pairs]
+          .filter((x) => x.st?.maxLossUsd != null)
+          .sort((a, b) => b.st!.maxLossUsd! - a.st!.maxLossUsd! || cash(a.ms) - cash(b.ms))
+          .slice(0, top)
+          .map(view);
+    return {
+      status,
+      fixes,
+      closeAll,
+      ...(closest.length ? { closest } : {}),
+      method: 'single legs and pairs on the given expiry at the touch, with fees; max loss after is from today’s marks (what the book can still lose from here); ranked by cash out',
+      ...(fixes.length ? {} : { note: `no one- or two-leg trade on this expiry brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity: closeAll is the fix that fits${closest.length ? '; closest lists the partial fixes with the lowest max loss after' : ''}` }),
+    };
   }
 
   /** Throws when the trade would take free margin below zero. */

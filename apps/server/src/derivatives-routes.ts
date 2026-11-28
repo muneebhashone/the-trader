@@ -231,6 +231,21 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
       ...curve, greeks: today.greeks, greeksNow: today.greeks, greeksAtHorizon: at ? curve.greeks : undefined, horizonDays: days ? Number(days) : 0, note: at ? `curve and greeksAtHorizon are ${Number(days)} days from now at the same IVs; greeks / greeksNow are today's` : undefined };
   });
   app.get('/api/options/book', async (req: any) => bookView(d.acct(req.query.accountId)));
+  // cheapest one/two-leg trades that bring each breached underlying inside the rules, from the live chain
+  app.get('/api/options/hedge', async (req: any) => {
+    const id = d.acct(req.query.accountId);
+    const book = bookFor(id);
+    const out: Record<string, unknown>[] = [];
+    for (const u of new Set([...book.positions.values()].map((p) => p.contract.underlying))) {
+      const legs = [...book.positions.values()].filter((p) => p.contract.underlying === u);
+      const root = legs[0].contract.root;
+      const c = await chain(root, true);
+      const expiries = new Set(legs.map((p) => p.contract.expiry));
+      const contracts = c.quotes.map((q) => q.contract).filter((k) => expiries.has(k.expiry));
+      out.push({ underlying: u, ...book.hedgeToRule(u, contracts, Number(req.query.top) || 3) });
+    }
+    return { accountId: id, results: out };
+  });
   app.post('/api/options/orders/preview', async (req: any) => {
     const { accountId, symbol, side, qty, type, limitPrice } = req.body ?? {};
     const id = d.acct(accountId);

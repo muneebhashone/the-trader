@@ -42269,6 +42269,13 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     RO,
     async (a) => text(envelope("POST /api/options/payoff", await api.post("options/payoff", a), { max: 150 }))
   );
+  tool(
+    "risk_hedge",
+    "When the options book breaches the account rules (max loss at expiry above the per-trade limit, or unlimited loss with stops required): the cheapest one- or two-leg trades on the same expiry that bring it inside, from the live chain at the touch with fees, ranked by cash out, with max loss and % of equity after. Preview a fix with exec_preview, one leg per token.",
+    { accountId: acctId, top: external_exports.number().int().min(1).max(10).optional() },
+    RO,
+    async ({ accountId, top }) => text(envelope("GET /api/options/hedge", await api.get("options/hedge", { accountId, top }, 12e4)))
+  );
   tool("deriv_book", "The paper options book: positions, marks, greeks by underlying, margin and working option orders.", { accountId: acctId }, RO, async ({ accountId }) => text(envelope("GET /api/options/book", await api.get("options/book", { accountId }))));
   tool(
     "research_strategies",
@@ -42474,6 +42481,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
         if (p2.quote?.time && Date.now() / 1e3 - p2.quote.time > 120) flags2.push(`Quote is ${Math.round(Date.now() / 1e3 - p2.quote.time)}s old.`);
         if (p2.quote && p2.quote.bid && p2.quote.ask && (p2.quote.ask - p2.quote.bid) / ((p2.quote.ask + p2.quote.bid) / 2) > 0.1) flags2.push(`Wide market: ${((p2.quote.ask - p2.quote.bid) / ((p2.quote.ask + p2.quote.bid) / 2) * 100).toFixed(0)}% bid/ask.`);
         if (p2.fillsNow === false) flags2.push("Limit is not marketable: it will rest.");
+        if (p2.ruleAfter) flags2.push(p2.ruleAfter);
         let risk2;
         if (p2.ok) {
           const signedQty = (o.side === "buy" ? 1 : -1) * p2.qty;
