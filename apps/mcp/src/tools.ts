@@ -48,7 +48,7 @@ export interface PendingExec {
   body: Record<string, unknown>;
 }
 
-export function registerTools(server: McpServer, api = new TraderApi(), store = new ConfirmStore<PendingExec>()) {
+export function registerTools(server: McpServer, api = new TraderApi(), store = new ConfirmStore<PendingExec>(), logOrder: (e: Record<string, unknown>) => void = () => {}) {
   const tool = (name: string, description: string, inputSchema: Record<string, any>, annotations: Record<string, unknown>, handler: (args: any) => Promise<Result>) =>
     server.registerTool(name, { description, inputSchema: inputSchema as any, annotations }, (args: any) => run(() => handler(args)) as any);
 
@@ -358,6 +358,8 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     async ({ token }) => {
       const p = store.take(token);
       const r = p.payload.kind === 'algo' ? await api.post('algos', p.payload.body) : await api.post('orders', p.payload.body);
+      const placed = r?.order ?? r?.algo;
+      logOrder({ via: 'claude', kind: p.payload.kind, summary: p.summary, id: placed?.id, status: placed?.status, warning: r?.warning, request: p.payload.body });
       return text(envelope(p.payload.kind === 'algo' ? 'POST /api/algos' : 'POST /api/orders', { placed: p.summary, ...r }));
     },
   );

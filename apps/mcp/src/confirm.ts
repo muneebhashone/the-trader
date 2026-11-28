@@ -17,12 +17,19 @@ export class ConfirmStore<T> {
   constructor(
     private ttlSec = 120,
     private now = () => Date.now() / 1000,
+    /** called with the live pending set whenever it changes (the desk hooks read it to show what is being confirmed) */
+    private onChange?: (pending: Pending<T>[]) => void,
   ) {}
+
+  private changed() {
+    this.onChange?.([...this.pending.values()]);
+  }
 
   issue(payload: T, summary: string): Pending<T> {
     this.sweep();
     const p: Pending<T> = { token: randomBytes(4).toString('hex'), payload, summary, expiresAt: this.now() + this.ttlSec };
     this.pending.set(p.token, p);
+    this.changed();
     return p;
   }
 
@@ -31,6 +38,7 @@ export class ConfirmStore<T> {
     const p = this.pending.get(token);
     if (!p) throw new Error(`Unknown or already-used confirmation token "${token}". Run exec_preview again.`);
     this.pending.delete(token);
+    this.changed();
     if (this.now() > p.expiresAt) throw new Error(`Confirmation token "${token}" expired (${this.ttlSec}s). Prices move; run exec_preview again.`);
     return p;
   }
