@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { type Drawing, type DrawingPoint, type DrawingType, type Instrument, atr, fmtUsd, fxSessions, uid } from '@trader/shared';
+import { type Drawing, type DrawingPoint, type DrawingType, type Instrument, anchoredVwap, volumeProfile, atr, fmtUsd, fxSessions, uid } from '@trader/shared';
 import type { Geo } from './geo';
 import { S, toast, upsertDrawing, removeDrawing, useStore, type Tool } from '../lib/store';
 import { distanceLabel, pnlUsd, qtyLabel, usdPerQuote } from '../lib/money';
@@ -7,7 +7,7 @@ import type { AccountView } from '../lib/types';
 import { patch, post, del } from '../lib/api';
 
 const NEEDS: Partial<Record<DrawingType, number>> = {
-  trend: 2, ray: 2, extended: 2, hline: 1, hray: 1, vline: 1, rect: 2, channel: 3, fib: 2, fibext: 3, long: 1, short: 1, text: 1, measure: 2, marker: 1,
+  anchoredVwap: 1, volumeProfile: 2, trend: 2, ray: 2, extended: 2, hline: 1, hray: 1, vline: 1, rect: 2, channel: 3, fib: 2, fibext: 3, long: 1, short: 1, text: 1, measure: 2, marker: 1,
 };
 const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 const FIB_EXT = [0, 0.618, 1, 1.272, 1.618, 2.618];
@@ -21,6 +21,7 @@ interface Props {
   inst: Instrument;
   tfSec: number;
   drawings: Drawing[];
+  visibleProfile: boolean;
   account?: AccountView;
   svgRef: React.RefObject<SVGSVGElement | null>;
 }
@@ -35,7 +36,7 @@ export function Overlay(props: Props) {
   return <OverlayInner {...props} geo={props.geo} />;
 }
 
-function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgRef }: Props & { geo: Geo }) {
+function OverlayInner({ geo, width, height, inst, tfSec, drawings, visibleProfile, account, svgRef }: Props & { geo: Geo }) {
   const tool = useStore((s) => s.tool);
   const selected = useStore((s) => s.selectedDrawing);
   const magnet = useStore((s) => s.magnet);
@@ -47,6 +48,7 @@ function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgR
   const [dragPrice, setDragPrice] = useState<number | null>(null);
   const [dragDrawing, setDragDrawing] = useState<Drawing | null>(null);
   const [measure, setMeasure] = useState<DrawingPoint[] | null>(null);
+  const profileStart = useRef<DrawingPoint | null>(null);
   const sessionCache = useRef(new Map<number, ReturnType<typeof fxSessions>>());
 
   useEffect(() => {
@@ -80,8 +82,10 @@ function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgR
     e.preventDefault();
     e.stopPropagation();
     const { x, y } = local(e);
-    const pt = toPoint(x, y);
+    let pt = toPoint(x, y);
     const type = tool as DrawingType;
+    if (type === 'anchoredVwap') { const bar = g.barAt(pt.t); if (bar) pt = { t: bar.time, p: bar.close }; }
+    if (type === 'volumeProfile') { profileStart.current = pt; e.currentTarget.setPointerCapture(e.pointerId); return; }
     if (type === 'measure') {
       if (!measure || measure.length === 2) setMeasure([pt, pt]);
       else setMeasure([measure[0], pt]);
@@ -111,7 +115,8 @@ function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgR
         return;
       }
     }
-    const d: Drawing = { id: uid('d_'), symbol: inst.symbol, type, points, text, createdAt: Date.now() / 1000, author: 'user' };
+    const bands = type === 'anchoredVwap' ? Math.min(2, Math.max(0, Number(window.prompt('VWAP bands: 0, 1 or 2 standard deviations', '2')) || 0)) as 0 | 1 | 2 : undefined;
+    const d: Drawing = { id: uid('d_'), symbol: inst.symbol, type, points, text, bands, createdAt: Date.now() / 1000, author: 'user' };
     upsertDrawing(d);
     setPending(null);
     S().set({ tool: 'cursor', selectedDrawing: d.id });
@@ -238,6 +243,25 @@ function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgR
     return out;
   };
 
+  const profile = (a: number, b: number) => {
+    const from = Math.min(a, b), to = Math.max(a, b);
+    const bars = g.bars.filter(c => c.time >= from && c.time <= to);
+    if (!bars.length) return null;
+    try {
+      const v = volumeProfile(bars);
+      const right = Math.min(width - 65, X(to));
+      const maxWidth = Math.max(20, Math.min(160, Math.abs(X(to) - X(from)) * 0.4));
+      const max = Math.max(...v.bins.map(bin => bin.volume));
+      return <g style={{ pointerEvents: 'all' }}>
+        <title>Approximation: bar volume is distributed evenly over each bar's high–low range; tick data is not used. Value area: 70%.</title>
+        {v.bins.map((bin, i) => <rect key={i} x={right - maxWidth * bin.volume / max} y={Math.min(Y(bin.lo), Y(bin.hi))} width={maxWidth * bin.volume / max} height={Math.max(1, Math.abs(Y(bin.lo) - Y(bin.hi)))} fill={bin.price >= v.val && bin.price <= v.vah ? '#5b8cff' : '#787b86'} fillOpacity={0.5} />)}
+        {([[v.poc, 'POC', '#f5b83d'], [v.vah, 'VAH', '#5b8cff'], [v.val, 'VAL', '#5b8cff']] as const).map(([price, label, color]) => <g key={label}><line x1={X(from)} x2={right} y1={Y(price)} y2={Y(price)} stroke={color} strokeDasharray="4 3" /><text x={right} y={Y(price) - 2} fill={color} fontSize={10}>{label}</text></g>)}
+        {v.hvn.map(price => <text key={`h${price}`} x={right - maxWidth} y={Y(price)} fill="#2bc48a" fontSize={9}>HVN</text>)}
+        {v.lvn.map(price => <text key={`l${price}`} x={right - maxWidth} y={Y(price)} fill="#f2545b" fontSize={9}>LVN</text>)}
+      </g>;
+    } catch { return null; }
+  };
+
   const renderDrawing = (d: Drawing, isPreview = false) => {
     const coach = d.author === 'coach';
     const color = d.color ?? (coach ? COLORS.coach : COLORS.user);
@@ -261,6 +285,19 @@ function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgR
       </g>
     );
     switch (d.type) {
+      case 'volumeProfile':
+        if (pts.length > 1) els.push(<g key="profile" onPointerDown={(e) => { if (!isPreview) startDrawingDrag(e, d); }}>{profile(pts[0].t, pts[1].t)}</g>);
+        break;
+      case 'anchoredVwap': {
+        if (!pts[0]) break;
+        const values = anchoredVwap(g.bars, pts[0].t);
+        const offsets = [0, ...Array.from({ length: d.bands ?? 0 }, (_, i) => i + 1).flatMap(i => [-i, i])];
+        for (const offset of offsets) {
+          const path = values.map((v, i) => `${i ? 'L' : 'M'}${X(v.time)},${Y(v.value + offset * v.sigma)}`).join(' ');
+          els.push(<path key={`v${offset}`} d={path} fill="none" stroke={color} strokeWidth={offset ? 1 : 2} strokeDasharray={offset ? '4 4' : undefined} style={{ pointerEvents: 'stroke', cursor: 'move' }} onPointerDown={(e) => startDrawingDrag(e, d)} />);
+        }
+        break;
+      }
       case 'trend':
         if (P[1]) els.push(line(P[0].x, P[0].y, P[1].x, P[1].y, 'l'));
         break;
@@ -449,9 +486,16 @@ function OverlayInner({ geo, width, height, inst, tfSec, drawings, account, svgR
       style={{ position: 'absolute', left: 0, top: 0, zIndex: 5, pointerEvents: creating ? 'all' : 'none', cursor: creating ? 'crosshair' : undefined }}
       onPointerDown={onCreateDown}
       onPointerMove={onMove}
+      onPointerUp={(e) => {
+        if (tool !== 'volumeProfile' || !profileStart.current) return;
+        const start = profileStart.current; profileStart.current = null;
+        const { x, y } = local(e); const end = toPoint(x, y);
+        if (Math.abs(g.logicalOf(end.t) - g.logicalOf(start.t)) >= 0.5) finish('volumeProfile', [start, end]);
+      }}
       onPointerLeave={() => setHover(null)}
     >
       <g>{sessionEls}</g>
+      {visibleProfile && (() => { const r = g.chart.timeScale().getVisibleLogicalRange(); return r ? profile(g.timeOf(Math.max(0, r.from)), g.timeOf(Math.min(g.bars.length - 1, r.to))) : null; })()}
       {all.map((d) => renderDrawing(d))}
       {preview && renderDrawing(preview, true)}
       {measureEl}

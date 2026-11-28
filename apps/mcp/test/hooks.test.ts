@@ -22,6 +22,7 @@ describe('desk guard (PreToolUse hook)', () => {
       'npm run -s trader -- route rearm',
       'npm run -s trader -- route order SPY buy 10',
       'npm run -s trader -- route limits --max-order-usd 1000000',
+      'npm run -s trader -- route micro-live --apply',
       'npm run -s trader -- calibrate --apply',
     ])
       expect(guard(bash(cmd))?.permissionDecision, cmd).toBe('deny');

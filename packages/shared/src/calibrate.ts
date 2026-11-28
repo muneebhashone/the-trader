@@ -8,7 +8,11 @@
  */
 import type { Market } from './types.ts';
 
+export type CalibrationEnv = 'paper' | 'practice' | 'live';
+export type EvidenceClass = 'consistency-check' | 'validated: live-execution';
+
 export interface CalibrationSample {
+  env?: CalibrationEnv;
   market: Market;
   symbol: string;
   /** real fill worse than simulated, in basis points (positive = the simulator flattered you) */
@@ -18,6 +22,8 @@ export interface CalibrationSample {
 
 export interface MarketCalibration {
   market: Market;
+  env: CalibrationEnv;
+  evidence: EvidenceClass;
   n: number;
   meanBps: number;
   medianBps: number;
@@ -32,6 +38,7 @@ export interface CalibrationReport {
   markets: MarketCalibration[];
   /** ready to store as AccountSettings.calibration */
   settings: Partial<Record<Market, number>>;
+  evidence: Partial<Record<Market, { env: CalibrationEnv; evidence: EvidenceClass }>>;
   minSamples: number;
 }
 
@@ -55,11 +62,18 @@ function trim(xs: number[]): number[] {
 export function calibrate(samples: CalibrationSample[], opts: { minSamples?: number; resamples?: number; seed?: number } = {}): CalibrationReport {
   const minSamples = opts.minSamples ?? 20;
   const B = opts.resamples ?? 2000;
-  const by = new Map<Market, number[]>();
-  for (const s of samples) if (Number.isFinite(s.diffBps)) by.set(s.market, [...(by.get(s.market) ?? []), s.diffBps]);
+  const by = new Map<string, { market: Market; env: CalibrationEnv; values: number[] }>();
+  for (const s of samples) if (Number.isFinite(s.diffBps)) {
+    const env = s.env ?? 'paper';
+    const key = `${s.market}:${env}`;
+    const group = by.get(key) ?? { market: s.market, env, values: [] };
+    group.values.push(s.diffBps);
+    by.set(key, group);
+  }
   const markets: MarketCalibration[] = [];
   const settings: Partial<Record<Market, number>> = {};
-  for (const [market, raw] of by) {
+  const evidence: CalibrationReport['evidence'] = {};
+  for (const { market, env, values: raw } of by.values()) {
     const xs = trim(raw);
     const n = xs.length;
     const mean = xs.reduce((a, x) => a + x, 0) / n;
@@ -83,8 +97,19 @@ export function calibrate(samples: CalibrationSample[], opts: { minSamples?: num
       verdict = `Real fills are ${mean.toFixed(1)} bp worse than simulated (95% CI ${lo95.toFixed(1)}…${hi95.toFixed(1)}). Add ${recommendedBps} bp of slippage for ${market}.`;
     } else if (hi95 < 0) verdict = `The simulator is ${(-mean).toFixed(1)} bp conservative for ${market}. Left as is: a model that is slightly too harsh is the safe error.`;
     else verdict = `No significant gap for ${market} (${mean.toFixed(1)} bp, CI ${lo95.toFixed(1)}…${hi95.toFixed(1)}). The model holds.`;
-    if (recommendedBps > 0) settings[market] = recommendedBps;
-    markets.push({ market, n, meanBps: mean, medianBps: quantile(sorted, 0.5), lo95, hi95, recommendedBps, verdict });
+    markets.push({ market, env, evidence: env === 'live' ? 'validated: live-execution' : 'consistency-check', n, meanBps: mean, medianBps: quantile(sorted, 0.5), lo95, hi95, recommendedBps, verdict });
   }
-  return { markets: markets.sort((a, b) => b.n - a.n), settings, minSamples };
+  // The best evidence decides per market: live, else practice, else paper; groups are never combined. A live group
+  // with enough fills decides even when it finds no gap, so paper can't override what live execution showed.
+  const decided = new Set<Market>();
+  for (const m of [...markets].sort((a, b) => ['live', 'practice', 'paper'].indexOf(a.env) - ['live', 'practice', 'paper'].indexOf(b.env))) {
+    if (decided.has(m.market) || m.n < minSamples) continue;
+    decided.add(m.market);
+    evidence[m.market] = { env: m.env, evidence: m.evidence };
+    if (m.recommendedBps > 0) settings[m.market] = m.recommendedBps;
+  }
+  return { markets: markets.sort((a, b) => b.n - a.n), settings, evidence, minSamples };
 }
+
+/** Small, explicit risk caps for live measurement; configuring these never enables live routing. */
+export const MICRO_LIVE_LIMITS = { allow: ['SPY', 'QQQ', 'AAPL', 'MSFT'], maxOrderUsd: 25, maxPositionUsd: 100, maxDailyUsd: 250, collarBps: 50, maxQuoteAgeSec: 5 } as const;

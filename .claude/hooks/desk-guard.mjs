@@ -40,7 +40,7 @@ const ROUTE_WRITE = /\/api\/route\/(orders|rearm|baseline|calibrate\/apply)\b/;
 const ROUTE_LIMITS_PUT = /\/api\/route\/limits\b/;
 const PUT = /(-X\s*PUT|--request\s+PUT|-Method\s+Put)\b/i;
 const CLI = /^(?:\w+=\S*\s+)*(npm\s+run\s+(?:-s\s+)?trader\b|npx\s+tsx\s+\S*cli\/src\/index\.ts|node\s+.*cli\/src\/index\.ts)/;
-const CLI_ROUTE_WRITE = /\broute\s+(order|buy|sell|submit|rearm|baseline|cancel)\b|\broute\s+limits\s+--|\bcalibrate\b.*--apply/;
+const CLI_ROUTE_WRITE = /\broute\s+(order|buy|sell|submit|rearm|baseline|cancel)\b|\broute\s+limits\s+--|\broute\s+micro-live\b.*--apply|\bcalibrate\b.*--apply/;
 
 export function routeViolation(cmd) {
   for (const raw of String(cmd).split(/\r?\n|;|&&|\|\||\|/)) {

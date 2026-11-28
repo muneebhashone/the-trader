@@ -1,3 +1,4 @@
+import { PriceAlerts } from './price-alerts.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -115,13 +116,20 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
 
   // ---------------------------------------------------------------- quote routing
   let runnerRef: StrategyRunner | undefined;
-  const lastQuote = new Map<string, { bid: number; ask: number; time: number }>();
+  const lastQuote = new Map<string, { bid: number; ask: number; last?: number; time: number }>();
   const clientWatch = new Map<object, Set<string>>();
+  const alerts = new Alerts();
+  const priceAlerts = new PriceAlerts((a, price) => {
+    const message = `${a.symbol} crossed ${a.direction} ${a.price} (last ${price})`;
+    void alerts.send('info', 'Price alert', message);
+    bus.broadcast({ t: 'event', e: { type: 'notice', level: 'info', message } });
+  });
   const recomputeWanted = () => {
     const s = new Set<string>(repo.kvGet<string[]>('watchlist', []));
     for (const w of clientWatch.values()) for (const x of w) s.add(x);
     for (const x of brokers.symbolsInUse()) s.add(x);
     for (const x of runnerRef?.symbols() ?? []) s.add(x);
+    for (const a of priceAlerts.list()) if (a.firedAt === undefined) s.add(a.symbol);
     // always subscribed: PSX instruments are quoted in PKR and the engine converts them to
     // the USD account via USD{ccy}. Without the rate it silently falls back to 1:1.
     s.add('USDPKR');
@@ -130,8 +138,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   bus.on('accounts_changed', () => recomputeWanted());
   const lastSent = new Map<string, number>();
   hub.onQuote((q) => {
-    lastQuote.set(q.symbol, { bid: q.bid, ask: q.ask, time: q.time > 1e11 ? q.time / 1000 : q.time });
+    lastQuote.set(q.symbol, { bid: q.bid, ask: q.ask, last: q.last, time: q.time > 1e11 ? q.time / 1000 : q.time });
     brokers.onLiveQuote(q);
+    priceAlerts.quote(q.symbol, q.last ?? (q.bid + q.ask) / 2);
     const now = Date.now();
     if (now - (lastSent.get(q.symbol) ?? 0) < 200) return;
     lastSent.set(q.symbol, now);
@@ -270,7 +279,6 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const q = lastQuote.get(sym);
     return q ? (q.bid + q.ask) / 2 : undefined;
   };
-  const alerts = new Alerts();
   const oms = new Oms(router, { quote: (sym) => lastQuote.get(sym), alerts, bus });
   if (!opts.noStreams && !process.env.TRADER_NO_ROUTE_STREAMS) {
     oms.startStreams();
@@ -296,17 +304,29 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const xs: CalibrationSample[] = router
       .shadowRows()
       .filter((r) => r.diffBps !== undefined)
-      .map((r) => ({ market: resolveInstrument(r.symbol).market, symbol: r.symbol, diffBps: r.diffBps!, time: r.time }));
-    return xs;
+      .map((r) => ({ market: resolveInstrument(r.symbol).market, symbol: r.symbol, env: r.env === 'paper' && r.venue === 'oanda' ? 'practice' : r.env, diffBps: r.diffBps!, time: r.time }));
+    return [...xs, ...repo.kvGet<CalibrationSample[]>('route:live-calibration', [])];
   };
   app.get('/api/route/calibrate', async () => ({ ...calibrate(calibrationSamples()), applied: repo.kvGet('calibration', {}) }));
   app.post('/api/route/calibrate/apply', async () => {
     const r = calibrate(calibrationSamples());
     repo.kvSet('calibration', r.settings);
+    repo.kvSet('calibration:evidence', r.evidence);
     for (const b of brokers.liveBrokers()) brokers.updateSettings(b.account.id, { settings: { calibration: r.settings } });
     oms.audit({ action: 'calibration', ok: true, response: r.settings });
     return { applied: r.settings, report: r };
   });
+  app.get('/api/price-alerts', async () => ({ alerts: priceAlerts.list() }));
+  app.post('/api/price-alerts', async (req: any) => {
+    const { symbol, price, direction } = req.body ?? {};
+    if (!symbol || !Number.isFinite(Number(price)) || Number(price) <= 0 || !['up', 'down'].includes(direction)) throw new HttpError(400, 'symbol, positive price and direction up/down required');
+    const sym = resolveInstrument(String(symbol)).symbol;
+    const q = lastQuote.get(sym);
+    const alert = priceAlerts.set(sym, Number(price), direction, q ? q.last ?? (q.bid + q.ask) / 2 : undefined);
+    recomputeWanted();
+    return { alert };
+  });
+  app.delete('/api/price-alerts/:id', async (req: any) => { const deleted = priceAlerts.delete(req.params.id); recomputeWanted(); return { deleted }; });
   app.get('/api/alerts', async () => ({ channels: alerts.channels(), log: alerts.log.slice(-100).reverse() }));
   app.post('/api/alerts/test', async () => ({ sent: await alerts.send('info', 'The Trader test alert', 'If you can read this, alerts work.') }));
 

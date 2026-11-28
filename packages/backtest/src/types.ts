@@ -164,6 +164,7 @@ export interface BacktestConfig {
   dividends?: boolean;
   /** extra adverse slippage per market, bp, fitted from real broker fills (see `trader calibrate`) */
   calibration?: Partial<Record<import('@trader/shared').Market, number>>;
+  calibrationEvidence?: Partial<Record<import('@trader/shared').Market, { env: 'paper' | 'practice' | 'live'; evidence: 'consistency-check' | 'validated: live-execution' }>>;
   /** close any open position at the last bar (default true) */
   closeAtEnd?: boolean;
   /** skip the per-trade Monte Carlo and bootstrap (faster, used inside the optimiser) */
@@ -235,7 +236,7 @@ export interface BacktestResult {
   tf: string;
   from: number;
   to: number;
-  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread' | 'ticks' | 'queueFactor' | 'calibration'>> & { spread: number; magnifier: boolean; financingSource?: string; calibration?: BacktestConfig['calibration']; ticks?: { bars: number; prints: number; source: string; queueFactor: number | false } };
+  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread' | 'ticks' | 'queueFactor' | 'calibration' | 'calibrationEvidence'>> & { spread: number; magnifier: boolean; financingSource?: string; calibration?: BacktestConfig['calibration']; calibrationEvidence?: BacktestConfig['calibrationEvidence']; ticks?: { bars: number; prints: number; source: string; queueFactor: number | false } };
   metrics: BacktestMetrics;
   trades: BacktestTrade[];
   equity: EquityPoint[];

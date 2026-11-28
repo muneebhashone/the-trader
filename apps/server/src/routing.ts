@@ -563,7 +563,7 @@ export interface ShadowRecord {
   qty: number;
   simPrice: number;
   venue: VenueId;
-  env: 'paper' | 'live';
+  env: 'paper' | 'practice' | 'live';
   venueOrderId?: string;
   venuePrice?: number;
   /** each venue's own mid when the order went out: sim (our feed) and the broker */
@@ -643,7 +643,7 @@ export class Router {
   async shadow(accountId: string, fill: { symbol: string; side: Side; qty: number; price: number; time: number; simMid?: number }): Promise<ShadowRecord> {
     const inst = resolveInstrument(fill.symbol);
     const v = this.venueFor(inst);
-    const rec: ShadowRecord = { time: fill.time, accountId, symbol: inst.symbol, side: fill.side, qty: fill.qty, simPrice: fill.price, simMid: fill.simMid, venue: v?.id ?? 'alpaca', env: v?.env ?? 'paper' };
+    const rec: ShadowRecord = { time: fill.time, accountId, symbol: inst.symbol, side: fill.side, qty: fill.qty, simPrice: fill.price, simMid: fill.simMid, venue: v?.id ?? 'alpaca', env: v?.id === 'oanda' && v.env === 'paper' ? 'practice' : v?.env ?? 'paper' };
     if (!v) {
       rec.error = `no configured broker trades ${inst.display}`;
       return this.log(rec);
