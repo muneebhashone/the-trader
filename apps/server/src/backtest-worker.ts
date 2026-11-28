@@ -27,14 +27,21 @@ async function portfolio() {
   const strategy = await findPortfolioStrategy(job.strategy, job.strategyDir);
   const progress = (d: number, t: number) => parentPort?.postMessage({ progress: { done: d, total: t } });
   const financing = Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, fin(f)!]));
-  const base = { tf: job.tf, params: job.params, config: job.config, instruments: job.instruments, fx: job.fx, financing };
+  const mem = job.membership ? new Map(job.membership.intervals) : undefined;
+  const membership = mem
+    ? {
+        source: job.membership!.source,
+        isMember: (s: string, t: number) => (mem.get(s.toUpperCase()) ?? []).some(([a, b]) => t >= a && t < (b ?? Infinity)),
+      }
+    : undefined;
+  const base = { tf: job.tf, params: job.params, config: job.config, instruments: job.instruments, fx: job.fx, financing, membership };
   const data = job.universe!;
   if (job.mode === 'portfolio') {
     const r = runPortfolioBacktest(data, strategy, { ...base, onProgress: progress });
     const audit = job.audit ? portfolioLookaheadAudit(data, strategy, base) : undefined;
     return { kind: 'portfolio', result: r, audit, financingSources: Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, f.source])) };
   }
-  const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, onProgress: progress };
+  const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, priorTrials: job.priorTrials, onProgress: progress };
   if (job.mode === 'portfolio-optimize') {
     const o = optimizePortfolio(data, strategy, opt);
     return { kind: 'portfolio-optimize', result: { ...o, trials: o.trials.slice(0, 200) } };
@@ -52,7 +59,7 @@ async function main() {
     return { kind: 'backtest', result: { ...r, signals: undefined }, verdict: backtestVerdict(r), audit };
   }
   const progress = (d: number, t: number) => parentPort?.postMessage({ progress: { done: d, total: t } });
-  const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, onProgress: progress };
+  const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, priorTrials: job.priorTrials, onProgress: progress };
   if (job.mode === 'optimize') {
     const o = optimize(job.candles, strategy, opt);
     return { kind: 'optimize', result: { ...o, trials: o.trials.slice(0, 200), bestResult: o.bestResult ? { ...o.bestResult, signals: undefined } : null } };

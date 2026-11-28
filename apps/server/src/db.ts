@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS kv (
 CREATE TABLE IF NOT EXISTS ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, time REAL NOT NULL, reason TEXT NOT NULL, amount REAL NOT NULL, balance REAL NOT NULL, symbol TEXT
 );
+CREATE TABLE IF NOT EXISTS trials_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, strategy TEXT NOT NULL, kind TEXT NOT NULL,
+  range_from REAL NOT NULL, range_to REAL NOT NULL, n INTEGER NOT NULL, sum REAL NOT NULL, sum_sq REAL NOT NULL, time REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trials_ledger_key ON trials_ledger(key);
 `;
 
 let db: DatabaseSync | null = null;

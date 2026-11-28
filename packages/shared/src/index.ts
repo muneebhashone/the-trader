@@ -13,3 +13,4 @@ export * from './readiness.ts';
 export * from './portfolio.ts';
 export * from './psx-kse100.ts';
 export * from './psx-tax.ts';
+export * from './ticks.ts';
