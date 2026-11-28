@@ -168,6 +168,9 @@ export function validateVar(pnl: number[], window = 250): VarValidation | null {
   const recommended: 'hs' | 'fhs' = ok(fhs99) || !ok(hs99) ? (ok(fhs99) ? 'fhs' : 'hs') : 'hs';
   const line = (m: ModelBacktest | null) =>
     m ? `${m.model.toUpperCase()} ${Math.round(m.level * 100)}%: ${m.kupiec.exceptions}/${m.kupiec.n} breaks (expected ${m.kupiec.expected.toFixed(1)}), Kupiec p ${m.kupiec.pValue.toFixed(2)}, clustering p ${m.christoffersen.pValueInd.toFixed(2)}, ${m.zone}` : '';
-  const summary = [line(hs99), line(fhs99)].filter(Boolean).join('; ') + `. Quote ${recommended.toUpperCase()}${!ok(hs99) && !ok(fhs99) ? ' (neither 99% model passes; treat the VaR as a floor, not a ceiling)' : ''}.`;
+  const both95Fail = !!hs95 && !!fhs95 && !hs95.pass && !fhs95.pass;
+  const summary =
+    [line(hs99), line(fhs99), line(hs95), line(fhs95)].filter(Boolean).join('; ') +
+    `. Quote ${recommended.toUpperCase()}${!ok(hs99) && !ok(fhs99) ? ' (neither 99% model passes; treat the VaR as a floor, not a ceiling)' : ''}${both95Fail ? '. Both models fail at 95%: the 95% number is not validated on this book' : ''}.`;
   return { hs95, hs99, fhs95, fhs99, recommended, summary };
 }

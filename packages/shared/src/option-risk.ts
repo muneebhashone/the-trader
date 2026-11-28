@@ -16,6 +16,19 @@
 import { DIVIDEND_TREE_STEPS, baw, binomialAmerican } from './american.ts';
 import { bsm } from './options.ts';
 
+/** `BTC-25DEC26-50000-P:1,SPY261218C00600000:-2` → proposed option trades (qty in contracts, negative = sell). */
+export function parseOptionAdds(q: unknown): { symbol: string; qty: number }[] {
+  if (Array.isArray(q)) return q.filter((x) => x && typeof x.symbol === 'string' && Number.isFinite(Number(x.qty))).map((x) => ({ symbol: String(x.symbol).toUpperCase(), qty: Number(x.qty) }));
+  return String(q ?? '')
+    .split(',')
+    .filter(Boolean)
+    .map((x) => {
+      const i = x.lastIndexOf(':');
+      return { symbol: x.slice(0, i).toUpperCase(), qty: Number(x.slice(i + 1)) };
+    })
+    .filter((x) => x.symbol && Number.isFinite(x.qty) && x.qty !== 0);
+}
+
 export interface OptionRiskLeg {
   symbol: string;
   /** the linear instrument whose history drives it: BTCUSDT, SPY */

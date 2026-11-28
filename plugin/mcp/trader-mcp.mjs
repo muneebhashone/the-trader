@@ -41250,10 +41250,12 @@ function provenance(endpoint, data, nowSec = Date.now() / 1e3) {
       const sym = typeof o.symbol === "string" ? o.symbol : typeof parent?.symbol === "string" ? parent.symbol : void 0;
       if (sym && (o.synthSpread === true || o.syntheticSpread === true || o.synthetic === true)) synth.add(sym);
       if (sym && typeof o.delayedSec === "number" && o.delayedSec > 0) delayed.set(sym, o.delayedSec);
-      if (sym && typeof o.bid === "number" && typeof o.time === "number" && o.time > 1e9) {
+      const priced = ["bid", "last", "price", "mid", "value"].some((k) => typeof o[k] === "number");
+      if (sym && priced && typeof o.ageSec === "number" && o.ageSec > STALE_SEC) stale.set(sym, Math.round(o.ageSec));
+      else if (sym && priced && typeof o.time === "number" && o.time > 1e9) {
         const t = o.time > 1e12 ? o.time / 1e3 : o.time;
         const age = nowSec - t;
-        if (age > STALE_SEC) stale.set(sym, Math.round(age));
+        if (age > STALE_SEC && age < 400 * 86400) stale.set(sym, Math.round(age));
       }
       for (const k of ["time", "asOf", "to", "updatedAt", "lastTradeTime"]) {
         const t = unix(o[k]);
@@ -41298,7 +41300,8 @@ function provenance(endpoint, data, nowSec = Date.now() / 1e3) {
     warnings: [...warnings].slice(0, 50),
     ...assumptions.size ? { assumptions: [...assumptions].slice(0, 20) } : {},
     ...unavailable.size ? { unavailable: [...unavailable].slice(0, 30) } : {},
-    complete: nodes <= MAX_NODES
+    complete: nodes <= MAX_NODES && unavailable.size === 0,
+    ...nodes > MAX_NODES ? { scanTruncated: true } : {}
   };
 }
 function compact(data, opts = {}) {
@@ -41373,7 +41376,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     const result = await api.get("events", { from, to, symbols: symbols ? symbols.join(",") || "," : void 0, accountId });
     return text(envelope("GET /api/events", result));
   });
-  tool("account_state", "The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, and the trading rules in force. Start here.", { accountId: acctId }, RO, async ({ accountId }) => {
+  tool("account_state", "The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, the options book (legs, marks, greeks, realised P&L and fees since the last reset), the last reset, and the trading rules in force. Start here.", { accountId: acctId }, RO, async ({ accountId }) => {
     const all = await api.get("accounts");
     const id = accountId ?? all.active;
     const a = all.accounts.find((x) => x.accountId === id);
@@ -41566,23 +41569,26 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   );
   const adds = external_exports.array(external_exports.object({ symbol: external_exports.string(), usd: external_exports.number().describe("exposure in USD, negative for short") })).optional().describe("what-if: hypothetical positions added to the book");
   const addQ = (a) => a?.map((x) => `${x.symbol}:${x.usd}`).join(",");
+  const optAdds = external_exports.array(external_exports.object({ symbol: external_exports.string().describe("Deribit BTC-25DEC26-50000-P or OCC SPY261218C00600000"), qty: external_exports.number().describe("contracts, negative to sell") })).optional().describe("what-if: proposed option trades, fully revalued with the book (same pricing, calendar gap and DVOL rule as held options)");
+  const optQ = (a) => a?.map((x) => `${x.symbol}:${x.qty}`).join(",");
   tool(
     "risk_book",
-    "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. `add` tests a trade first.",
-    { accountId: acctId, add: adds },
+    "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).",
+    { accountId: acctId, add: adds, addOptions: optAdds },
     RO,
-    async ({ accountId, add }) => text(envelope("GET /api/risk", await api.get("risk", { accountId, add: addQ(add) }, 12e4)))
+    async ({ accountId, add, addOptions }) => text(envelope("GET /api/risk", await api.get("risk", { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 12e4)))
   );
   tool(
     "risk_stress",
-    "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies.",
-    { accountId: acctId, add: adds },
+    "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book.",
+    { accountId: acctId, add: adds, addOptions: optAdds },
     RO,
-    async ({ accountId, add }) => text(envelope("GET /api/stress", await api.get("stress", { accountId, add: addQ(add) }, 18e4)))
+    async ({ accountId, add, addOptions }) => text(envelope("GET /api/stress", await api.get("stress", { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 18e4)))
   );
   tool("risk_scenarios", "Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. Incomplete results exclude unknown positions. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).", {
     accountId: acctId,
     add: adds,
+    addOptions: optAdds,
     includeBuiltins: external_exports.boolean().optional().describe("Defaults to true; set false to run only custom shocks."),
     shocks: external_exports.array(external_exports.object({ name: external_exports.string(), moves: external_exports.record(external_exports.string(), external_exports.number().min(-1)), ivShift: external_exports.number().optional(), ivShifts: external_exports.record(external_exports.string(), external_exports.number()).optional() })).optional().describe('Custom scenarios, e.g. {name:"SPY -10%",moves:{SPY:-0.1},ivShift:20}; ivShifts overrides ivShift by underlying.')
   }, RO, async (args) => text(envelope("POST /api/risk/scenarios", await api.post("risk/scenarios", args, 12e4))));
@@ -41596,7 +41602,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   tool("journal_trade", "One trade in full: fills, note, feedback and entry/exit snapshots.", { id: external_exports.string() }, RO, async ({ id }) => text(envelope("GET /api/trades/:id", await api.get(`trades/${encodeURIComponent(id)}`))));
   tool(
     "journal_stats",
-    "Performance and the live-money readiness checks: win rate, expectancy (R and $), profit factor, drawdown, breakdowns by setup/symbol/hour, and PSX after-tax P&L.",
+    "Performance and the live-money readiness checks: win rate, expectancy (R and $), profit factor, drawdown, breakdowns by setup/symbol/hour, and PSX after-tax P&L. Options are reported in their own `options` block (realised, fees, fills since the last reset), not as trades.",
     { accountId: acctId, days: external_exports.number().optional() },
     RO,
     async (q) => text(envelope("GET /api/stats", await api.get("stats", q)))

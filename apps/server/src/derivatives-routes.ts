@@ -218,6 +218,46 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
       const positions = books.get(accountId)?.positions;
       return positions ? [...positions.values()] : (repo.kvGet<OptionsState | null>(`options:${accountId}`, null)?.positions ?? []);
     },
+    /**
+     * The account's options in one block, for the account view, the session brief and the journal: open legs with
+     * marks and P&L, net greeks per underlying, and what options realised and paid in fees since the last reset
+     * (from the cash ledger, so it is the same money the balance moved by). null when the account never traded one.
+     */
+    optionsSummary: (accountId: string, since = 0) => {
+      const hasState = books.has(accountId) || !!repo.kvGet<OptionsState | null>(`options:${accountId}`, null);
+      const all = repo.ledger(accountId, 5000);
+      // the ledger's own reset row is the exact boundary (the resets table keeps whole seconds)
+      const cut = Math.max(since, ...all.filter((r: any) => r.reason === 'reset').map((r: any) => r.time));
+      const rows = all.filter((r: any) => r.time > cut && (r.reason === 'option_pnl' || r.reason === 'option_fee' || r.reason === 'option_exercise' || r.reason === 'option_expiry'));
+      if (!hasState && !rows.length) return null;
+      const book = bookFor(accountId);
+      const positions = [...book.positions.values()].map((p) => {
+        const mark = book.mark(p.contract);
+        return { symbol: p.symbol, underlying: p.contract.underlying, qty: p.qty, avgPrice: p.avgPrice, mark, unrealized: mark == null ? null : p.qty * p.contract.multiplier * (mark - p.avgPrice), expiry: new Date(p.contract.expiry * 1000).toISOString().slice(0, 10) };
+      });
+      const sum = (f: (r: any) => boolean) => rows.filter(f).reduce((a: number, r: any) => a + r.amount, 0);
+      return {
+        positions,
+        greeks: book.greeks(),
+        margin: book.margin(),
+        unrealized: book.unrealized(),
+        realizedSinceReset: sum((r) => r.reason !== 'option_fee'),
+        feesSinceReset: -sum((r) => r.reason === 'option_fee'),
+        fillsSinceReset: book.fills.filter((f) => f.time > cut).length,
+      };
+    },
+    /** Fully-revalued legs for proposed option trades (fresh chains loaded first); see OptionsBook.proposedLegs. */
+    proposedOptionLegs: async (accountId: string, extra: { symbol: string; qty: number }[], requireObservedIv = false) => {
+      if (!extra.length) return { legs: [], unpriced: [] };
+      for (const root of new Set(extra.map((e) => parseOption(e.symbol)?.root).filter((r): r is string => !!r))) {
+        try {
+          await chain(root, true);
+        } catch {
+          /* reported as unpriced */
+        }
+      }
+      return bookFor(accountId).proposedLegs(extra, requireObservedIv);
+    },
     optionUnderlyings: (accountId: string) => {
       const positions = books.get(accountId)?.positions;
       return positions ? [...positions.values()].map((p) => p.contract.underlying) : (repo.kvGet<OptionsState | null>(`options:${accountId}`, null)?.positions ?? []).map((p) => p.contract.underlying);

@@ -220,11 +220,18 @@ describe('provenance: observation time, sample, assumptions, gaps', () => {
     expect(p.sample).toMatchObject({ n: 500, unit: 'days' });
     expect(p.assumptions).toEqual(expect.arrayContaining(['horizon: calendar day', 'options.method: full revaluation, frozen IV']));
     expect(p.unavailable).toEqual(expect.arrayContaining(['https://bls.gov/x.ics: fallback (snapshot)', 'XYZ: no data']));
-    expect(p.complete).toBe(true);
+    expect(p.complete).toBe(false); // something is unavailable, so the answer is not complete
+    expect(p.scanTruncated).toBeUndefined();
+    expect(provenance('GET /x', { positions: [{ symbol: 'BTCUSDT', time: now - 10, bid: 1, ask: 2 }] }, now).complete).toBe(true);
   });
   it('future events are not observations, and a scan that hits its limit says it is incomplete', () => {
     expect(provenance('GET /api/events', { events: [{ time: now + 10 * 86400, title: 'CPI' }] }, now).asOf).toBeUndefined();
     const huge = { rows: Array.from({ length: 300 }, (_, i) => ({ a: Array.from({ length: 40 }, (_, j) => ({ i, j })) })) };
     expect(provenance('GET /x', huge, now).complete).toBe(false);
+    expect(provenance('GET /x', huge, now).scanTruncated).toBe(true);
+  });
+  it('macro and FX rows without a bid are still flagged stale', () => {
+    const p = provenance('GET /api/macro', { board: [{ symbol: 'DXY', last: 104, time: now - 22 * 3600 }, { symbol: 'EURUSD', price: 1.08, ageSec: 90000 }, { symbol: 'BTCUSDT', last: 1, time: now - 5 }] }, now);
+    expect(p.stale.map((s) => s.symbol).sort()).toEqual(['DXY', 'EURUSD']);
   });
 });

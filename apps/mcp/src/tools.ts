@@ -66,7 +66,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     const result = await api.get('events', { from, to, symbols: symbols ? symbols.join(',') || ',' : undefined, accountId });
     return text(envelope('GET /api/events', result));
   });
-  tool('account_state', 'The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, and the trading rules in force. Start here.', { accountId: acctId }, RO, async ({ accountId }) => {
+  tool('account_state', 'The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, the options book (legs, marks, greeks, realised P&L and fees since the last reset), the last reset, and the trading rules in force. Start here.', { accountId: acctId }, RO, async ({ accountId }) => {
     const all = await api.get('accounts');
     const id = accountId ?? all.active;
     const a = all.accounts.find((x: any) => x.accountId === id);
@@ -256,16 +256,22 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     .optional()
     .describe('what-if: hypothetical positions added to the book');
   const addQ = (a?: { symbol: string; usd: number }[]) => a?.map((x) => `${x.symbol}:${x.usd}`).join(',');
+  const optAdds = z
+    .array(z.object({ symbol: z.string().describe('Deribit BTC-25DEC26-50000-P or OCC SPY261218C00600000'), qty: z.number().describe('contracts, negative to sell') }))
+    .optional()
+    .describe('what-if: proposed option trades, fully revalued with the book (same pricing, calendar gap and DVOL rule as held options)');
+  const optQ = (a?: { symbol: string; qty: number }[]) => a?.map((x) => `${x.symbol}:${x.qty}`).join(',');
 
-  tool('risk_book', "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. `add` tests a trade first.", { accountId: acctId, add: adds }, RO, async ({ accountId, add }) =>
-    text(envelope('GET /api/risk', await api.get('risk', { accountId, add: addQ(add) }, 120_000))),
+  tool('risk_book', "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).", { accountId: acctId, add: adds, addOptions: optAdds }, RO, async ({ accountId, add, addOptions }) =>
+    text(envelope('GET /api/risk', await api.get('risk', { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 120_000))),
   );
-  tool('risk_stress', "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies.", { accountId: acctId, add: adds }, RO, async ({ accountId, add }) =>
-    text(envelope('GET /api/stress', await api.get('stress', { accountId, add: addQ(add) }, 180_000))),
+  tool('risk_stress', "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book.", { accountId: acctId, add: adds, addOptions: optAdds }, RO, async ({ accountId, add, addOptions }) =>
+    text(envelope('GET /api/stress', await api.get('stress', { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 180_000))),
   );
   tool('risk_scenarios', 'Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. Incomplete results exclude unknown positions. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).', {
     accountId: acctId,
     add: adds,
+    addOptions: optAdds,
     includeBuiltins: z.boolean().optional().describe('Defaults to true; set false to run only custom shocks.'),
     shocks: z.array(z.object({ name: z.string(), moves: z.record(z.string(), z.number().min(-1)), ivShift: z.number().optional(), ivShifts: z.record(z.string(), z.number()).optional() })).optional().describe('Custom scenarios, e.g. {name:"SPY -10%",moves:{SPY:-0.1},ivShift:20}; ivShifts overrides ivShift by underlying.'),
   }, RO, async (args) => text(envelope('POST /api/risk/scenarios', await api.post('risk/scenarios', args, 120_000))));
@@ -279,7 +285,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     async ({ allRuns, ...q }) => text(envelope('GET /api/trades', await api.get('trades', { ...q, run: allRuns ? 'all' : undefined }), { max: 500 })),
   );
   tool('journal_trade', 'One trade in full: fills, note, feedback and entry/exit snapshots.', { id: z.string() }, RO, async ({ id }) => text(envelope('GET /api/trades/:id', await api.get(`trades/${encodeURIComponent(id)}`))));
-  tool('journal_stats', 'Performance and the live-money readiness checks: win rate, expectancy (R and $), profit factor, drawdown, breakdowns by setup/symbol/hour, and PSX after-tax P&L.', { accountId: acctId, days: z.number().optional() }, RO, async (q) =>
+  tool('journal_stats', 'Performance and the live-money readiness checks: win rate, expectancy (R and $), profit factor, drawdown, breakdowns by setup/symbol/hour, and PSX after-tax P&L. Options are reported in their own `options` block (realised, fees, fills since the last reset), not as trades.', { accountId: acctId, days: z.number().optional() }, RO, async (q) =>
     text(envelope('GET /api/stats', await api.get('stats', q))),
   );
   tool('journal_tca', 'Transaction-cost analysis: implementation shortfall vs arrival split into delay, half-spread, impact and fees, by symbol, size vs ADV, order type and hour; algo shortfalls; shadow gaps.', { accountId: acctId, days: z.number().optional() }, RO, async (q) =>

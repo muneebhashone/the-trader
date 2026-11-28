@@ -68,6 +68,8 @@ export interface StressPosition {
   used: string | null;
   proxied: boolean;
   ret: number | null;
+  /** set on option groups: what ret is relative to */
+  retBasis?: string;
   pnl: number;
 }
 
@@ -81,6 +83,10 @@ export interface StressResult {
   positions: StressPosition[];
   /** positions with neither own data nor a proxy in the window: excluded, not assumed flat */
   missing: string[];
+  /** false when a position had no data or proxy in this window (its P&L is excluded, not assumed flat) */
+  complete: boolean;
+  /** share of gross exposure the window's P&L covers */
+  covered: number;
 }
 
 export interface StressReport {
@@ -194,7 +200,7 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
       const end = valueAt(wp.days.length - 1);
       const premium = Math.abs(ls.reduce((a, l, j) => a + l.units * v0[j], 0));
       // an option row's return is its P&L over the premium at risk, not the underlying's move
-      positions.push({ symbol: label, exposureUsd: deltaUsd, used, proxied, ret: premium > 0 ? end / premium : null, pnl: end });
+      positions.push({ symbol: label, exposureUsd: deltaUsd, used, proxied, ret: premium > 0 ? end / premium : null, retBasis: 'P&L ÷ premium at the window start (can be far beyond -100% for short options)', pnl: end });
     }
     const pnl = positions.reduce((a, x) => a + x.pnl, 0);
     const days = [...new Set(series.flatMap((m) => [...m.keys()]))].sort((a, b) => a - b);
@@ -218,7 +224,10 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
       if (!worstDay || chg < worstDay.pnl) worstDay = { time: d * DAY, pnl: chg };
       prev = v;
     }
-    results.push({ crisis: cr, pnl, pnlPct: equity > 0 ? pnl / equity : null, worstDrawdown: dd, worstDay, positions, missing });
+    // complete: every position had data or a proxy in this window; otherwise the P&L covers only `covered` of the exposure
+    const gross = positions.reduce((a, p) => a + Math.abs(p.exposureUsd), 0);
+    const coveredUsd = positions.filter((p) => !missing.includes(p.symbol)).reduce((a, p) => a + Math.abs(p.exposureUsd), 0);
+    results.push({ crisis: cr, pnl, pnlPct: equity > 0 ? pnl / equity : null, worstDrawdown: dd, worstDay, positions, missing, complete: missing.length === 0, covered: gross > 0 ? coveredUsd / gross : 1 });
   }
   const warnings: string[] = [];
   if (proxiedAny.size) warnings.push(`Proxies used where the instrument had no history: ${[...proxiedAny].join(', ')}. A proxy moves like its market, not like the name — single-stock and alt-coin moves were usually larger.`);

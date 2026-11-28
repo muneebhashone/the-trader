@@ -293,17 +293,38 @@ export class OptionsBook {
 
   /** The legs for the book's VaR (full revaluation in packages/shared/src/option-risk.ts): today's spot, IV and time. */
   riskLegs(requireObservedIv = false): OptionRiskLeg[] {
-    const now = this.broker.now();
     const out: OptionRiskLeg[] = [];
     for (const p of this.positions.values()) {
-      const c = p.contract;
-      const q = this.market.quote(c.symbol);
-      const S = this.spotFor(c, q);
-      if (!S || Math.abs(p.qty) < EPS || (requireObservedIv && (q?.markIv == null || !Number.isFinite(q.markIv) || q.markIv <= 0))) continue;
-      const crypto = c.style === 'crypto';
-      out.push({ symbol: c.symbol, underlying: c.underlying, type: c.type, strike: c.strike, T: yearsTo(c.expiry, now), units: p.qty * c.multiplier, S, sigma: q?.markIv ?? this.o.fallbackVol, r: crypto ? 0 : this.o.rate, style: crypto ? 'crypto' : 'equity', dividends: crypto ? undefined : this.dividends(c, now), q: crypto || q?.dividends?.length ? undefined : q?.dividendYield, source: q?.source, quoteTime: q?.time });
+      const leg = this.legFor(p.contract, p.qty, requireObservedIv);
+      if (leg) out.push(leg);
     }
     return out;
+  }
+
+  /**
+   * Risk legs for proposed trades that are not on the book, built exactly as an open position's (same quote, IV,
+   * spot, dividends), so a what-if is fully revalued in VaR, stress and scenarios instead of a delta-dollar add.
+   * Returns the legs and the symbols that could not be priced (bad symbol, expired, no quote).
+   */
+  proposedLegs(extra: { symbol: string; qty: number }[], requireObservedIv = false): { legs: OptionRiskLeg[]; unpriced: string[] } {
+    const legs: OptionRiskLeg[] = [];
+    const unpriced: string[] = [];
+    for (const e of extra) {
+      const c = parseOption(e.symbol);
+      const leg = c && c.expiry > this.broker.now() && Number.isFinite(e.qty) && Math.abs(e.qty) > EPS ? this.legFor(c, e.qty, requireObservedIv) : null;
+      if (leg) legs.push({ ...leg, symbol: `${leg.symbol} (proposed)` });
+      else unpriced.push(e.symbol);
+    }
+    return { legs, unpriced };
+  }
+
+  private legFor(c: OptionContract, qty: number, requireObservedIv: boolean): OptionRiskLeg | null {
+    const now = this.broker.now();
+    const q = this.market.quote(c.symbol);
+    const S = this.spotFor(c, q);
+    if (!S || Math.abs(qty) < EPS || (requireObservedIv && (q?.markIv == null || !Number.isFinite(q.markIv) || q.markIv <= 0))) return null;
+    const crypto = c.style === 'crypto';
+    return { symbol: c.symbol, underlying: c.underlying, type: c.type, strike: c.strike, T: yearsTo(c.expiry, now), units: qty * c.multiplier, S, sigma: q?.markIv ?? this.o.fallbackVol, r: crypto ? 0 : this.o.rate, style: crypto ? 'crypto' : 'equity', dividends: crypto ? undefined : this.dividends(c, now), q: crypto || q?.dividends?.length ? undefined : q?.dividendYield, source: q?.source, quoteTime: q?.time };
   }
 
   /** Book greeks per underlying (delta/gamma in units of underlying, vega per vol point, theta per day, USD). */
