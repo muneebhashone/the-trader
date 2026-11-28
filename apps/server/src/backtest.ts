@@ -225,7 +225,7 @@ export class BacktestService {
       audit: req.audit,
       space,
       objective: req.objective,
-      minTrades: req.minTrades ?? 10,
+      minTrades: req.minTrades,
       maxDrawdown: req.maxDrawdown,
       maxTrials: Math.min(req.maxTrials ?? 300, 2000),
       folds: req.folds,

@@ -19,6 +19,7 @@ fs.writeFileSync(csv, 'time,open,high,low,close,volume\n' + Array.from({length:1
 vi.doMock('../src/paths.ts', async (original) => ({ ...(await original<typeof import('../src/paths.ts')>()), CODE_ROOT: repo }));
 const { BacktestService } = await import('../src/backtest.ts');
 const { compareReplay } = await import('../src/manifest.ts');
+const { priorTrials } = await import('../src/trials-ledger.ts');
 
 describe('external strategy folder', () => {
   it('loads and runs a strategy while recording its own file hash in a clean repository manifest', async () => {
@@ -35,4 +36,16 @@ describe('external strategy folder', () => {
     fs.appendFileSync(file, '\n// edited\n');
     expect(compareReplay(result.manifest, result).code.changed).toBe(true);
   }, 15000);
+  it('does not add failed optimizer or CPCV searches to the persisted trials ledger', async () => {
+    const service = new BacktestService({ getCandles: async () => { throw new Error('offline'); } } as any, () => {});
+    const from = 1600000000, to = from + 99 * 86400;
+    const before = priorTrials(['SPY'], '1d', from, to).stats.n;
+    for (const mode of ['optimize', 'cpcv'] as const) {
+      const r: any = await service.run({ mode, strategy: 'external-slow', symbol: 'SPY', data: { path: csv }, minTrades: 1000, maxTrials: 1, config: { financing: false, dividends: false, fast: true } as any });
+      expect(r.result.best).toBeNull();
+      expect(r.result.trialStats.n).toBe(0);
+      expect(priorTrials(['SPY'], '1d', from, to).stats.n).toBe(before);
+    }
+  }, 15000);
+
 });

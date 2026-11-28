@@ -127,6 +127,9 @@ describe('Pro Day acceptance (mocked feeds)', () => {
     expect(res.splits).toBe(15); // C(6, 2)
     expect(res.walkForward).toHaveProperty('oosSharpe');
     expect(res.walkForward).toHaveProperty('efficiency');
+    expect(res.headline).toHaveProperty('walkForwardOosSharpe');
+    expect(res.headline.reasons.join(' ')).toMatch(/Walk-forward OOS Sharpe/);
+    expect(res.headline.reasons.join(' ')).not.toMatch(/5–95%/);
     expect(res.warnings.join(' ')).toMatch(/not a distribution/);
     runId = r.json.manifest?.id ?? r.json.manifest;
     expect(runId).toBeTruthy();
