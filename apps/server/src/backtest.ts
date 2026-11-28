@@ -11,13 +11,18 @@ import {
   type Params,
   resolveUniverse,
   type SearchSpace,
+  type TrialStats,
   spaceSize,
   tradedInstrument,
   UNIVERSES,
 } from '@trader/backtest';
-import { type FinancingData, historicalFinancing, type MarketHub } from '@trader/data';
+import { dividendsFor, type FinancingData, historicalFinancing, type MarketHub } from '@trader/data';
 import { type Candle, type Instrument, isValidTf, resolveInstrument, tfSeconds } from '@trader/shared';
 import { STRATEGY_DIR } from './paths.ts';
+import * as repo from './repo.ts';
+import { priorTrials, recordTrials } from './trials-ledger.ts';
+import { PIT_UNIVERSES, isPitSpec, resolvePitUniverse } from './pit-universe.ts';
+import { membershipCoverage } from '@trader/backtest';
 
 export interface FinancingPayload {
   data: FinancingData;
@@ -34,6 +39,8 @@ export interface BacktestJob {
   inst?: Instrument;
   financing?: FinancingPayload;
   fx?: Record<string, Candle[]>;
+  dividends?: { exTime: number; amount: number }[];
+  dividendsBySymbol?: Record<string, { exTime: number; amount: number }[]>;
   strategy: string;
   strategyDir: string;
   symbol: string;
@@ -51,9 +58,15 @@ export interface BacktestJob {
   folds?: number;
   oosFraction?: number;
   anchored?: boolean;
+  /** multiple-testing ledger: trials already run on this data */
+  priorTrials?: TrialStats;
+  /** point-in-time universe membership (intervals, structured-clone safe) */
+  membership?: { source: string; intervals: [string, [number, number][]][] };
 }
 
 export interface BacktestRequest {
+  /** apply the cost calibration fitted from real broker fills (`trader calibrate --apply`) */
+  calibrated?: boolean;
   mode?: BacktestJob['mode'];
   strategy: string;
   /** single-symbol modes */
@@ -96,7 +109,10 @@ export class BacktestService {
       objectives: OBJECTIVES,
       strategies: strategies.map((s) => ({ name: s.name, description: s.description, builtin: !!(s as any).builtin, params: s.params })),
       portfolioStrategies: portfolios.strategies.map((s) => ({ name: s.name, description: s.description, builtin: !!(s as any).builtin, params: s.params })),
-      universes: Object.fromEntries(Object.entries(UNIVERSES).map(([k, u]) => [k, { description: u.description, symbols: u.symbols }])),
+      universes: {
+        ...Object.fromEntries(Object.entries(UNIVERSES).map(([k, u]) => [k, { description: u.description, symbols: u.symbols }])),
+        ...Object.fromEntries(Object.entries(PIT_UNIVERSES).map(([k, u]) => [k, { description: u.description, symbols: [] as string[], pointInTime: true }])),
+      },
     };
   }
 
@@ -107,9 +123,13 @@ export class BacktestService {
   }
 
   private async runPortfolio(req: BacktestRequest, id: string, mode: BacktestJob['mode'], tf: string) {
-    const symbols = resolveUniverse(req.universe ?? '');
+    const pitSpec = isPitSpec(req.universe ?? '');
+    if (pitSpec && req.from === undefined) req.from = Date.UTC(2008, 0, 1) / 1000;
+    const pit = pitSpec ? await resolvePitUniverse(req.universe!, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
+    const symbols = pit ? pit.symbols : resolveUniverse(req.universe ?? '');
     if (symbols.length < 2) throw new Error('a portfolio needs at least two symbols');
-    if (symbols.length > 120) throw new Error('at most 120 symbols per portfolio');
+    if (symbols.length > 120)
+      throw new Error(pit ? `${symbols.length} tickers were S&P 500 members in this window; use a sample here (e.g. @sp500-pit:100) — the CLI can load the full list` : 'at most 120 symbols per portfolio');
     const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
     const universe: Record<string, Candle[]> = {};
     const skipped: string[] = [];
@@ -133,14 +153,21 @@ export class BacktestService {
       }),
     );
     if (Object.keys(universe).length < 2) throw new Error(`not enough data: ${skipped.join('; ')}`);
-    const all = Object.values(universe).flat();
-    const { fx } = await conversionSeries(fetch, Object.keys(universe), Math.min(...all.map((c) => c.time)), Math.max(...all.map((c) => c.time)));
+    const span = timeSpan(universe);
+    const { fx } = await conversionSeries(fetch, Object.keys(universe), ...span);
     const instruments = Object.fromEntries(Object.keys(universe).map((s) => [s, tradedInstrument(s, { perp: req.perp })]));
     const financingBySymbol: Record<string, FinancingPayload> = {};
     if (req.config?.financing !== false)
       for (const s of Object.keys(universe)) {
         const f = await this.financing(instruments[s], universe[s]);
         if (f) financingBySymbol[s] = f;
+      }
+    const dividendsBySymbol: Record<string, { exTime: number; amount: number }[]> = {};
+    if (req.config?.dividends !== false)
+      for (const s of Object.keys(universe)) {
+        const cs = universe[s];
+        const d = await dividendsFor(resolveInstrument(s), cs[0].time, cs[cs.length - 1].time + 86400);
+        if (d.length) dividendsBySymbol[s] = d;
       }
     let space: SearchSpace | undefined;
     if (mode !== 'portfolio') {
@@ -156,11 +183,12 @@ export class BacktestService {
       symbol: '',
       tf,
       params: req.params ?? {},
-      config: req.config ?? {},
+      config: { ...(req.config ?? {}), calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined },
       candles: [],
       universe,
       instruments,
       financingBySymbol,
+      dividendsBySymbol,
       fx,
       audit: req.audit,
       space,
@@ -172,8 +200,14 @@ export class BacktestService {
       oosFraction: req.oosFraction,
       anchored: req.anchored,
     };
+    const syms = Object.keys(universe);
+    const range = span;
+    if (pit) job.membership = { source: pit.mem.source, intervals: [...pit.mem.intervals] };
+    const coverage = pit ? membershipCoverage(pit.mem, pit.symbols, universe, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
+    if (mode !== 'portfolio') job.priorTrials = priorTrials(syms, tf, ...range).stats;
     const out = await this.spawn(job, id);
-    return { id, sources: [...sources], skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
+    if (mode !== 'portfolio') recordTrials(syms, tf, req.strategy, mode, ...range, out?.result?.trialStats);
+    return { id, sources: [...sources], coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
   }
 
   private async spawn(job: BacktestJob, id: string): Promise<any> {
@@ -236,17 +270,19 @@ export class BacktestService {
     const traded = tradedInstrument(inst.symbol, { perp: req.perp });
     const { fx } = await conversionSeries(fetch, [inst.symbol], candles[0].time, candles[candles.length - 1].time);
     const financing = req.config?.financing === false ? undefined : await this.financing(traded, candles);
+    const dividends = req.config?.dividends === false ? [] : await dividendsFor(inst, candles[0].time, candles[candles.length - 1].time + 86400);
     const job: BacktestJob = {
       mode,
       inst: traded,
       fx,
       financing,
+      dividends,
       strategy: req.strategy,
       strategyDir: STRATEGY_DIR,
       symbol: inst.symbol,
       tf,
       params: req.params ?? {},
-      config: req.config ?? {},
+      config: { ...(req.config ?? {}), calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined },
       candles,
       magnifier,
       audit: req.audit,
@@ -259,7 +295,22 @@ export class BacktestService {
       oosFraction: req.oosFraction,
       anchored: req.anchored,
     };
+    const range: [number, number] = [candles[0].time, candles[candles.length - 1].time];
+    if (mode !== 'backtest') job.priorTrials = priorTrials([inst.symbol], tf, ...range).stats;
     const out = await this.spawn(job, id);
+    if (mode !== 'backtest') recordTrials([inst.symbol], tf, req.strategy, mode, ...range, out?.result?.trialStats);
     return { id, sources, bars: candles.length, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
   }
+}
+
+/** [first, last] bar time across a universe, without spreading huge arrays into Math.min (stack overflow). */
+function timeSpan(u: Record<string, Candle[]>): [number, number] {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const cs of Object.values(u)) {
+    if (!cs.length) continue;
+    lo = Math.min(lo, cs[0].time);
+    hi = Math.max(hi, cs[cs.length - 1].time);
+  }
+  return [lo, hi];
 }

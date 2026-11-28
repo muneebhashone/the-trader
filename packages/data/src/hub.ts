@@ -176,6 +176,14 @@ export class MarketHub {
         });
         const candles = finish(raw, base);
         this.markOk(p);
+        // A feed that answers but starts well after the requested date has hit its own history limit
+        // (Alpaca's free plan, TradingView without an account). Treat it as partial and let the next feed
+        // try: a backtest must never silently lose years because a keyed feed was preferred.
+        const late = range.from !== undefined && candles.length > 0 && candles[0].time - range.from > Math.max(7 * 86400, 10 * tfSec);
+        if (late) {
+          if (candles.length > (partial?.candles.length ?? 0)) partial = { candles, source: p.id };
+          continue;
+        }
         // a fallback that returns less than the partial answer we already have does not win
         if (partial && partial.candles.length > candles.length) return done(partial);
         return done({ candles, source: p.id });

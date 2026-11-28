@@ -54,6 +54,18 @@ CREATE TABLE IF NOT EXISTS kv (
 CREATE TABLE IF NOT EXISTS ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, time REAL NOT NULL, reason TEXT NOT NULL, amount REAL NOT NULL, balance REAL NOT NULL, symbol TEXT
 );
+CREATE TABLE IF NOT EXISTS route_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, time REAL NOT NULL, venue TEXT, env TEXT, action TEXT NOT NULL, symbol TEXT,
+  client_id TEXT, venue_order_id TEXT, ok INTEGER NOT NULL, request TEXT, response TEXT, error TEXT
+);
+CREATE INDEX IF NOT EXISTS route_audit_time ON route_audit(time);
+CREATE TRIGGER IF NOT EXISTS route_audit_no_update BEFORE UPDATE ON route_audit BEGIN SELECT RAISE(ABORT, 'route_audit is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS route_audit_no_delete BEFORE DELETE ON route_audit BEGIN SELECT RAISE(ABORT, 'route_audit is append-only'); END;
+CREATE TABLE IF NOT EXISTS trials_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, strategy TEXT NOT NULL, kind TEXT NOT NULL,
+  range_from REAL NOT NULL, range_to REAL NOT NULL, n INTEGER NOT NULL, sum REAL NOT NULL, sum_sq REAL NOT NULL, time REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trials_ledger_key ON trials_ledger(key);
 `;
 
 let db: DatabaseSync | null = null;

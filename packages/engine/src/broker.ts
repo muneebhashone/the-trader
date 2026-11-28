@@ -92,6 +92,14 @@ export class Broker {
   private opts: Required<Pick<BrokerOptions, 'instrument' | 'rng' | 'idGen'>> & BrokerOptions;
   /** open trade notional snapshot (for revenge-size detection) */
   private tradeNotional = new Map<string, number>();
+  /**
+   * Positions held outside this broker's linear book on the same account (e.g. the options book):
+   * their unrealised P&L joins equity and their margin joins used margin, so buying power, the margin
+   * check on new orders and the margin level all see them.
+   */
+  overlay?: () => { unrealized: number; margin: number };
+  /** called when the account is reset, so external books clear with it */
+  onReset?: () => void;
   discipline: Discipline = { day: -1, dayStartEquity: 0, tradesToday: 0, lossStreak: 0, lastLossAt: 0 };
   /** execution algos (TWAP/VWAP parents) by id; finished ones stay until the next restart for reporting */
   algos = new Map<string, AlgoOrder>();
@@ -181,6 +189,11 @@ export class Broker {
       upnl += this.unrealized(p);
       used += this.positionMargin(p);
     }
+    if (this.overlay) {
+      const o = this.overlay();
+      upnl += o.unrealized;
+      used += o.margin;
+    }
     const equity = this.account.balance + upnl;
     return {
       id: this.account.id,
@@ -261,6 +274,7 @@ export class Broker {
       updatedAt: t,
       leverage,
     };
+    if (q && q.bid > 0 && q.ask > 0) order.arrivalMid = (q.bid + q.ask) / 2;
     if (order.type === 'limit' && q) {
       order.marketable = order.side === 'buy' ? q.ask <= order.price! : q.bid >= order.price!;
     }
@@ -379,7 +393,12 @@ export class Broker {
         this.emit({ type: 'trade', trade: tr });
       }
     }
-    if (patch.price !== undefined) o.price = patch.price;
+    if (patch.price !== undefined && patch.price !== o.price) {
+      o.price = patch.price;
+      // a new price is a new place at the back of a different queue
+      o.queueAhead = undefined;
+      o.queueTraded = undefined;
+    }
     if (patch.stopPrice !== undefined) o.stopPrice = patch.stopPrice;
     if (patch.trailAmount !== undefined) o.trailAmount = patch.trailAmount;
     if (patch.trailPercent !== undefined) o.trailPercent = patch.trailPercent;
@@ -526,6 +545,24 @@ export class Broker {
         return this.fill(o, this.withSlippage(inst, q, o, px), 'taker');
       case 'limit': {
         const lim = o.price!;
+        // tick replay with the queue model: real prints decide, not the synthetic bid/ask
+        const queue = this.account.settings.queue;
+        if (queue && q.tradeQty !== undefined && kind === 'path' && !o.marketable) {
+          // the queue ahead is fixed when the order starts resting: what sits at a level then is ahead of it
+          if (o.queueAhead === undefined) {
+            o.queueAhead = Math.max(0, queue.factor * (q.levelDepth ?? 0));
+            o.queueTraded = 0;
+          }
+          const half = (inst.tickSize || 1e-9) / 2;
+          const through = buy ? q.last < lim - half : q.last > lim + half;
+          if (through) return this.fill(o, lim, 'maker');
+          const atPrice = Math.abs(q.last - lim) <= half;
+          // only the opposite side consumes a resting order: sellers hitting bids fill a buy limit
+          if (!atPrice || q.aggressor !== (buy ? 'sell' : 'buy')) return;
+          o.queueTraded = (o.queueTraded ?? 0) + q.tradeQty;
+          if (o.queueTraded >= o.queueAhead + (o.qty - o.filledQty)) return this.fill(o, lim, 'maker');
+          return;
+        }
         const touched = buy ? q.ask <= lim : q.bid >= lim;
         if (!touched) return;
         // simulated path: with 'through', the bar must trade beyond the limit (queue position)
@@ -631,6 +668,8 @@ export class Broker {
       const spread = Math.max(q.ask - q.bid, 0) || inst.defaultSpread;
       px = o.side === 'buy' ? px + spread : px - spread;
     }
+    const cal = this.account.settings.calibration?.[inst.market];
+    if (cal && cal > 0) px = o.side === 'buy' ? px * (1 + cal / 1e4) : px * (1 - cal / 1e4);
     const f = 10 ** inst.pricePrecision;
     return o.side === 'buy' ? Math.ceil(px * f - 1e-9) / f : Math.floor(px * f + 1e-9) / f;
   }
@@ -771,7 +810,16 @@ export class Broker {
       realizedPnl: realized,
       kind: o.kind,
       tradeId,
+      orderType: o.type,
+      arrivalMid: o.arrivalMid,
     };
+    {
+      const fq = this.quotes.get(o.symbol);
+      if (fq && fq.bid > 0 && fq.ask > 0) {
+        fill.mid = (fq.bid + fq.ask) / 2;
+        fill.spread = fq.ask - fq.bid;
+      }
+    }
     this.emit({ type: 'fill', fill });
     this.emit({ type: 'order', order: o });
     const cur = this.positions.get(o.symbol) ?? null;
@@ -958,6 +1006,27 @@ export class Broker {
     }
   }
 
+  /**
+   * Ex-dividend: a long position is credited, a short pays (a short seller owes the lender the dividend).
+   * Prices are split- but not dividend-adjusted, so this cash is the missing part of total return.
+   */
+  applyDividend(symbol: string, perShare: number, time: number): number {
+    const pos = this.positions.get(symbol);
+    if (!pos || pos.qty === 0 || !(perShare > 0)) return 0;
+    const inst = this.opts.instrument(symbol);
+    const amount = pos.qty * perShare * this.usdPerQuote(inst);
+    this.account.balance += amount;
+    pos.dividends = (pos.dividends ?? 0) + amount;
+    const tr = this.trades.get(pos.tradeId);
+    if (tr) {
+      tr.pnl += amount;
+      (tr as { dividends?: number }).dividends = ((tr as { dividends?: number }).dividends ?? 0) + amount;
+    }
+    this.emit({ type: 'balance', balance: this.account.balance, reason: amount >= 0 ? 'dividend' : 'dividend (short)', amount, symbol });
+    void time;
+    return amount;
+  }
+
   // ---------------------------------------------------------------- risk
 
   private checkMargin() {
@@ -1002,6 +1071,45 @@ export class Broker {
     }
   }
 
+  // ---------------------------------------------------------------- external books
+
+  /** Credit (+) or debit (−) cash from a book outside the linear one (option premium, settlement, fees). */
+  adjustBalance(amount: number, reason: string, symbol?: string) {
+    if (!Number.isFinite(amount) || amount === 0) return;
+    this.account.balance += amount;
+    this.emit({ type: 'balance', balance: this.account.balance, reason, amount, symbol });
+  }
+
+  /**
+   * Deliver underlying at an exact price — option exercise or assignment. Fills through the normal path
+   * (position, trade, fees, margin check) at `price`, with no slippage. Returns false if the margin check
+   * refused it (the caller then settles in cash).
+   */
+  deliver(symbol: string, side: 'buy' | 'sell', qty: number, price: number): boolean {
+    const inst = this.inst(symbol);
+    const q = roundQty(qty, inst.qtyStep);
+    if (!(q > 0)) return false;
+    const t = this.now();
+    const o: Order = {
+      id: this.opts.idGen('o_'),
+      accountId: this.account.id,
+      symbol: inst.symbol,
+      side,
+      type: 'market',
+      qty: q,
+      tif: 'GTC',
+      status: 'open',
+      kind: 'entry',
+      filledQty: 0,
+      createdAt: t,
+      updatedAt: t,
+    };
+    this.orders.set(o.id, o);
+    this.fill(o, price, 'taker');
+    this.orders.delete(o.id);
+    return o.status !== 'rejected';
+  }
+
   // ---------------------------------------------------------------- lifecycle
 
   /** Close everything at the current mark (no slippage/fees) – used by reset and replay end. */
@@ -1025,6 +1133,7 @@ export class Broker {
 
   reset(balance?: number) {
     this.flatten('reset');
+    this.onReset?.();
     this.account.balance = balance ?? this.account.startingBalance;
     if (balance) this.account.startingBalance = balance;
     this.lastClosed = undefined;

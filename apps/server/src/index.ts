@@ -15,6 +15,8 @@ import {
   computeReadiness,
   type AlgoRequest,
   type Fill,
+  type CalibrationSample,
+  calibrate,
   psxCapitalGainsTax,
   computeStats,
   isValidTf,
@@ -25,7 +27,12 @@ import { openDb } from './db.ts';
 import { tradingViewCredentials } from './secrets.ts';
 import { BRIDGE_DIR, SNAPSHOT_DIR, WEB_DIST, ensureDirs } from './paths.ts';
 import * as repo from './repo.ts';
+import { trialsSummary } from './trials-ledger.ts';
 import { Router, type ShadowRecord, type VenueOrder } from './routing.ts';
+import { Oms, type RouteLimits } from './oms.ts';
+import { Alerts } from './alerts.ts';
+import { StrategyRunner } from './runner.ts';
+import { registerAnalyticsRoutes } from './analytics-routes.ts';
 import { Bus } from './bus.ts';
 import { FinancingService } from './financing.ts';
 import { BrokerManager } from './brokers.ts';
@@ -35,6 +42,7 @@ import { deskSnapshot } from './desk.ts';
 import { loadEdges, loadGlossary, loadLessons, loadScenarios } from './content.ts';
 import { edgeData } from './edgedata.ts';
 import { BacktestService } from './backtest.ts';
+import { registerDerivatives } from './derivatives-routes.ts';
 
 export interface ServerOptions {
   port?: number;
@@ -105,11 +113,14 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   }
 
   // ---------------------------------------------------------------- quote routing
+  let runnerRef: StrategyRunner | undefined;
+  const lastQuote = new Map<string, { bid: number; ask: number; time: number }>();
   const clientWatch = new Map<object, Set<string>>();
   const recomputeWanted = () => {
     const s = new Set<string>(repo.kvGet<string[]>('watchlist', []));
     for (const w of clientWatch.values()) for (const x of w) s.add(x);
     for (const x of brokers.symbolsInUse()) s.add(x);
+    for (const x of runnerRef?.symbols() ?? []) s.add(x);
     // always subscribed: PSX instruments are quoted in PKR and the engine converts them to
     // the USD account via USD{ccy}. Without the rate it silently falls back to 1:1.
     s.add('USDPKR');
@@ -118,6 +129,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   bus.on('accounts_changed', () => recomputeWanted());
   const lastSent = new Map<string, number>();
   hub.onQuote((q) => {
+    lastQuote.set(q.symbol, { bid: q.bid, ask: q.ask, time: q.time > 1e11 ? q.time / 1000 : q.time });
     brokers.onLiveQuote(q);
     const now = Date.now();
     if (now - (lastSent.get(q.symbol) ?? 0) < 200) return;
@@ -244,11 +256,66 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   bus.on('fill', (m: { accountId: string; fill: Fill; mode: string; route?: { shadow: boolean } }) => {
     if (m.mode !== 'live' || !m.route?.shadow || m.fill.kind === 'liquidation') return;
     router
-      .shadow(m.accountId, { symbol: m.fill.symbol, side: m.fill.side, qty: m.fill.qty, price: m.fill.price, time: m.fill.time })
-      .then((r) => bus.broadcast({ t: 'event', accountId: m.accountId, e: { type: 'notice', level: r.error ? 'warn' : 'info', message: r.error ? `Shadow ${r.venue}: ${r.error}` : `Shadow ${r.venue} filled ${r.side} ${r.qty} ${r.symbol} at ${r.venuePrice} (sim ${r.simPrice}, ${r.diffBps! >= 0 ? '+' : ''}${r.diffBps!.toFixed(1)} bp)` } }))
+      .shadow(m.accountId, { symbol: m.fill.symbol, side: m.fill.side, qty: m.fill.qty, price: m.fill.price, time: m.fill.time, simMid: mid(m.fill.symbol) })
+      .then((r) => bus.broadcast({ t: 'event', accountId: m.accountId, e: { type: 'notice', level: r.error ? 'warn' : 'info', message: r.error ? `Shadow ${r.venue}: ${r.error}` : `Shadow ${r.venue} filled ${r.side} ${r.qty} ${r.symbol} at ${r.venuePrice} (sim ${r.simPrice}; execution gap ${r.diffBps! >= 0 ? '+' : ''}${r.diffBps!.toFixed(1)} bp after venue basis)` } }))
       .catch(() => {});
   });
-  app.get('/api/route/status', async () => router.status());
+  const mid = (sym: string) => {
+    const q = lastQuote.get(sym);
+    return q ? (q.bid + q.ask) / 2 : undefined;
+  };
+  const alerts = new Alerts();
+  const oms = new Oms(router, { quote: (sym) => lastQuote.get(sym), alerts, bus });
+  if (!opts.noStreams && !process.env.TRADER_NO_ROUTE_STREAMS) {
+    oms.startStreams();
+    // reconcile with the brokers every 15 minutes (breaks raise a critical alert)
+    const recTimer = setInterval(() => void oms.reconcile().catch(() => {}), 15 * 60 * 1000);
+    recTimer.unref?.();
+  }
+  app.get('/api/route/status', async () => ({ ...(await router.status()), killed: oms.killed(), limits: oms.limits(), streams: oms.streamState, alertChannels: alerts.channels() }));
+  app.get('/api/route/limits', async () => oms.limits());
+  app.put('/api/route/limits', async (req: any) => oms.setLimits((req.body ?? {}) as Partial<RouteLimits>));
+  app.post('/api/route/kill', async (req: any) => oms.kill(String(req.body?.reason ?? 'manual')));
+  app.post('/api/route/rearm', async () => (oms.rearm(), { ok: true }));
+  app.get('/api/route/audit', async (req: any) => ({ rows: oms.auditLog({ limit: Number(req.query.limit ?? 100), action: req.query.action, since: req.query.since ? Number(req.query.since) : undefined }) }));
+  app.get('/api/route/reconcile', async () => oms.reconcile());
+  app.post('/api/route/baseline', async () => ({ baseline: await oms.adoptBaseline() }));
+  app.get('/api/route/open-orders', async (req: any) => {
+    const v = router.venues.find((x) => x.id === (req.query.venue ?? 'alpaca'));
+    if (!v?.configured()) throw new Error(`${req.query.venue ?? 'alpaca'} is not configured`);
+    return { venue: v.id, env: v.env, orders: await v.openOrders() };
+  });
+  // cost calibration from real broker fills (shadow log + forward-test runs)
+  const calibrationSamples = (): CalibrationSample[] => {
+    const xs: CalibrationSample[] = router
+      .shadowRows()
+      .filter((r) => r.diffBps !== undefined)
+      .map((r) => ({ market: resolveInstrument(r.symbol).market, symbol: r.symbol, diffBps: r.diffBps!, time: r.time }));
+    return xs;
+  };
+  app.get('/api/route/calibrate', async () => ({ ...calibrate(calibrationSamples()), applied: repo.kvGet('calibration', {}) }));
+  app.post('/api/route/calibrate/apply', async () => {
+    const r = calibrate(calibrationSamples());
+    repo.kvSet('calibration', r.settings);
+    for (const b of brokers.liveBrokers()) brokers.updateSettings(b.account.id, { settings: { calibration: r.settings } });
+    oms.audit({ action: 'calibration', ok: true, response: r.settings });
+    return { applied: r.settings, report: r };
+  });
+  app.get('/api/alerts', async () => ({ channels: alerts.channels(), log: alerts.log.slice(-100).reverse() }));
+  app.post('/api/alerts/test', async () => ({ sent: await alerts.send('info', 'The Trader test alert', 'If you can read this, alerts work.') }));
+
+  // forward test: Lab strategies running live on paper
+  const runner = new StrategyRunner(hub, brokers, bus);
+  runnerRef = runner;
+  if (!opts.noStreams) runner.startLoop();
+  app.get('/api/runs', async () => ({ runs: runner.specs() }));
+  app.post('/api/runs', async (req: any) => {
+    const r = await runner.start(req.body ?? {});
+    recomputeWanted();
+    return { run: r };
+  });
+  app.post('/api/runs/:id/stop', async (req: any) => ({ run: runner.stop(req.params.id, req.body?.flatten !== false) }));
+  app.get('/api/runs/:id/drift', async (req: any) => runner.drift(req.params.id));
   app.get('/api/route/shadow', async (req: any) => router.shadowLog(req.query.accountId));
   app.get('/api/route/positions', async (req: any) => {
     const v = router.venues.find((x) => x.id === (req.query.venue ?? 'alpaca'));
@@ -265,6 +332,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     await v.cancel(req.params.id);
     return { ok: true };
   });
+
+  registerDerivatives(app, { brokers, hub, bus, acct });
 
   // execution algos (TWAP / VWAP)
   app.post('/api/algos', async (req: any) => {
@@ -308,6 +377,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     repo.saveNote({ ...(req.body ?? {}), tradeId: req.params.id });
     return repo.getNote(req.params.id);
   });
+  // multiple-testing ledger: every optimisation ever run, by dataset
+  app.get('/api/trials', async () => ({ datasets: trialsSummary() }));
   app.get('/api/stats', async (req: any) => {
     const accountId = acct(req.query.accountId);
     const b = brokers.get(accountId);
@@ -317,6 +388,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const notes = repo.allNotes();
     return { accountId, run, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
   });
+
+  // TCA, benchmark, factor attribution, tax lots, crisis stress (analytics-routes.ts)
+  registerAnalyticsRoutes(app, { acct, broker: (id) => brokers.get(id) as any, run: (id) => brokers.run(id), getCandles: (s, tf, r) => hub.getCandles(s, tf, r) });
 
   // portfolio risk of the open book (historical VaR / ES, correlations, worst days); ?add=SYM:usd,… tests a trade
   app.get('/api/risk', async (req: any) => {
@@ -539,6 +613,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     bus,
     async close() {
       clearInterval(pushTimer);
+      runner.stopLoop();
+      oms.stopStreams();
       replay.pause();
       hub.stop();
       financing.stop();

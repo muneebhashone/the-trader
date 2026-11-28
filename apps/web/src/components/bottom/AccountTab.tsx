@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { type AccountMode, type AccountSettings, type Market, type SlippageMode, type TradingRules, fmtPct, fmtUsd, formatTime } from '@trader/shared';
 import { DEFAULT_RULES } from '@trader/engine';
-import { get, patch, post } from '../../lib/api';
+import { get, patch, post, put } from '../../lib/api';
 import { refreshAccounts } from '../../lib/actions';
 import { S, effectiveAccountId, toast, useStore } from '../../lib/store';
 import type { AccountView } from '../../lib/types';
@@ -439,7 +439,48 @@ function SettingsForm({ a }: { a: AccountView }) {
  * and compare fill prices — a running audit of how realistic the simulator is.
  */
 function BrokerBridge({ accountId, shadow, onShadow }: { accountId: string; shadow: boolean; onShadow: (v: boolean) => void }) {
-  const st = useAsync(() => get<{ liveAllowed: boolean; venues: { venue: string; env: string; ok: boolean; error?: string; account?: { id: string; currency: string; equity: number } }[] }>('/route/status'), []);
+  const [tick, setTick] = useState(0);
+  const st = useAsync(
+    () =>
+      get<{
+        liveAllowed: boolean;
+        venues: { venue: string; env: string; ok: boolean; error?: string; account?: { id: string; currency: string; equity: number } }[];
+        killed: { at: number; reason: string } | null;
+        limits: { allow: string[]; maxOrderUsd: number; maxPositionUsd: number; maxDailyUsd: number; collarBps: number; maxQuoteAgeSec: number };
+        streams: Record<string, { up: boolean; since: number; error?: string }>;
+        alertChannels: string[];
+      }>('/route/status'),
+    [tick],
+  );
+  const [rec, setRec] = useState<{ ok: boolean; breaks: { venue: string; symbol: string; broker: number; expected: number }[]; dust: unknown[]; foreignOrders: unknown[] } | null>(null);
+  const [audit, setAudit] = useState<{ id: number; time: number; venue: string | null; action: string; ok: number; symbol: string | null; error: string | null }[] | null>(null);
+  const [limits, setLimits] = useState<Record<string, number> | null>(null);
+  const refresh = () => setTick((t) => t + 1);
+  const kill = async () => {
+    if (!confirm('Cancel every open order at every broker and block new orders?')) return;
+    const r = await post<{ cancelled: Record<string, unknown> }>('/route/kill', { reason: 'kill switch (app)' });
+    toast(`Kill switch engaged. Cancelled: ${JSON.stringify(r.cancelled)}`, 'warn');
+    refresh();
+  };
+  const rearm = async () => (await post('/route/rearm', {}), toast('Routing re-armed', 'info'), refresh());
+  const reconcile = async () => {
+    try {
+      setRec(await get('/route/reconcile'));
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
+  const saveLimits = async () => {
+    if (!limits) return;
+    try {
+      await put('/route/limits', limits);
+      toast('Routing limits saved', 'info');
+      setLimits(null);
+      refresh();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
   const log = useAsync(() => get<{ fills: number; errors: number; meanDiffBps: number | null; verdict: string; bySymbol: { symbol: string; n: number; meanDiffBps: number }[] }>(`/route/shadow?accountId=${accountId}`), [accountId, shadow]);
   const anyOk = st.data?.venues.some((v) => v.ok);
   return (
@@ -456,6 +497,80 @@ function BrokerBridge({ accountId, shadow, onShadow }: { accountId: string; shad
         ))}
         {st.error && <span className="down">{st.error}</span>}
       </div>
+      {st.data && (
+        <div className="mt-2 flex flex-wrap items-center gap-3 text-[11.5px]">
+          {st.data.killed ? (
+            <>
+              <span className="down font-semibold">KILL SWITCH ON — {st.data.killed.reason}</span>
+              <button className="btn py-0 text-[11px]" onClick={rearm}>
+                Re-arm
+              </button>
+            </>
+          ) : (
+            <button className="btn py-0 text-[11px]" style={{ borderColor: 'var(--down)', color: 'var(--down)' }} onClick={kill} title="Cancel every open broker order and refuse new ones">
+              Kill switch
+            </button>
+          )}
+          <span className="muted">
+            streams: {Object.entries(st.data.streams).map(([v, x]) => `${v} ${x.up ? 'live' : 'down'}`).join(' · ') || 'not running'}
+          </span>
+          <span className="muted">alerts: {st.data.alertChannels.length ? st.data.alertChannels.join(', ') : 'none set'}</span>
+          <button className="btn py-0 text-[11px]" onClick={reconcile}>
+            Reconcile
+          </button>
+          <button className="btn py-0 text-[11px]" onClick={async () => setAudit((await get<{ rows: any[] }>('/route/audit?limit=15')).rows)}>
+            Audit log
+          </button>
+          <button className="btn py-0 text-[11px]" onClick={() => setLimits(limits ? null : { ...st.data!.limits } as any)}>
+            Limits
+          </button>
+        </div>
+      )}
+      {limits && (
+        <div className="mt-2 grid grid-cols-5 gap-2 text-[11px]">
+          {(
+            [
+              ['maxOrderUsd', 'Max order $'],
+              ['maxPositionUsd', 'Max position $'],
+              ['maxDailyUsd', 'Max per day $'],
+              ['collarBps', 'Price collar bp'],
+              ['maxQuoteAgeSec', 'Quote max age s'],
+            ] as const
+          ).map(([k, label]) => (
+            <label key={k} className="flex flex-col gap-0.5">
+              <span className="label">{label}</span>
+              <input type="number" className="num" value={limits[k]} onChange={(e) => setLimits({ ...limits, [k]: Number(e.target.value) })} />
+            </label>
+          ))}
+          <button className="btn btn-primary col-span-5 py-0.5 text-[11px]" onClick={saveLimits}>
+            Save limits
+          </button>
+        </div>
+      )}
+      {rec && (
+        <div className={`mt-2 text-[11.5px] ${rec.ok ? 'up' : 'down'}`}>
+          {rec.ok ? 'Reconciled: broker positions match the baseline plus our fills.' : `BREAKS: ${rec.breaks.map((b) => `${b.venue} ${b.symbol} broker ${b.broker} vs expected ${b.expected}`).join('; ')}`}
+          {rec.dust.length > 0 && <span className="faint"> · {rec.dust.length} fee-dust difference(s)</span>}
+          {rec.foreignOrders.length > 0 && <span className="warn"> · {rec.foreignOrders.length} broker order(s) not sent by us</span>}
+        </div>
+      )}
+      {audit && (
+        <table className="tbl mt-2 w-full text-[11px]">
+          <tbody>
+            {audit.map((r) => (
+              <tr key={r.id}>
+                <td className="num faint">#{r.id}</td>
+                <td className="num">{new Date(r.time * 1000).toISOString().slice(5, 19).replace('T', ' ')}</td>
+                <td>{r.venue ?? '—'}</td>
+                <td>{r.action}</td>
+                <td className={r.ok ? 'up' : 'down'}>{r.ok ? 'ok' : 'err'}</td>
+                <td>{r.symbol ?? ''}</td>
+                <td className="faint">{r.error ?? ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       <label className="mt-2 flex items-center gap-1.5" title="Every fill on this paper account is also sent as a market order to the broker's paper account; both prices are logged.">
         <input type="checkbox" checked={shadow} disabled={!anyOk && !shadow} onChange={(e) => onShadow(e.target.checked)} />
         Shadow fills to the broker's paper account (Alpaca: US stocks & crypto · OANDA: FX & metals)

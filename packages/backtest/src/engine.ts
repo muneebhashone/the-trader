@@ -12,6 +12,7 @@
  *   4. bar i+1 closes → equity is marked, onBar(i+1) …
  */
 import { Broker, DEFAULT_SETTINGS, OrderError, sizeForRisk } from '@trader/engine';
+import { type Dividend, statsVsHold } from '@trader/shared';
 import { seriesView } from './series.ts';
 import {
   type Account,
@@ -20,6 +21,7 @@ import {
   type OrderRequest,
   type Quote,
   type Series,
+  type TickTape,
   atr as atrSeries,
   barPath,
   bollinger,
@@ -37,6 +39,8 @@ import {
   sortino,
   stdev as stdevSeries,
   stochastic,
+  levelDepthFromTape,
+  tapeIndex,
   tfSeconds,
   ulcerIndex,
   vwap as vwapSeries,
@@ -68,6 +72,8 @@ export interface RunOptions {
   financing?: { at: (t: number) => { fundingRate?: number; swapLong?: number; swapShort?: number } | undefined; source: string; note?: string };
   /** called once per custom indicator the strategy uses (the lookahead audit checks them for repainting) */
   onCustom?: (name: string, compute: (candles: readonly Candle[]) => (number | null)[]) => void;
+  /** cash dividends (per share, quote currency) with ex-dates: credited on the ex-date for total return */
+  dividends?: Dividend[];
 }
 
 const IMPACT = new Set(['stock', 'crypto']);
@@ -147,6 +153,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     closeAtEnd: opts.config?.closeAtEnd ?? true,
     fast: opts.config?.fast ?? false,
     impact: opts.config?.impact ?? true,
+    dividends: opts.config?.dividends ?? true,
   };
   const params: Params = { ...defaultParams(strategy), ...(opts.params as Params) };
   let inst: Instrument = opts.inst ?? resolveInstrument(opts.symbol);
@@ -171,6 +178,8 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
       limitFill: cfg.limitFill,
       swaps: cfg.financing,
       impact: { ...DEFAULT_SETTINGS.impact!, enabled: cfg.impact },
+      calibration: opts.config?.calibration,
+      queue: opts.config?.ticks && opts.config.queueFactor !== false ? { factor: Math.max(0, opts.config?.queueFactor ?? 1) } : undefined,
       defaultLeverage: { ...DEFAULT_SETTINGS.defaultLeverage, [inst.market]: leverage },
       maxLeverage: { ...DEFAULT_SETTINGS.maxLeverage, [inst.market]: Math.max(leverage, DEFAULT_SETTINGS.maxLeverage[inst.market]) },
     },
@@ -364,7 +373,37 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   // ---- intrabar paths
   const magnifier = opts.config?.magnifier?.length ? opts.config.magnifier : undefined;
   let mPtr = 0;
-  const pathOf = (c: Candle): { price: number; time: number; kind: 'open' | 'path' }[] => {
+  type Step = { price: number; time: number; kind: 'open' | 'path'; qty?: number; aggressor?: 'buy' | 'sell' };
+  const tape: TickTape | undefined = opts.config?.ticks?.length ? opts.config.ticks : undefined;
+  let tickBars = 0;
+  let tickMismatch = 0;
+  let depth: number | undefined;
+  let prevRange: [number, number] | null = null;
+  const tickPath = (c: Candle): Step[] | null => {
+    if (!tape) return null;
+    const a = tapeIndex(tape, c.time);
+    const b = tapeIndex(tape, c.time + tfSec);
+    // depth for this bar comes from the previous bar's prints only (causal)
+    depth = prevRange ? levelDepthFromTape(tape, prevRange[0], prevRange[1]) ?? depth : depth;
+    prevRange = b > a ? [a, b] : prevRange;
+    if (b <= a) return null;
+    tickBars++;
+    let hi = -Infinity;
+    let lo = Infinity;
+    const out: Step[] = [{ price: c.open, time: c.time, kind: 'open' }];
+    for (let k = a; k < b; k++) {
+      const p = tape.price[k];
+      if (p > hi) hi = p;
+      if (p < lo) lo = p;
+      out.push({ price: p, time: tape.time[k], kind: 'path', qty: tape.qty[k], aggressor: tape.buy[k] ? 'buy' : 'sell' });
+    }
+    const tol = (inst.tickSize || 1e-9) * 1.5;
+    if (Math.abs(hi - c.high) > tol || Math.abs(lo - c.low) > tol || Math.abs(tape.price[a] - c.open) > tol) tickMismatch++;
+    return out;
+  };
+  const pathOf = (c: Candle): Step[] => {
+    const tp = tickPath(c);
+    if (tp) return tp;
     if (magnifier) {
       while (mPtr < magnifier.length && magnifier[mPtr].time < c.time) mPtr++;
       const subs: Candle[] = [];
@@ -382,8 +421,13 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     }
     return barPath(c).map((st) => ({ price: st.price, time: c.time + st.frac * tfSec, kind: st.kind }));
   };
-  const tick = (price: number, time: number, kind: 'open' | 'path') => {
+  const tick = (price: number, time: number, kind: 'open' | 'path', st?: Step) => {
     const qt: Quote = { symbol: inst.symbol, bid: price - spread / 2, ask: price + spread / 2, last: price, time, kind, synthSpread: true };
+    if (st?.qty !== undefined) {
+      qt.tradeQty = st.qty;
+      qt.aggressor = st.aggressor;
+      qt.levelDepth = depth;
+    }
     broker.onQuote(qt);
   };
 
@@ -392,6 +436,13 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   const equity: EquityPoint[] = [];
   const startBar = Math.max(0, Math.min(cfg.tradeFrom, n - 1));
   const holdBase = candles[startBar].close;
+  // dividends: credited to the position held into the ex-date, and reinvested in the buy-and-hold benchmark
+  const divs = opts.config?.dividends === false ? [] : [...(opts.dividends ?? [])].sort((a, b) => a.exTime - b.exTime);
+  let divPtr = 0;
+  while (divPtr < divs.length && divs[divPtr].exTime <= candles[0].time) divPtr++;
+  let holdFactor = 1;
+  let divCash = 0;
+  let divCount = 0;
   let ambiguous = 0;
   const fxPtr = new Map(Object.keys(opts.fx ?? {}).map((k) => [k, -1]));
   const fxTick = (t: number) => {
@@ -408,17 +459,34 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     fxTick(c.time);
     // ambiguity: both the stop and the target sit inside this bar, so the intrabar path decides the outcome
     const pv = broker.positions.size ? positionView() : null;
-    if (!magnifier && pv && pv.stop !== undefined && pv.target !== undefined) {
+    const path = pathOf(c);
+    const fromTicks = path.length > 1 && path[1].qty !== undefined;
+    if (!magnifier && !fromTicks && pv && pv.stop !== undefined && pv.target !== undefined) {
       const hitStop = pv.side === 'long' ? c.low <= pv.stop : c.high >= pv.stop;
       const hitTarget = pv.side === 'long' ? c.high >= pv.target : c.low <= pv.target;
       if (hitStop && hitTarget) ambiguous++;
     }
-    const path = pathOf(c);
+    // ex-dividend at this bar's open: holders at the previous close are paid (before today's orders run)
+    while (divPtr < divs.length && divs[divPtr].exTime <= c.time) {
+      const d = divs[divPtr++];
+      const prevClose = bar > 0 ? candles[bar - 1].close : c.open;
+      if (bar > startBar && prevClose > 0) holdFactor *= 1 + d.amount / prevClose;
+      const got = broker.applyDividend(inst.symbol, d.amount, c.time);
+      if (got !== 0) (divCash += got), divCount++;
+    }
     tick(path[0].price, path[0].time, 'open');
     const actions = queue;
     queue = [];
     for (const a of actions) a();
-    for (let k = 1; k < path.length; k++) tick(path[k].price, path[k].time, path[k].kind);
+    for (let k = 1; k < path.length; k++) {
+      // with real prints, a flat book with no resting orders cannot change inside the bar: skip to the close
+      if (fromTicks && broker.orders.size === 0 && broker.positions.size === 0) {
+        const last = path[path.length - 1];
+        tick(last.price, last.time, 'path');
+        break;
+      }
+      tick(path[k].price, path[k].time, path[k].kind, path[k]);
+    }
     // the bar has closed
     if (bar >= warm - 1) strategy.onBar(ctx as BarContext<any>);
     for (const [id, exp] of entryExpiry) {
@@ -431,10 +499,21 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
       const s = broker.summary();
       const p = broker.positions.get(inst.symbol);
       const expo = p && s.equity > 0 ? (Math.sign(p.qty) * broker.notionalUsd(inst, p.qty, c.close)) / s.equity : 0;
-      equity.push({ time: c.time, equity: s.equity, hold: cfg.balance * (c.close / holdBase), exposure: expo });
+      equity.push({ time: c.time, equity: s.equity, hold: cfg.balance * (c.close / holdBase) * holdFactor, exposure: expo });
     }
   }
   bar = n - 1;
+  // what the strategy holds and has resting at the end, before any end-of-run close (the forward runner
+  // drives a live account from this)
+  const fp = broker.positions.get(inst.symbol);
+  const resting = [...broker.orders.values()].filter((o) => o.symbol === inst.symbol);
+  const slO = resting.find((o) => o.kind === 'sl');
+  const tpO = resting.find((o) => o.kind === 'tp');
+  const final = {
+    position: fp ? { qty: fp.qty, avgPrice: fp.avgPrice, openedAt: fp.openedAt, sl: slO?.stopPrice ?? slO?.price, tp: tpO?.price ?? tpO?.stopPrice } : null,
+    orders: resting.filter((o) => o.kind !== 'sl' && o.kind !== 'tp').map((o) => ({ side: o.side, type: o.type, qty: o.qty, price: o.price, stopPrice: o.stopPrice, kind: o.kind, reduceOnly: o.reduceOnly, stopLoss: o.stopLoss, takeProfit: o.takeProfit })),
+    equity: broker.summary().equity,
+  };
   if (cfg.closeAtEnd) {
     for (const o of [...broker.orders.values()]) broker.cancelOrder(o.id, 'backtest ended');
     if (broker.positions.has(inst.symbol)) {
@@ -451,12 +530,19 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     warnings.push(
       `${ambiguous} bar(s) touched both the stop and the target; the intrabar path (open → nearer extreme → farther extreme → close) decided them. Re-run with a lower-timeframe magnifier to resolve them from real data.`,
     );
+  if (tape) {
+    const notCovered = n - tickBars;
+    if (notCovered > 0) warnings.push(`Tick replay covered ${tickBars} of ${n} bars; the other ${notCovered} used ${magnifier ? 'the magnifier' : 'the synthetic open → extremes → close path'} (no prints for them).`);
+    if (tickMismatch > 0) warnings.push(`${tickMismatch} bar(s) disagree with their prints (open/high/low off by more than a tick) — the bars and the ticks may come from different venues.`);
+  }
   if (cfg.fill === 'close') warnings.push("fill=close executes on the signal bar's close — optimistic; next_open is the honest default.");
   if (inst.financing === 'none' && cfg.financing && inst.market !== 'stock')
     warnings.push('No historical financing for this instrument: overnight swap/funding is not charged. Real carry can be material for multi-day holds.');
   else if (cfg.financing && inst.financing !== 'none' && !opts.financing)
     warnings.push("Financing uses today's rate for every past day (no free history for this instrument). Carry in other rate regimes may have been very different.");
   if (opts.financing?.note) warnings.push(`Financing: ${opts.financing.note}.`);
+  if (divs.length) warnings.push(`Total return: ${divCount} dividend payment(s) ${divCash >= 0 ? 'credited' : 'charged'} (${divCash >= 0 ? '+' : ''}$${divCash.toFixed(2)}, before tax); the buy-and-hold benchmark reinvests them.`);
+  else if (inst.market === 'stock' && opts.config?.dividends !== false) warnings.push('Price-only data: dividends are not included, which understates holding stocks (≈1–2%/yr for broad US indices).');
   if (cfg.impact && IMPACT.has(inst.market) && !liquidity(candles[n - 1].time)) warnings.push('No volume in this data: market impact could not be modelled (fills assume unlimited liquidity).');
 
   const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast);
@@ -469,13 +555,14 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     tf: opts.tf,
     from: candles[startBar].time,
     to: candles[n - 1].time,
-    config: { ...cfg, leverage, spread, magnifier: !!magnifier, financingSource: opts.financing?.source },
+    config: { ...cfg, leverage, spread, magnifier: !!magnifier, financingSource: opts.financing?.source, calibration: opts.config?.calibration, ticks: tape ? { bars: tickBars, prints: tape.length, source: tape.source, queueFactor: opts.config?.queueFactor ?? 1 } : undefined },
     metrics,
     trades: closed,
     equity,
     plots,
     signals,
     warnings,
+    final,
   };
 }
 
@@ -557,5 +644,7 @@ export function computeMetrics(equity: EquityPoint[], trades: BacktestTrade[], b
     expectancyRCI: ci ? { lo: ci.lo, hi: ci.hi } : null,
     monteCarlo: !fast ? monteCarloTrades(trades.map((t) => t.ret)) : null,
     rejectedOrders: rejected,
+    // alpha / beta / tracking error / capture against the buy-and-hold column (daily, so any timeframe works)
+    vsHold: !fast ? statsVsHold(equity, 'buy & hold') : null,
   };
 }

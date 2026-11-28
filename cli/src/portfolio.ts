@@ -21,10 +21,13 @@ import {
   spaceSize,
   walkForwardPortfolio,
 } from '@trader/backtest';
-import { historicalFinancing } from '@trader/data';
+import { dividendsFor, historicalFinancing } from '@trader/data';
 import { type Candle, resolveInstrument } from '@trader/shared';
 
 import { STRATEGY_DIR } from '../../apps/server/src/paths.ts';
+import { priorTrials, recordTrials } from '../../apps/server/src/trials-ledger.ts';
+import { PIT_UNIVERSES, isPitSpec, resolvePitUniverse } from '../../apps/server/src/pit-universe.ts';
+import { membershipCoverage } from '@trader/backtest';
 const asTraded = (s: string, flags: Flags) => tradedInstrument(s, { perp: !!flags.perp });
 
 export const PORTFOLIO_HELP = `
@@ -82,8 +85,9 @@ async function loadUniverse(fetch: CandleFetcher, symbols: string[], tf: string,
   if (!flags.json) process.stderr.write('\n');
   if (!Object.keys(data).length) throw new Error(`no data for any symbol: ${skipped.join(', ')}`);
   // conversion series for non-USD quotes (e.g. PSX in PKR)
-  const span = Object.values(data).flat();
-  const conv = await conversionSeries(fetch, Object.keys(data), Math.min(...span.map((c) => c.time)), Math.max(...span.map((c) => c.time)));
+  // first/last bar per series — never spread every bar into Math.min (a 500-name universe overflows the stack)
+  const series = Object.values(data);
+  const conv = await conversionSeries(fetch, Object.keys(data), Math.min(...series.map((c) => c[0].time)), Math.max(...series.map((c) => c[c.length - 1].time)));
   const fx = conv.fx;
   for (const q of conv.missing) skipped.push(`${q} conversion (P&L in ${q} converted at the catalog rate)`);
   // historical financing per symbol (funding prints, policy-rate carry, margin rates)
@@ -99,7 +103,15 @@ async function loadUniverse(fetch: CandleFetcher, symbols: string[], tf: string,
       }
     });
   }
-  return { data, fx, financing, skipped, sources: [...sources], notes };
+  // total return: cash dividends per stock/ETF
+  const dividends: Record<string, { exTime: number; amount: number }[]> = {};
+  if (!flags['no-dividends'])
+    await pool(Object.keys(data), 4, async (s) => {
+      const cs = data[s];
+      const d = await dividendsFor(resolveInstrument(s), cs[0].time, cs[cs.length - 1].time + 86400);
+      if (d.length) dividends[s] = d;
+    });
+  return { data, fx, financing, dividends, skipped, sources: [...sources], notes };
 }
 
 function pct(v: number | null | undefined, d = 1) {
@@ -129,7 +141,13 @@ export function formatPortfolio(r: PortfolioResult): string {
 export async function portfolioCommand(cmd: string, pos: string[], flags: Flags, fetch: () => CandleFetcher, out: (obj: unknown, human?: () => void) => void): Promise<boolean> {
   switch (cmd) {
     case 'universes':
-      return (out(UNIVERSES, () => Object.entries(UNIVERSES).forEach(([k, u]) => console.log(`@${k.padEnd(11)} ${u.description}\n             ${u.symbols.slice(0, 16).join(' ')}${u.symbols.length > 16 ? ` … (${u.symbols.length})` : ''}`))), true);
+      return (
+        out({ ...UNIVERSES, ...PIT_UNIVERSES }, () => {
+          Object.entries(UNIVERSES).forEach(([k, u]) => console.log(`@${k.padEnd(11)} ${u.description}\n             ${u.symbols.slice(0, 16).join(' ')}${u.symbols.length > 16 ? ` … (${u.symbols.length})` : ''}`));
+          Object.entries(PIT_UNIVERSES).forEach(([k, u]) => console.log(`@${k.padEnd(11)} ${u.description}`));
+        }),
+        true
+      );
     case 'portfolio-strategies': {
       const { strategies, errors } = await allPortfolioStrategies(STRATEGY_DIR);
       return (
@@ -148,8 +166,14 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
       const [name, uni, tf = '1d'] = pos;
       if (!name || !uni) throw new Error(`usage: ${cmd} <STRATEGY> <@universe|A,B,C> [tf]  (see portfolio-strategies, universes)`);
       const strategy = await findPortfolioStrategy(name, STRATEGY_DIR);
-      const symbols = resolveUniverse(uni);
-      const { data, fx, financing, skipped, sources, notes } = await loadUniverse(fetch(), symbols, tf, flags);
+      const pitSpec = isPitSpec(uni);
+      const window: [number, number] = [time(flags.from) ?? Date.UTC(2008, 0, 1) / 1000, time(flags.to) ?? Math.floor(Date.now() / 1000)];
+      if (pitSpec && flags.from === undefined) flags.from = new Date(window[0] * 1000).toISOString().slice(0, 10);
+      const pit = pitSpec ? await resolvePitUniverse(uni, ...window) : undefined;
+      if (pit) process.stderr.write(`${pit.everMembers} tickers were S&P 500 members between ${flags.from} and ${new Date(window[1] * 1000).toISOString().slice(0, 10)}; loading ${pit.symbols.length}\n`);
+      const symbols = pit ? pit.symbols : resolveUniverse(uni);
+      const { data, fx, financing, dividends, skipped, sources, notes } = await loadUniverse(fetch(), symbols, tf, flags);
+      const coverage = pit ? membershipCoverage(pit.mem, pit.symbols, data, ...window) : undefined;
       const slip = flags.slippage as 'off' | 'realistic' | 'harsh' | undefined;
       const base = {
         tf,
@@ -157,11 +181,19 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
         params: parseSet(flags.set),
         fx,
         financing,
+        dividends,
         config: { balance: num(flags, 'balance'), slippage: slip, financing: !flags['no-financing'], impact: !flags['no-impact'], minTrade: num(flags, 'min-trade') },
+        membership: pit?.membership,
       };
       const header = () => {
         console.log(`data: ${sources.join(', ')}${Object.keys(fx).length ? ` · fx ${Object.keys(fx).join(', ')}` : ''}`);
         if (skipped.length) console.log(`skipped: ${skipped.join('; ')}`);
+        if (coverage) {
+          console.log(`point-in-time: ${pit!.mem.source}`);
+          console.log(`  membership coverage ${pct(coverage.fraction)} of ${coverage.memberDays} member-days are tradable with free data; ${coverage.missing.length} of ${pit!.symbols.length} members have no price history (delisted/renamed): ${coverage.missing.slice(0, 25).join(' ')}${coverage.missing.length > 25 ? ' …' : ''}`);
+          if (coverage.partial.length) console.log(`  partial history: ${coverage.partial.slice(0, 12).map((p) => `${p.ticker} ${pct(p.fraction, 0)}`).join(', ')}${coverage.partial.length > 12 ? ' …' : ''}`);
+          console.log('  missing members mix failures (which a real holder would have ridden down) with take-overs; the bias is usually upward, so read the result with that in mind.');
+        }
         if (notes.length && flags.verbose) console.log(`financing: ${notes.join('; ')}`);
         else if (notes.length) console.log(`historical financing for ${notes.length} symbol(s) (--verbose lists sources)`);
       };
@@ -169,7 +201,7 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
         const r = runPortfolioBacktest(data, strategy, base);
         const audit = flags.audit ? portfolioLookaheadAudit(data, strategy, base) : undefined;
         return (
-          out({ ...r, equity: flags.full ? r.equity : undefined, weights: flags.full ? r.weights : r.weights.slice(-1), audit, skipped }, () => {
+          out({ ...r, equity: flags.full ? r.equity : undefined, weights: flags.full ? r.weights : r.weights.slice(-1), audit, skipped, coverage }, () => {
             header();
             console.log(formatPortfolio(r));
             if (audit) {
@@ -193,8 +225,14 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
         onProgress: (d: number, t: number) => !flags.json && process.stderr.write(`\r  ${cmd === 'portfolio-optimize' ? 'tested' : 'fold'} ${d}/${t}   `),
       };
       process.stderr.write(`${Object.keys(data).length} symbols; ${spaceSize(space)} parameter sets\n`);
+      const syms = Object.keys(data);
+      const series = Object.values(data).filter((cs) => cs.length);
+      const range: [number, number] = [Math.min(...series.map((cs) => cs[0].time)), Math.max(...series.map((cs) => cs[cs.length - 1].time))];
+      const prior = priorTrials(syms, tf, ...range);
+      if (prior.runs) process.stderr.write(`ledger: ${prior.stats.n} trials in ${prior.runs} earlier run(s) on this universe (${prior.strategies.join(', ')}) — the deflation counts them\n`);
       if (cmd === 'portfolio-optimize') {
-        const o = optimizePortfolio(data, strategy, sopts);
+        const o = optimizePortfolio(data, strategy, { ...sopts, priorTrials: prior.stats });
+        recordTrials(syms, tf, strategy.name, 'portfolio-optimize', ...range, o.trialStats);
         process.stderr.write('\n');
         return (
           out({ ...o, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, weights: undefined } : null, trials: o.trials.slice(0, 30) }, () => {
@@ -209,6 +247,7 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
       }
       space = sopts.space;
       const w = walkForwardPortfolio(data, strategy, { ...sopts, folds: num(flags, 'folds') ?? 4, oosFraction: num(flags, 'oos') ?? 0.25, anchored: !!flags.anchored });
+      recordTrials(syms, tf, strategy.name, 'portfolio-walkforward', ...range, w.trialStats);
       process.stderr.write('\n');
       return (out(w, () => (header(), console.log(formatWalkForward(w)))), true);
     }

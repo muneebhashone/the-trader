@@ -34,6 +34,29 @@ export interface Quote {
   synthSpread?: boolean;
   /** feed lag in seconds when the source is not real-time (e.g. Yahoo CME futures ~600s) */
   delayedSec?: number;
+  /** tick replay: this quote is a real trade print of `tradeQty` at `last` (drives the limit queue model) */
+  tradeQty?: number;
+  /** tick replay: side of the aggressor of that print ('sell' = a seller hit the bid) */
+  aggressor?: 'buy' | 'sell';
+  /** tick replay: estimated quantity resting at one price level near the touch, inferred causally from prints */
+  levelDepth?: number;
+}
+
+/**
+ * A tape of real trade prints, columnar (a day of BTCUSDT is ~1M prints). Consecutive prints at the same price
+ * with the same aggressor may be merged into one step with the summed quantity — the price path and the
+ * volume traded at each price are preserved exactly.
+ */
+export interface TickTape {
+  symbol: string;
+  /** unix seconds, fractional (microsecond precision from the archive) */
+  time: Float64Array;
+  price: Float64Array;
+  qty: Float64Array;
+  /** 1 = buyer was the aggressor (lifted the ask), 0 = seller was the aggressor (hit the bid) */
+  buy: Uint8Array;
+  length: number;
+  source: string;
 }
 
 export interface InstrumentSources {
@@ -173,6 +196,12 @@ export interface Order extends OrderRequest {
   rejectReason?: string;
   /** limit order was marketable on placement => taker */
   marketable?: boolean;
+  /** mid quote when the order was placed: the arrival price for transaction-cost analysis */
+  arrivalMid?: number;
+  /** tick queue model: quantity estimated ahead of this order at its price, fixed when it starts resting */
+  queueAhead?: number;
+  /** tick queue model: opposite-side volume printed at this order's price since then */
+  queueTraded?: number;
 }
 
 export interface Position {
@@ -185,6 +214,14 @@ export interface Position {
   realizedPnl: number;
   fees: number;
   swap: number;
+  /** cash dividends received (long) or paid (short), account currency */
+  dividends?: number;
+}
+
+/** A cash dividend: `amount` per share in the instrument's quote currency, paid to holders before `exTime`. */
+export interface Dividend {
+  exTime: number;
+  amount: number;
 }
 
 export interface Fill {
@@ -201,6 +238,14 @@ export interface Fill {
   realizedPnl: number;
   kind: OrderKind;
   tradeId: string;
+  /** mid quote at the moment of the fill (half-spread paid = |price - mid|) */
+  mid?: number;
+  /** quoted ask - bid at the fill */
+  spread?: number;
+  /** mid quote when the parent order was placed (implementation shortfall reference) */
+  arrivalMid?: number;
+  /** order type that produced the fill */
+  orderType?: OrderType;
 }
 
 export type TradeFlag =
@@ -278,12 +323,23 @@ export interface AccountSettings {
    * for them at any sane price). Stocks, PSX and crypto only — FX/CFD volume is not real volume.
    */
   impact?: { enabled: boolean; y: number; maxParticipation: number };
+  /**
+   * Queue model for resting limits on real trade prints (tick replay only). A limit at P fills at once when a
+   * print trades through P; at exactly P it waits until opposite-side volume traded at P exceeds the queue
+   * ahead of it (factor × the level depth estimated when the order was placed) plus its own size.
+   */
+  queue?: { factor: number };
   rules?: TradingRules;
   /**
    * Broker bridge. shadow: mirror every fill of this (live paper) account to the broker's paper account
    * (Alpaca for US stocks/crypto, OANDA for FX/metals) and log real vs simulated fill prices.
    */
   route?: { shadow: boolean };
+  /**
+   * Extra adverse slippage per market in basis points, fitted from real broker fills (`trader calibrate`).
+   * Applied on top of the model whenever slippage is not 'off'.
+   */
+  calibration?: Partial<Record<Market, number>>;
   stopOutLevel: number; // margin level fraction, e.g. 0.5
   marginCallLevel: number; // e.g. 1.0
   defaultLeverage: Record<Market, number>;

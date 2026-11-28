@@ -3,18 +3,21 @@
  * (@infisical/sdk) when they are not already in the environment (.env). Secrets stay in memory only; nothing is written
  * to disk or logged.
  *
- * Auth: a Machine Identity with Universal Auth. Set in .env:
- *   INFISICAL_CLIENT_ID, INFISICAL_CLIENT_SECRET   (required; without them Infisical is skipped silently, no login prompt)
+ * Auth, in order:
+ *   1. a Machine Identity with Universal Auth: INFISICAL_CLIENT_ID, INFISICAL_CLIENT_SECRET in .env
+ *   2. otherwise the Infisical CLI's own login (`infisical login` once on this machine), via `infisical export`.
+ *      No prompt is ever shown; if the CLI is missing or logged out, Infisical is skipped.
  *   INFISICAL_ENV      (default: dev)
  *   INFISICAL_SITE_URL (default: https://app.infisical.com)
  *   INFISICAL_PROJECT_ID (default: workspaceId from .infisical.json)
  * TRADER_NO_INFISICAL=1 disables it entirely.
  */
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './paths.ts';
 
-const KEYS = ['OANDA_TOKEN', 'OANDA_ENV', 'ALPACA_KEY_ID', 'ALPACA_SECRET', 'TV_SESSION', 'TV_SIGNATURE'];
+const KEYS = ['OANDA_TOKEN', 'OANDA_ENV', 'ALPACA_KEY_ID', 'ALPACA_SECRET', 'ALPACA_ENV', 'TV_SESSION', 'TV_SIGNATURE'];
 /** accepted alternative names in Infisical → the name the app reads */
 const ALIASES: Record<string, string> = {
   ALPACA_KEY: 'ALPACA_KEY_ID',
@@ -51,7 +54,6 @@ export async function loadInfisicalSecrets(
   if (process.env.TRADER_NO_INFISICAL) return [];
   const clientId = process.env.INFISICAL_CLIENT_ID?.trim();
   const clientSecret = process.env.INFISICAL_CLIENT_SECRET?.trim();
-  if (!clientId || !clientSecret) return [];
   const wanted = KEYS.filter((k) => !process.env[k] || (override && fromInfisical.has(k)));
   if (!wanted.length) return [];
   const project = projectId();
@@ -61,7 +63,11 @@ export async function loadInfisicalSecrets(
   }
   const env = process.env.INFISICAL_ENV ?? 'dev';
   let secrets: { secretKey: string; secretValue: string }[];
-  try {
+  if (!clientId || !clientSecret) {
+    const viaCli = await fromCli(env, project);
+    if (!viaCli) return [];
+    secrets = viaCli;
+  } else try {
     const { InfisicalSDK } = await import('@infisical/sdk');
     const client = new InfisicalSDK({ siteUrl: process.env.INFISICAL_SITE_URL || 'https://app.infisical.com' });
     await client.auth().universalAuth.login({ clientId, clientSecret });
@@ -77,6 +83,12 @@ export async function loadInfisicalSecrets(
   }
   const loaded: string[] = [];
   for (const s of secrets) {
+    // ALPACA_ENDPOINT=https://api.alpaca.markets marks live keys; anything else is paper
+    if (s.secretKey === 'ALPACA_ENDPOINT' && s.secretValue && wanted.includes('ALPACA_ENV') && !process.env.ALPACA_ENV) {
+      process.env.ALPACA_ENV = /paper/.test(s.secretValue) ? 'paper' : 'live';
+      fromInfisical.add('ALPACA_ENV');
+      continue;
+    }
     const key = ALIASES[s.secretKey] ?? s.secretKey;
     if (wanted.includes(key) && s.secretValue && process.env[key] !== s.secretValue) {
       process.env[key] = s.secretValue;
@@ -86,4 +98,27 @@ export async function loadInfisicalSecrets(
   }
   if (loaded.length) log(`[secrets] loaded from infisical (${env}): ${loaded.join(', ')}`);
   return loaded;
+}
+
+/** Secrets via the Infisical CLI's existing login. Never prompts; returns null when unavailable. */
+function fromCli(env: string, project: string): Promise<{ secretKey: string; secretValue: string }[] | null> {
+  return new Promise((resolve) => {
+    execFile(
+      'infisical',
+      ['export', `--env=${env}`, '--format=json', `--projectId=${project}`, '--silent'],
+      { timeout: 20000, windowsHide: true, env: { ...process.env, INFISICAL_DISABLE_UPDATE_CHECK: 'true' } },
+      (err, stdout) => {
+        if (err && !stdout) return resolve(null);
+        // the CLI may print a cache warning before the JSON
+        const i = stdout.indexOf('[');
+        if (i < 0) return resolve(null);
+        try {
+          const rows = JSON.parse(stdout.slice(i)) as { key: string; value: string }[];
+          resolve(rows.map((r) => ({ secretKey: r.key, secretValue: r.value })));
+        } catch {
+          resolve(null);
+        }
+      },
+    );
+  });
 }
