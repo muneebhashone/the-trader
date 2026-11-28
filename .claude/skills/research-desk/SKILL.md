@@ -21,7 +21,8 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 4. **Out of sample:** mode `walkforward` (anchored or rolling, ≥5 folds). Report OOS Sharpe/return, walk-forward efficiency and parameter churn. This is where most ideas die; say so if it dies.
 5. **CPCV / PBO** when `npm run -s trader -- cpcv` exists: report the OOS Sharpe distribution (5/50/95%), PBO and the headline verdict.
 6. **Robustness:** a second symbol or universe (`portfolio` modes), `perp: true` for crypto funding, `magnify` with a lower timeframe if stops/targets are tight, a ±50% cost sensitivity (slippage `harsh`).
-7. **Capacity (scenario, not a promise):** the square-root impact model says cost grows with √(size/ADV); state the order size at which costs eat half the edge.
+7. **Reproduce before you rely on it:** every `research_run` returns a `manifest` (run id, code commit + hash, data hash, result hash). Run `research_replay` on the run the verdict rests on; it must say MATCH. Put the run ids in the memo.
+8. **Capacity (scenario, not a promise):** the square-root impact model says cost grows with √(size/ADV); state the order size at which costs eat half the edge.
 
 ## Memo layout
 ```
@@ -31,6 +32,6 @@ Results: baseline | optimised (DSR, plateau, N trials) | walk-forward OOS (eff.,
 Robustness: other markets · funding · magnifier · cost ×1.5
 Verdict: KILL | INCONCLUSIVE | PAPER-TRADE   (one line why, against the kill criteria)
 If PAPER-TRADE: `npm run -s trader -- run start <strategy> <symbol> <tf> --set …`, and the drift check to watch (`run drift <id>`)
-Provenance: data sources, periods, costs model, calibration used, run ids
+Provenance: data sources, periods, costs model, calibration used, run ids + replay MATCH, code commit
 ```
 Never call anything "ready for live". The strongest verdict is PAPER-TRADE, then forward-test drift decides.
