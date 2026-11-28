@@ -3,7 +3,9 @@ import type { Candle, Instrument, Trade, TickTape } from '@trader/shared';
 import type { MonteCarloResult } from '@trader/shared';
 
 export interface ParamSpec {
-  default: number;
+  default: number | string | boolean;
+  type?: 'number' | 'enum' | 'bool';
+  options?: (string | number)[];
   min?: number;
   max?: number;
   step?: number;
@@ -11,7 +13,7 @@ export interface ParamSpec {
   label?: string;
 }
 
-export type Params = Record<string, number>;
+export type Params = Record<string, number | string | boolean>;
 
 export interface EntryRequest {
   /** units to trade; if omitted, size comes from `risk` (needs `stop`) or from `notional` */
