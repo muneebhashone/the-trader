@@ -78,12 +78,12 @@ export async function researchCommand(cmd: string, pos: string[], flags: Flags, 
           true
         );
       }
-      const g = trialsSummary();
+      const g = await trialsSummary();
       return (
         out(g, () => {
           if (!g.length) return console.log('The ledger is empty: no optimisation or walk-forward has been run yet.');
           for (const x of g)
-            console.log(`${x.key.padEnd(34)} ${String(x.trials).padStart(6)} trials in ${String(x.runs).padStart(3)} run(s)  ${ymd(x.from)} → ${ymd(x.to)}  ${Object.entries(x.strategies).map(([s, n]) => `${s} ${n}`).join(', ')}`);
+            console.log(`${x.key.padEnd(34)} ${String(x.trials).padStart(6)} trials in ${String(x.runs).padStart(3)} run(s)  ${ymd(x.from)} → ${ymd(x.to)}  ${Object.entries(x.strategies).map(([s, n]) => `${s} ${n}${x.strategySources[s] === 'not loaded' ? ' (not loaded)' : ''}`).join(', ')}`);
           console.log('\nEach dataset\'s total is the N its next Deflated Sharpe is judged against.');
         }),
         true

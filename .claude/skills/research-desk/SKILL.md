@@ -24,10 +24,10 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
    - `result.oosSharpe` 5/50/95%;
    - PBO, the Deflated Sharpe and MinBTL;
    - SPA against cash and against hold (`result.vsHold`);
-   - `result.headline.verdict` with every reason. When `purgeCapped`, include `fallbackBootstrap` Sharpe CI and P(Sharpe > 0), block length and the warning that this fallback does not correct for selection; the verdict remains inconclusive.
+   - `result.headline.verdict` with every reason, the CPCV OOS band warning and `result.walkForward` OOS Sharpe and efficiency (if omitted, run `research_walkforward` separately). When `purgeCapped`, include `fallbackBootstrap` Sharpe CI and P(Sharpe > 0), block length and the warning that this fallback does not correct for selection; the verdict remains inconclusive.
 
    `likely-overfit` kills the idea. `inconclusive` caps the memo at INCONCLUSIVE. An edge that beats cash but not holding is beta, so say so.
-6. **Robustness:** a second symbol or universe (`portfolio` modes), `perp: true` for crypto funding, `magnify` with a lower timeframe if stops/targets are tight, a ±50% cost sensitivity (slippage `harsh`). For point-in-time portfolio baselines, report the `survivorship` block: CAGR, Sharpe and max drawdown for last-price, −30% and −100% exit assumptions, affected names and member-days. Explain that these are retrospective reruns using the final available bar, that data gaps need not be delistings, and that members with no price history cannot be held in any case.
+6. **Robustness:** a second symbol or universe (`portfolio` modes), `perp: true` for crypto funding, `magnify` with a lower timeframe if stops/targets are tight, cost sensitivity with `costMultiplier: 1.5` (and 0.5 for −50%). For point-in-time portfolio baselines, report the `survivorship` block: CAGR, Sharpe and max drawdown for last-price, −30% and −100% exit assumptions, affected names and member-days. Explain that these are retrospective reruns using the final available bar, that data gaps need not be delistings, and that members with no price history cannot be held in any case.
 7. **Reproduce before you rely on it:** every `research_run` returns a `manifest` (run id, code commit + hash, data hash, result hash). Run `research_replay` on the run the verdict rests on; it must say MATCH. Put the run ids in the memo.
 8. **Capacity (scenario, not a promise):** the square-root impact model says cost grows with √(size/ADV); state the order size at which costs eat half the edge.
 
@@ -35,7 +35,7 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 ```
 # <Idea> — research memo (<date>)
 Pre-registration: hypothesis · mechanism / counterparty · data · search space · objective · kill criteria
-Results: baseline | optimised (DSR, plateau, N trials) | walk-forward OOS (eff., churn) | CPCV (OOS SR 5/50/95, PBO, DSR, MinBTL, SPA vs cash/hold, verdict) | if purge capped: stationary bootstrap Sharpe CI, P(SR>0), block days; no selection correction
+Results: baseline | optimised (DSR, plateau, N trials) | walk-forward OOS (eff., churn) | CPCV (OOS SR 5/50/95 and distribution warning, alongside walk-forward OOS Sharpe/efficiency, PBO, DSR, MinBTL, SPA vs cash/hold, verdict) | if purge capped: stationary bootstrap Sharpe CI, P(SR>0), block days; no selection correction
 Robustness: other markets · funding · magnifier · cost ×1.5
 Survivorship (PIT portfolio): last / −30% / −100% CAGR, Sharpe, max DD · affected names and member-days · unpriced members · retrospective limitations
 Verdict: KILL | INCONCLUSIVE | PAPER-TRADE   (one line why, against the kill criteria)
@@ -43,3 +43,5 @@ If PAPER-TRADE: `npm run -s trader -- run start <strategy> <symbol> <tf> --set �
 Provenance: data sources, periods, costs model, calibration used, run ids + replay MATCH, code commit
 ```
 Never call anything "ready for live". The strongest verdict is PAPER-TRADE, then forward-test drift decides.
+
+Use `costMultiplier: 1.5` on `research_run` or `research_walkforward` for the costs x1.5 sensitivity; it scales fees and slippage. Report the eligibility `selectionRule` and label ledger strategies marked not loaded.
