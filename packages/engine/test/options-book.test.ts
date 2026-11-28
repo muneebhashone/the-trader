@@ -134,7 +134,11 @@ describe('options book: expiry', () => {
     set('SPY261218C00800000', 1, 1);
     book.placeOrder({ symbol: SPY_C600, side: 'sell', qty: 1 });
     book.placeOrder({ symbol: 'SPY261218C00800000', side: 'sell', qty: 1 });
-    exDiv(T0 + 3600, 20);
+    exDiv(Date.UTC(2026, 11, 2, 14, 30) / 1000, 20);
+    broker.setTime(Date.UTC(2026, 11, 1, 20, 59) / 1000);
+    book.update();
+    expect(book.positions.has(SPY_C600)).toBe(true);
+    broker.setTime(Date.UTC(2026, 11, 1, 21) / 1000);
     book.update();
     expect(book.fills.find((f) => f.reason === 'early: ex-div')).toMatchObject({ kind: 'assignment', symbol: SPY_C600 });
     expect(book.positions.has('SPY261218C00800000')).toBe(true);

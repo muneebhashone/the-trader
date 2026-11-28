@@ -138,11 +138,11 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - **"What applies to me"** filter: set your capital band and the markets you trade, and the library hides the edges you structurally cannot reach (prime brokerage, IPO allocation, institutional basis trades) instead of wasting your attention.
 
 **Options & futures** (top bar *Options*, or `Ctrl K` → *Options & futures*)
-- Live option chains with bid/ask, IV and open interest: Deribit for BTC, ETH, SOL and XRP; Yahoo for any US stock or ETF. Yahoo's IVs are re-solved from the mid using the trailing dividend yield.
+- Live option chains with bid/ask, IV and open interest: Deribit for BTC, ETH, SOL and XRP; Yahoo for any US stock or ETF. Yahoo's IVs are re-solved with American pricing using the trailing dividend yield.
 - IV smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure, and a vol surface.
 - Futures curves with basis and annualised carry: Deribit futures and perpetual, and exchange contract months for oil, gas, metals, grains, index, bond and FX futures. Stale prints are flagged.
 - Payoff builder: add legs from the chain with + / −, see P&L at expiry and on any date, net greeks, breakevens and max profit/loss, then paper-trade the whole structure.
-- Paper options on your account: longs are paid in full, shorts carry CBOE / Deribit-style margin with spread offsets, and expiry settles automatically (crypto in cash; stock options deliver 100 shares). Equity model marks and greeks use American pricing; short calls can be assigned in the 24 hours before ex-dividend if the market adapter supplies dividend data. Crypto settlement uses an adapter-supplied 30-minute index TWAP, falling back to the existing settlement or spot price with a labelled fill. Default adapters do not supply these data.
+- Paper options on your account: longs are paid in full, shorts carry CBOE / Deribit-style margin with spread offsets, and expiry settles automatically (crypto in cash; stock options deliver 100 shares). Equity model marks and greeks use American pricing; short calls can be assigned after the previous NYSE close using estimated ex-dividend dates projected from Yahoo dividend history. Crypto settlement uses Deribit delivery prices, or a complete 30-minute index history when available; otherwise it falls back to settlement or spot with a labelled fill.
 - CLI: `trader options BTC`, `trader smile SPY`, `trader surface ETH`, `trader curve CL`, `trader payoff "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C"`, `trader option-order …`, `trader option-book`.
 
 **Accounts**

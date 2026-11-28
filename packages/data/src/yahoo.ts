@@ -119,9 +119,9 @@ export class YahooProvider implements MarketDataProvider {
  * Cash dividends from Yahoo's chart events (free, decades deep). Amounts are per share in the listing
  * currency, on the split-adjusted basis Yahoo's prices use, so they line up with its candles.
  */
-export async function yahooDividends(yahooSymbol: string, from: number, to: number = Math.floor(Date.now() / 1000)): Promise<{ exTime: number; amount: number }[]> {
+export async function yahooDividends(yahooSymbol: string, from: number, to: number = Math.floor(Date.now() / 1000), f?: (url: string, init?: RequestInit) => Promise<Response>): Promise<{ exTime: number; amount: number }[]> {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?interval=1d&period1=${Math.floor(from)}&period2=${Math.floor(to)}&events=div`;
-  const j = await getJson<any>(url);
+  const j = f ? await (await f(url)).json() as any : await getJson<any>(url);
   const ev = j.chart?.result?.[0]?.events?.dividends ?? {};
   return Object.values(ev as Record<string, { date: number; amount: number }>)
     .map((d) => ({ exTime: Number(d.date), amount: Number(d.amount) }))

@@ -14,7 +14,7 @@
  * in-the-money option (≥ $0.01) is exercised or assigned into the stock through `broker.deliver`, at the strike.
  * Short equity calls may be assigned before an ex-dividend date when dividend data is available.
  */
-import { type OptionContract, type OptionQuote, type Side, americanPrice, earlyExerciseOptimal, bsm, nakedMargin, parseOption, yearsTo } from '@trader/shared';
+import { isMarketOpen, type OptionContract, type OptionQuote, type Side, americanPrice, earlyExerciseOptimal, bsm, nakedMargin, parseOption, yearsTo } from '@trader/shared';
 import type { Broker } from './broker.ts';
 import { OrderError } from './broker.ts';
 
@@ -82,7 +82,7 @@ export interface OptionsMarket {
   /** Deribit index TWAP over the 30 minutes before expiry. */
   settlementTwap?(contract: OptionContract): number | undefined;
   /** Next ex-dividend timestamp in unix seconds and cash amount per share. */
-  nextExDividend?(root: string): { time: number; amount: number } | undefined;
+  nextExDividend?(root: string): { time: number; amount: number; estimated?: boolean } | undefined;
 }
 
 export interface OptionsBookOptions {
@@ -423,11 +423,14 @@ export class OptionsBook {
       if (c.style !== 'equity' || c.type !== 'call' || p.qty >= 0) continue;
       const div = this.market.nextExDividend?.(c.root);
       const S = this.spotOf(c);
-      // A daily bar is the finest timing available from this adapter.
-      if (!div || !S || div.time <= now || div.time - now > 86400 || div.time > c.expiry) continue;
+      if (!div || !S || div.time <= now || div.time > c.expiry) continue;
+      // Find the preceding NYSE session close, including weekends and exchange holidays.
+      let minute = Math.floor(div.time / 86400) * 86400 - 60;
+      while (!isMarketOpen('us_equity', minute) && minute > div.time - 10 * 86400) minute -= 60;
+      if (now < minute + 60) continue;
       const T = yearsTo(c.expiry, now);
       const signal = earlyExerciseOptimal(c, S, T, this.o.rate, 0, this.market.quote(c.symbol)?.markIv ?? this.o.fallbackVol, { t: yearsTo(div.time, now), amount: div.amount });
-      if (signal.optimal) this.settle(p, S, signal.reason);
+      if (signal.optimal) this.settle(p, S, div.estimated ? `${signal.reason} (estimated dividend)` : signal.reason);
     }
     this.enforceStopOut();
   }
