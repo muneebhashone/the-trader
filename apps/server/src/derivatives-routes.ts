@@ -3,7 +3,7 @@
  * months), a payoff calculator, and paper options trading on live accounts through the engine's OptionsBook.
  */
 import type { FastifyInstance } from 'fastify';
-import { futuresCurve, optionChain } from '@trader/data';
+import { deribitSettlement, estimatedNextDividend, futuresCurve, optionChain } from '@trader/data';
 import { OptionsBook, OrderError, type OptionsState } from '@trader/engine';
 import { type FuturesQuote, type OptionContract, type OptionQuote, buildSmile, parseLegs, parseOption, payoff, termStructure, volSurface } from '@trader/shared';
 import type { MarketHub } from '@trader/data';
@@ -62,6 +62,9 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     return chains.get(root)?.data?.spot || undefined;
   };
 
+  const settlements = new Map<string, number>();
+  const dividends = new Map<string, Awaited<ReturnType<typeof estimatedNextDividend>>>();
+
   // ------------------------------------------------------------ books (one per live account)
   const books = new Map<string, OptionsBook>();
   const save = (id: string) => {
@@ -74,7 +77,7 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     const broker = d.brokers.get(accountId);
     if (broker.account.mode !== 'live') throw new OrderError('Options trade on live (paper) accounts only — replay has no historical option chains.');
     const state = repo.kvGet<OptionsState | null>(`options:${accountId}`, null) ?? {};
-    const book = new OptionsBook(broker, { quote: quoteOf, spot: spotOf, settlement: (c: OptionContract) => (c.style === 'crypto' ? chains.get(c.root)?.data?.spot : undefined) ?? spotOf(c.underlying) }, state);
+    const book = new OptionsBook(broker, { quote: quoteOf, spot: spotOf, settlementTwap: (c: OptionContract) => settlements.get(c.symbol), nextExDividend: (root: string) => dividends.get(root), settlement: (c: OptionContract) => (c.style === 'crypto' ? chains.get(c.root)?.data?.spot : undefined) ?? spotOf(c.underlying) }, state);
     book.on((e) => {
       save(accountId);
       d.brokers.markDirty(accountId);
@@ -99,6 +102,13 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
       if (!book.positions.size && !book.orders.size) continue;
       const roots = new Set([...book.positions.values()].map((p) => p.contract.root).concat([...book.orders.values()].map((o) => parseOption(o.symbol)!.root)));
       await Promise.allSettled([...roots].map((r) => chain(r)));
+      await Promise.allSettled([...book.positions.values()].map(async (p) => {
+        const c = p.contract;
+        if (c.style === 'crypto' && c.expiry <= Date.now() / 1000) {
+          const price = await deribitSettlement(c.root, c.expiry);
+          if (price !== undefined) settlements.set(c.symbol, price);
+        } else if (c.style === 'equity') dividends.set(c.root, await estimatedNextDividend(c.root));
+      }));
       book.update();
       save(id);
       d.brokers.markDirty(id);
