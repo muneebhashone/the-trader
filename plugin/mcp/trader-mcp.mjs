@@ -41342,6 +41342,7 @@ function envelope(endpoint, data, opts = {}) {
 }
 
 // apps/mcp/src/tools.ts
+var isOptionSymbol = (s) => /^[A-Z]+-\d{1,2}[A-Z]{3}\d{2}-[\d.]+-[CP]$/i.test(s) || /^[A-Z.]{1,6}\d{6}[CP]\d{8}$/i.test(s);
 var text = (obj) => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj) }] });
 var fail = (msg) => ({ content: [{ type: "text", text: msg }], isError: true });
 async function run(fn) {
@@ -41656,6 +41657,26 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     orderShape,
     { readOnlyHint: true, openWorldHint: false },
     async ({ accountId, riskPct, algo, ...o }) => {
+      if (isOptionSymbol(o.symbol)) {
+        if (o.type !== "market" && o.type !== "limit") throw new Error("Options take market or limit orders.");
+        if (o.qty === void 0) throw new Error("Give qty in contracts for an option order.");
+        const body2 = { accountId, symbol: o.symbol, side: o.side, qty: o.qty, type: o.type, limitPrice: o.price };
+        const p2 = await api.post("options/orders/preview", body2);
+        const flags2 = [];
+        if (!p2.ok) flags2.push(`REFUSED: ${p2.error}`);
+        if (p2.after && !p2.after.definedRisk) flags2.push(`UNDEFINED RISK: ${p2.after.note ?? "max loss not bounded"}. Size it from the stress and scenario numbers, not a stop.`);
+        if (p2.after?.definedRisk && p2.after.maxLossUsd !== null) flags2.push(`Defined risk: max loss at expiry ${p2.after.maxLossUsd.toFixed(0)} USD for the ${p2.underlying} options after this trade (premium included); no stop needed.`);
+        if (p2.quote?.time && Date.now() / 1e3 - p2.quote.time > 120) flags2.push(`Quote is ${Math.round(Date.now() / 1e3 - p2.quote.time)}s old.`);
+        if (p2.quote && p2.quote.bid && p2.quote.ask && (p2.quote.ask - p2.quote.bid) / ((p2.quote.ask + p2.quote.bid) / 2) > 0.1) flags2.push(`Wide market: ${((p2.quote.ask - p2.quote.bid) / ((p2.quote.ask + p2.quote.bid) / 2) * 100).toFixed(0)}% bid/ask.`);
+        if (p2.fillsNow === false) flags2.push("Limit is not marketable: it will rest.");
+        const result2 = { preview: p2, flags: flags2, next: "For the book effect run risk_book / risk_scenarios after placing, or deriv_payoff on the combined legs now." };
+        if (p2.ok) {
+          const summary = `${o.side} ${p2.qty} ${p2.symbol} ${p2.type}${o.price ? ` @ ${o.price}` : ""} (fee ${p2.feeUsd.toFixed(2)} USD)`;
+          const pending = store2.issue({ kind: "option", body: body2 }, summary);
+          result2.confirm = { token: pending.token, expiresInSec: 120, summary, next: "Ask the trader to confirm, then call exec_place with this token." };
+        }
+        return text(envelope("POST /api/options/orders/preview", result2));
+      }
       const body = { ...o };
       if (body.qty === void 0) {
         if (!riskPct || o.stopLoss === void 0) throw new Error("Give qty, or riskPct together with stopLoss.");
@@ -41712,10 +41733,10 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async ({ token }) => {
       const p = store2.take(token);
-      const r = p.payload.kind === "algo" ? await api.post("algos", p.payload.body) : await api.post("orders", p.payload.body);
+      const r = p.payload.kind === "algo" ? await api.post("algos", p.payload.body) : p.payload.kind === "option" ? await api.post("options/orders", p.payload.body) : await api.post("orders", p.payload.body);
       const placed = r?.order ?? r?.algo;
       logOrder2({ via: "claude", kind: p.payload.kind, summary: p.summary, id: placed?.id, status: placed?.status, warning: r?.warning, request: p.payload.body });
-      return text(envelope(p.payload.kind === "algo" ? "POST /api/algos" : "POST /api/orders", { placed: p.summary, ...r }));
+      return text(envelope(p.payload.kind === "algo" ? "POST /api/algos" : p.payload.kind === "option" ? "POST /api/options/orders" : "POST /api/orders", { placed: p.summary, ...r }));
     }
   );
   tool(
