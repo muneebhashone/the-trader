@@ -378,6 +378,7 @@ export function formatCpcv(r: CpcvResult): string {
     '',
     `VERDICT: ${h.verdict.toUpperCase()}`,
     ...h.reasons.map((x) => `  - ${x}`),
+    ...(r.purgeSensitivity ? ['', `  Purge sensitivity (95th-percentile hold ${r.purgeSensitivity.measuredHoldingBars} bars; exploratory, no selection correction):`, ...r.purgeSensitivity.rows.map(row => `    ${row.multiple}x: requested ${row.requestedPurge}, applied ${row.effectivePurge ?? 'n/a'}${row.purgeCapped ? ' capped' : ''}; paths ${row.paths ?? 'n/a'}; ${row.oosStatistic?.label ?? 'Sharpe'} ${row.oosStatistic?.value.toFixed(2) ?? 'n/a'}; PBO ${pct(row.pbo)}${row.error ? `; ${row.error}` : ''}`), '    CSCV PBO uses the full return matrix and does not vary with purge.'] : []),
     ...(!r.oosBandIsDistribution && r.details.oosSharpeBand ? [`  Details: thin OOS band (not a distribution), 5% ${r.details.oosSharpeBand.p5.toFixed(2)}, 95% ${r.details.oosSharpeBand.p95.toFixed(2)}.`] : []),
   ];
   const i = lines.findIndex((l) => l.startsWith('VERDICT'));
