@@ -11,6 +11,7 @@ export * from './desk.ts';
 export * from './quant.ts';
 export * from './readiness.ts';
 export * from './portfolio.ts';
+export * from './scenario.ts';
 export * from './psx-kse100.ts';
 export * from './psx-tax.ts';
 export * from './calibrate.ts';

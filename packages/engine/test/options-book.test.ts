@@ -237,6 +237,17 @@ describe('options book: risk', () => {
 });
 
 describe('options book: risk legs', () => {
+  it('can require observed option IV instead of using the fallback', () => {
+    const { book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_C600, 10, 10);
+    book.placeOrder({ symbol: SPY_C600, side: 'buy', qty: 1 });
+    const q = (book as any).market.quote(SPY_C600) as OptionQuote;
+    expect(book.riskLegs(true)).toHaveLength(1);
+    q.markIv = null;
+    expect(book.riskLegs()).toHaveLength(1);
+    expect(book.riskLegs(true)).toHaveLength(0);
+  });
   it('equity legs start from spot (not the forward) and carry the quote dividend schedule', () => {
     const { book, set, spot } = setup();
     spot.set('SPY', 600);
