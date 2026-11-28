@@ -13,6 +13,7 @@ import { SymbolSearch } from './components/SymbolSearch';
 import { CommandPalette } from './components/CommandPalette';
 import { StatusBar } from './components/StatusBar';
 import { PositionsTab, OrdersTab } from './components/bottom/PositionsTab';
+import { RiskTab } from './components/bottom/RiskTab';
 import { HistoryTab } from './components/bottom/HistoryTab';
 import { JournalTab } from './components/bottom/JournalTab';
 import { StatsTab } from './components/bottom/StatsTab';
@@ -145,6 +146,7 @@ export function App() {
                       ['history', 'History', 0],
                       ['journal', 'Journal', 0],
                       ['stats', 'Stats', 0],
+                      ['risk', 'Risk', 0],
                       ['account', 'Account', 0],
                     ] as [BottomTab, string, number][]
                   ).map(([k, label, n]) => (
@@ -170,6 +172,7 @@ export function App() {
                       {bottomTab === 'history' && <HistoryTab />}
                       {bottomTab === 'journal' && <JournalTab />}
                       {bottomTab === 'stats' && <StatsTab />}
+                      {bottomTab === 'risk' && <RiskTab />}
                       {bottomTab === 'account' && <AccountTab />}
                     </ErrorBoundary>
                   </div>

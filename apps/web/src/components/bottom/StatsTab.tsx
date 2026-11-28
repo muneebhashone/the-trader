@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { AreaSeries, ColorType, LineStyle, createChart, type IChartApi, type ISeriesApi, type Time, type UTCTimestamp } from 'lightweight-charts';
-import { type GroupStat, type Readiness, type Stats, fmtDuration, fmtPct, zonedParts } from '@trader/shared';
+import { type GroupStat, type PsxTaxReport, type Readiness, type Stats, fmtDuration, fmtPct, zonedParts } from '@trader/shared';
 import { get } from '../../lib/api';
 import { effectiveAccountId, useStore } from '../../lib/store';
 import { cssVar, flagChipClass, flagLabel, flagText, fmtR, pnlClass, useAsync, usd } from './util';
 
 type Period = 'run' | 'all' | '7d' | '30d';
 type ModeFilter = 'all' | 'live' | 'replay';
-type StatsResponse = Stats & { accountId: string; run?: number; readiness?: Readiness };
+type StatsResponse = Stats & { accountId: string; run?: number; readiness?: Readiness; psxTax?: PsxTaxReport | null };
 
 const WEEKDAY_ORDER = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -65,6 +65,7 @@ export function StatsTab() {
           </div>
         )}
         {s?.readiness && <ReadinessCard r={s.readiness} />}
+        {s?.psxTax && <PsxTaxCard t={s.psxTax} />}
         {s && s.trades > 0 && <StatsBody s={s} />}
       </div>
     </div>
@@ -314,4 +315,43 @@ function EquityChart({ curve, up }: { curve: { time: number; equity: number }[];
   }, [curve]);
 
   return <div ref={el} style={{ height: 180, width: '100%' }} />;
+}
+
+/** PSX P&L after the capital gains tax NCCPL would deduct (the sim's balance does not deduct it). */
+function PsxTaxCard({ t }: { t: PsxTaxReport }) {
+  return (
+    <div className="m-3 rounded border p-3" style={{ borderColor: 'var(--border)' }}>
+      <div className="flex items-baseline gap-3">
+        <span style={{ fontWeight: 600 }}>PSX after capital gains tax</span>
+        <span className="muted text-xs">{(t.rate * 100).toFixed(0)}% · {t.filer ? 'filer' : 'non-filer'}</span>
+      </div>
+      <div className="mt-1 text-sm">
+        P&amp;L <span className={pnlClass(t.pnl)}>{usd(t.pnl, true)}</span> − CGT <span className="down">{usd(t.tax)}</span> ={' '}
+        <b className={pnlClass(t.afterTax)}>{usd(t.afterTax, true)}</b>
+      </div>
+      <table className="mt-2 w-full text-xs">
+        <thead className="muted">
+          <tr>
+            <th className="text-left">Tax year</th>
+            <th className="text-right">Net</th>
+            <th className="text-right">Loss b/f used</th>
+            <th className="text-right">Tax</th>
+            <th className="text-right">Loss c/f</th>
+          </tr>
+        </thead>
+        <tbody>
+          {t.years.map((y) => (
+            <tr key={y.year}>
+              <td>{y.year}</td>
+              <td className={`text-right ${pnlClass(y.net)}`}>{usd(y.net, true)}</td>
+              <td className="text-right">{usd(y.lossUsed)}</td>
+              <td className="text-right">{usd(y.tax)}</td>
+              <td className="text-right">{usd(y.carryForward)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="muted mt-2 text-xs">{t.note}</div>
+    </div>
+  );
 }

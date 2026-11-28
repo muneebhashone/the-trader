@@ -13,6 +13,9 @@ import {
   DEFAULT_WATCHLIST,
   bookRisk,
   computeReadiness,
+  type AlgoRequest,
+  type Fill,
+  psxCapitalGainsTax,
   computeStats,
   isValidTf,
   resolveInstrument,
@@ -22,6 +25,7 @@ import { openDb } from './db.ts';
 import { tradingViewCredentials } from './secrets.ts';
 import { BRIDGE_DIR, SNAPSHOT_DIR, WEB_DIST, ensureDirs } from './paths.ts';
 import * as repo from './repo.ts';
+import { Router, type ShadowRecord, type VenueOrder } from './routing.ts';
 import { Bus } from './bus.ts';
 import { FinancingService } from './financing.ts';
 import { BrokerManager } from './brokers.ts';
@@ -235,6 +239,42 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     return { order: brokers.get(acct(accountId)).modifyOrder(req.params.id, patch) };
   });
   app.delete('/api/orders/:id', async (req: any) => ({ order: brokers.get(acct(req.query.accountId)).cancelOrder(req.params.id) }));
+  // broker bridge (Alpaca / OANDA; paper and practice unless TRADER_ROUTE_LIVE=1)
+  const router = new Router({ get: () => repo.kvGet<ShadowRecord[]>('route:shadow', []), set: (r) => repo.kvSet('route:shadow', r) });
+  bus.on('fill', (m: { accountId: string; fill: Fill; mode: string; route?: { shadow: boolean } }) => {
+    if (m.mode !== 'live' || !m.route?.shadow || m.fill.kind === 'liquidation') return;
+    router
+      .shadow(m.accountId, { symbol: m.fill.symbol, side: m.fill.side, qty: m.fill.qty, price: m.fill.price, time: m.fill.time })
+      .then((r) => bus.broadcast({ t: 'event', accountId: m.accountId, e: { type: 'notice', level: r.error ? 'warn' : 'info', message: r.error ? `Shadow ${r.venue}: ${r.error}` : `Shadow ${r.venue} filled ${r.side} ${r.qty} ${r.symbol} at ${r.venuePrice} (sim ${r.simPrice}, ${r.diffBps! >= 0 ? '+' : ''}${r.diffBps!.toFixed(1)} bp)` } }))
+      .catch(() => {});
+  });
+  app.get('/api/route/status', async () => router.status());
+  app.get('/api/route/shadow', async (req: any) => router.shadowLog(req.query.accountId));
+  app.get('/api/route/positions', async (req: any) => {
+    const v = router.venues.find((x) => x.id === (req.query.venue ?? 'alpaca'));
+    if (!v?.configured()) throw new Error(`${req.query.venue ?? 'alpaca'} is not configured`);
+    return { venue: v.id, env: v.env, positions: await v.positions() };
+  });
+  app.post('/api/route/orders', async (req: any) => {
+    const { venue, ...o } = req.body ?? {};
+    return { fill: await router.submit(o as VenueOrder, venue) };
+  });
+  app.delete('/api/route/orders/:id', async (req: any) => {
+    const v = router.venues.find((x) => x.id === req.query.venue);
+    if (!v) throw new Error('venue required (alpaca | oanda)');
+    await v.cancel(req.params.id);
+    return { ok: true };
+  });
+
+  // execution algos (TWAP / VWAP)
+  app.post('/api/algos', async (req: any) => {
+    const { accountId, ...algo } = req.body ?? {};
+    const a = brokers.get(acct(accountId)).placeAlgo(algo as AlgoRequest);
+    recomputeWanted();
+    return { algo: a };
+  });
+  app.get('/api/algos', async (req: any) => ({ algos: [...brokers.get(acct(req.query.accountId)).algos.values()].sort((x, y) => y.createdAt - x.createdAt) }));
+  app.delete('/api/algos/:id', async (req: any) => ({ algo: brokers.get(acct(req.query.accountId)).cancelAlgo(req.params.id) }));
   app.post('/api/positions/close', async (req: any) => {
     const { accountId, symbol, qty } = req.body ?? {};
     const b = brokers.get(acct(accountId));
@@ -275,7 +315,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const since = req.query.days ? Date.now() / 1000 - Number(req.query.days) * 86400 : undefined;
     const trades = repo.queryTrades({ accountId, run, since, mode: req.query.mode });
     const notes = repo.allNotes();
-    return { accountId, run, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance) };
+    return { accountId, run, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
   });
 
   // portfolio risk of the open book (historical VaR / ES, correlations, worst days); ?add=SYM:usd,… tests a trade

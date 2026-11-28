@@ -106,6 +106,9 @@ export async function startLive() {
       case 'notice':
         toast(e.message, e.level === 'error' ? 'error' : e.level === 'warn' ? 'warn' : 'info');
         break;
+      case 'algo':
+        S().set({ algosVersion: (S().algosVersion ?? 0) + 1 });
+        break;
     }
     S().set({ tradesVersion: e.type === 'fill' ? S().tradesVersion + 1 : S().tradesVersion });
   });
