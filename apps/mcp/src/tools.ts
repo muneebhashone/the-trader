@@ -1,0 +1,430 @@
+/**
+ * The Trader's tools for Claude. Grouped by desk function:
+ *   market_*   quotes, bars, scan, search, feeds, chart snapshots
+ *   deriv_*    option chains, smiles/surface, futures curves, payoffs
+ *   research_* backtest / optimise / walk-forward / portfolio runs and the trials ledger
+ *   risk_*     book VaR/ES/correlation and crisis stress, with what-if adds
+ *   journal_*  trades, stats, readiness, TCA, benchmark, factor attribution, tax lots
+ *   exec_*     paper execution: preview → confirm token → place; cancel, close, stops, algos
+ *   route_*    the broker bridge's status, limits, reconciliation and kill switch (no order entry)
+ *   desk_*     the coach's desk: views, calls and their scored track record
+ * Every result is a provenance envelope (see provenance.ts).
+ */
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { TraderApi, TraderHttpError, TraderOffline } from './api.ts';
+import { ConfirmStore } from './confirm.ts';
+import { envelope } from './provenance.ts';
+
+type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
+type Result = { content: Content[]; isError?: boolean };
+
+const text = (obj: unknown): Result => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj) }] });
+const fail = (msg: string): Result => ({ content: [{ type: 'text', text: msg }], isError: true });
+
+/** Run a tool body; turn server and validation errors into readable tool errors instead of protocol errors. */
+async function run(fn: () => Promise<Result>): Promise<Result> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof TraderOffline) return fail(e.message);
+    if (e instanceof TraderHttpError) return fail(`Server refused (${e.status}): ${e.message}`);
+    return fail((e as Error).message);
+  }
+}
+
+const toUnix = (s?: string) => {
+  if (!s) return undefined;
+  if (/^\d+$/.test(s)) return Number(s) > 1e12 ? Math.floor(Number(s) / 1000) : Number(s);
+  const t = Date.parse(s);
+  if (Number.isNaN(t)) throw new Error(`Bad date "${s}" (use YYYY-MM-DD or unix seconds)`);
+  return Math.floor(t / 1000);
+};
+
+const RO = { readOnlyHint: true, openWorldHint: true } as const;
+
+export interface PendingExec {
+  kind: 'order' | 'algo';
+  body: Record<string, unknown>;
+}
+
+export function registerTools(server: McpServer, api = new TraderApi(), store = new ConfirmStore<PendingExec>()) {
+  const tool = (name: string, description: string, inputSchema: Record<string, any>, annotations: Record<string, unknown>, handler: (args: any) => Promise<Result>) =>
+    server.registerTool(name, { description, inputSchema: inputSchema as any, annotations }, (args: any) => run(() => handler(args)) as any);
+
+  const acctId = z.string().optional().describe('Account id (default: the active account)');
+
+  // ------------------------------------------------------------------ account / market
+  tool('account_state', 'The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, and the trading rules in force. Start here.', { accountId: acctId }, RO, async ({ accountId }) => {
+    const all = await api.get('accounts');
+    const id = accountId ?? all.active;
+    const a = all.accounts.find((x: any) => x.accountId === id);
+    if (!a) throw new Error(`No account ${id}`);
+    const others = all.accounts.filter((x: any) => x.accountId !== id).map((x: any) => ({ id: x.accountId, name: x.account.name, mode: x.account.mode, equity: x.summary.equity }));
+    return text(envelope('GET /api/accounts', { active: id, ...a, otherAccounts: others }));
+  });
+
+  tool(
+    'market_quotes',
+    'Live bid/ask quotes with source, spread in bp and age in seconds. Omit symbols for every streamed symbol.',
+    { symbols: z.array(z.string()).optional().describe('e.g. ["BTCUSDT","EURUSD","SPY","XAUUSD"]') },
+    RO,
+    async ({ symbols }) => {
+      const all: any[] = await api.get('quotes');
+      const want = symbols?.map((s: string) => s.toUpperCase().replace(/[/\s]/g, ''));
+      const now = Date.now() / 1000;
+      const rows = all
+        .filter((q) => !want || want.includes(q.symbol))
+        .map((q) => ({ ...q, mid: (q.bid + q.ask) / 2, spreadBp: q.bid > 0 ? ((q.ask - q.bid) / ((q.bid + q.ask) / 2)) * 1e4 : null, ageSec: Math.round(now - q.time) }));
+      const missing = want?.filter((s: string) => !rows.some((r) => r.symbol === s)) ?? [];
+      return text(envelope('GET /api/quotes', rows, { notes: missing.length ? [`Not streaming yet: ${missing.join(', ')}. Use market_bars or add them to the watchlist.`] : undefined }));
+    },
+  );
+
+  tool(
+    'market_bars',
+    'OHLCV candles for any symbol and timeframe (1m…1M, or custom like 2h/3d), with a summary (change, range, ATR14). Bars are [time, open, high, low, close, volume].',
+    {
+      symbol: z.string(),
+      tf: z.string().default('1h'),
+      limit: z.number().int().min(10).max(1500).default(200),
+      from: z.string().optional().describe('YYYY-MM-DD or unix seconds'),
+      to: z.string().optional(),
+    },
+    RO,
+    async ({ symbol, tf, limit, from, to }) => {
+      const r = await api.get('candles', { symbol, tf, limit, from: toUnix(from), to: toUnix(to) });
+      const c: any[] = r.candles ?? [];
+      const last = c.at(-1);
+      let atr = 0;
+      for (let i = Math.max(1, c.length - 14); i < c.length; i++) atr += Math.max(c[i].high - c[i].low, Math.abs(c[i].high - c[i - 1].close), Math.abs(c[i].low - c[i - 1].close));
+      const n = Math.min(14, c.length - 1);
+      const summary = c.length
+        ? {
+            bars: c.length,
+            first: new Date(c[0].time * 1000).toISOString(),
+            last: new Date(last.time * 1000).toISOString(),
+            close: last.close,
+            changePct: (last.close / c[0].open - 1) * 100,
+            high: Math.max(...c.map((x) => x.high)),
+            low: Math.min(...c.map((x) => x.low)),
+            atr14: n > 0 ? atr / n : null,
+          }
+        : null;
+      return text(envelope('GET /api/candles', { symbol: r.symbol, tf, source: r.source, summary, bars: c.map((x) => [x.time, x.open, x.high, x.low, x.close, x.volume]) }, { max: 1500 }));
+    },
+  );
+
+  tool('market_scan', 'The watchlist as one board: price, day change, spread, source, sorted by absolute move.', {}, RO, async () => {
+    const [wl, quotes] = await Promise.all([api.get<string[]>('watchlist'), api.get<any[]>('quotes')]);
+    const now = Date.now() / 1000;
+    const rows = wl
+      .map((s) => quotes.find((q) => q.symbol === s) ?? { symbol: s })
+      .map((q: any) => ({ symbol: q.symbol, last: q.last, changePct: q.changePct != null ? q.changePct * 100 : null, spreadBp: q.bid > 0 ? ((q.ask - q.bid) / ((q.bid + q.ask) / 2)) * 1e4 : null, source: q.source, synthSpread: q.synthSpread, delayedSec: q.delayedSec, time: q.time, ageSec: q.time ? Math.round(now - q.time) : null }))
+      .sort((a, b) => Math.abs(b.changePct ?? 0) - Math.abs(a.changePct ?? 0));
+    return text(envelope('GET /api/watchlist + /api/quotes', rows));
+  });
+
+  tool('market_search', 'Find instruments by name or ticker across every market (crypto, FX, metals, commodities, US stocks/ETFs, PSX).', { q: z.string() }, RO, async ({ q }) => text(envelope('GET /api/search', await api.get('search', { q }))));
+
+  tool('market_instrument', 'Contract spec for a symbol: market, session, tick/qty step, lot size, fees, financing (swap/funding/margin rates in force) and max leverage.', { symbol: z.string() }, RO, async ({ symbol }) =>
+    text(envelope('GET /api/instrument', await api.get(`instrument/${encodeURIComponent(symbol)}`))),
+  );
+
+  tool('market_feeds', 'Feed health: which providers are up, the active crypto stream, TradingView connection and data age. Check this before trusting a quiet market.', {}, RO, async () => text(envelope('GET /api/health', await api.get('health'))));
+
+  tool('market_technicals', "TradingView's technical rating summary for a symbol (oscillators, moving averages). A crowd signal, not an edge.", { symbol: z.string() }, RO, async ({ symbol }) =>
+    text(envelope('GET /api/tv/technicals', await api.get(`tv/technicals/${encodeURIComponent(symbol)}`))),
+  );
+
+  tool('market_macro', 'The macro board: indices, yields, dollar, volatility, commodities, from TradingView.', {}, RO, async () => text(envelope('GET /api/tv/macro', await api.get('tv/macro'))));
+
+  tool(
+    'market_movers',
+    'Top movers by market.',
+    { market: z.enum(['stocks', 'crypto', 'forex']).default('stocks'), kind: z.enum(['gainers', 'losers', 'active', 'volume']).default('gainers'), limit: z.number().int().max(50).default(15) },
+    RO,
+    async (a) => text(envelope('GET /api/tv/movers', await api.get('tv/movers', a))),
+  );
+
+  tool(
+    'market_chart',
+    'A PNG snapshot of the chart for a symbol exactly as the app shows it (drawings, indicators, positions). Needs the app open in a browser tab.',
+    { symbol: z.string() },
+    RO,
+    async ({ symbol }) => {
+      const { file } = await api.post('snapshot-request', { symbol, kind: 'manual' }, 30_000);
+      const name = String(file).split(/[\\/]/).pop()!;
+      const res = await api.raw('GET', `/snapshots/${encodeURIComponent(name)}`);
+      const data = Buffer.from(await res.arrayBuffer()).toString('base64');
+      return { content: [{ type: 'image', data, mimeType: 'image/png' }, { type: 'text', text: JSON.stringify({ symbol, file, capturedAt: new Date().toISOString() }) }] };
+    },
+  );
+
+  // ------------------------------------------------------------------ derivatives
+  tool('deriv_chain', 'Option chain for one expiry: bid/ask, IV, OI and greeks. Deribit for BTC/ETH/SOL/XRP; Yahoo (delayed) for US stocks/ETFs.', { root: z.string().describe('BTC, ETH, SPY, AAPL…'), expiry: z.string().optional().describe('YYYY-MM-DD; default the first expiry > 7 days') }, RO, async ({ root, expiry }) =>
+    text(envelope('GET /api/options/chain', await api.get('options/chain', { root, expiry }), { max: 200 })),
+  );
+  tool('deriv_surface', 'Smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure and the vol surface.', { root: z.string() }, RO, async ({ root }) =>
+    text(envelope('GET /api/options/surface', await api.get('options/surface', { root }), { max: 80 })),
+  );
+  tool('deriv_curve', 'Futures term structure with basis and annualised carry (Deribit futures/perp; CME-style contract months for CL, NG, GC, ES, ZN, 6E…).', { root: z.string() }, RO, async ({ root }) =>
+    text(envelope('GET /api/futures/curve', await api.get('futures/curve', { root }))),
+  );
+  tool(
+    'deriv_payoff',
+    'Payoff and greeks of a multi-leg structure at expiry and on a chosen date. Legs like "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C, long 0.5 BTCUSDT".',
+    { legs: z.string(), iv: z.number().optional().describe('override IV (fraction)'), days: z.number().optional().describe('evaluate N days from now'), range: z.number().optional().describe('price range ± fraction'), spot: z.number().optional() },
+    RO,
+    async (a) => text(envelope('POST /api/options/payoff', await api.post('options/payoff', a), { max: 150 })),
+  );
+  tool('deriv_book', 'The paper options book: positions, marks, greeks by underlying, margin and working option orders.', { accountId: acctId }, RO, async ({ accountId }) => text(envelope('GET /api/options/book', await api.get('options/book', { accountId }))));
+
+  // ------------------------------------------------------------------ research
+  tool('research_strategies', 'Strategies and portfolio strategies available to the Lab (built-in and strategies/*.ts), their parameters, objectives and built-in universes.', {}, RO, async () =>
+    text(envelope('GET /api/strategies', await api.get('strategies'))),
+  );
+
+  tool(
+    'research_run',
+    [
+      'Run the Strategy Lab. Every fill goes through the same broker as the paper account (spread, fees, slippage, impact, financing at the historical rate), orders fill at the next bar open, and optimise/walk-forward deflate the winner against every trial ever run on that data.',
+      'mode: backtest | optimize | walkforward | portfolio | portfolio-optimize | portfolio-walkforward. Single-symbol modes need `symbol`; portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
+      'Report the deflated / out-of-sample numbers, not the in-sample best. Long equity curves are downsampled.',
+    ].join(' '),
+    {
+      mode: z.enum(['backtest', 'optimize', 'walkforward', 'portfolio', 'portfolio-optimize', 'portfolio-walkforward']).default('backtest'),
+      strategy: z.string(),
+      symbol: z.string().optional(),
+      universe: z.string().optional(),
+      tf: z.string().default('1d'),
+      from: z.string().optional().describe('YYYY-MM-DD'),
+      to: z.string().optional(),
+      params: z.record(z.string(), z.number()).optional(),
+      optimize: z.array(z.string()).optional().describe('parameter names to search'),
+      objective: z.enum(['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor']).optional(),
+      folds: z.number().int().optional(),
+      audit: z.boolean().optional().describe('lookahead audit: re-run on truncated history'),
+      calibrated: z.boolean().optional().describe('use slippage fitted from real broker fills'),
+      perp: z.boolean().optional().describe('crypto as the perpetual swap with real funding history'),
+      magnify: z.string().optional().describe('lower timeframe for the bar magnifier, e.g. 5m'),
+      maxTrials: z.number().int().optional(),
+      includeTrades: z.boolean().default(false),
+    },
+    { readOnlyHint: false, openWorldHint: true, idempotentHint: true },
+    async ({ from, to, includeTrades, ...a }) => {
+      const r = await api.post('backtest', { ...a, from: toUnix(from), to: toUnix(to) }, 600_000);
+      const drop = ['candles', 'plots', ...(includeTrades ? [] : ['trades'])];
+      const res = r?.result;
+      const tradeCount = Array.isArray(res?.trades) ? res.trades.length : undefined;
+      return text(envelope(`POST /api/backtest (${a.mode})`, { ...r, tradeCount }, { drop, max: 60 }));
+    },
+  );
+
+  tool('research_trials', 'The multiple-testing ledger: every optimisation and walk-forward ever run, per dataset, across strategies. Use it to say how many tries a result survived.', {}, RO, async () =>
+    text(envelope('GET /api/trials', await api.get('trials'))),
+  );
+
+  // ------------------------------------------------------------------ risk
+  const adds = z
+    .array(z.object({ symbol: z.string(), usd: z.number().describe('exposure in USD, negative for short') }))
+    .optional()
+    .describe('what-if: hypothetical positions added to the book');
+  const addQ = (a?: { symbol: string; usd: number }[]) => a?.map((x) => `${x.symbol}:${x.usd}`).join(',');
+
+  tool('risk_book', "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. `add` tests a trade first.", { accountId: acctId, add: adds }, RO, async ({ accountId, add }) =>
+    text(envelope('GET /api/risk', await api.get('risk', { accountId, add: addQ(add) }, 120_000))),
+  );
+  tool('risk_stress', "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies.", { accountId: acctId, add: adds }, RO, async ({ accountId, add }) =>
+    text(envelope('GET /api/stress', await api.get('stress', { accountId, add: addQ(add) }, 180_000))),
+  );
+
+  // ------------------------------------------------------------------ journal / analytics
+  tool(
+    'journal_trades',
+    'Closed and open trades with R-multiple, MAE/MFE, mistake flags, notes, coach feedback and snapshot paths.',
+    { accountId: acctId, limit: z.number().int().max(500).default(30), symbol: z.string().optional(), status: z.enum(['open', 'closed']).optional(), allRuns: z.boolean().default(false) },
+    RO,
+    async ({ allRuns, ...q }) => text(envelope('GET /api/trades', await api.get('trades', { ...q, run: allRuns ? 'all' : undefined }), { max: 500 })),
+  );
+  tool('journal_trade', 'One trade in full: fills, note, feedback and entry/exit snapshots.', { id: z.string() }, RO, async ({ id }) => text(envelope('GET /api/trades/:id', await api.get(`trades/${encodeURIComponent(id)}`))));
+  tool('journal_stats', 'Performance and the live-money readiness checks: win rate, expectancy (R and $), profit factor, drawdown, breakdowns by setup/symbol/hour, and PSX after-tax P&L.', { accountId: acctId, days: z.number().optional() }, RO, async (q) =>
+    text(envelope('GET /api/stats', await api.get('stats', q))),
+  );
+  tool('journal_tca', 'Transaction-cost analysis: implementation shortfall vs arrival split into delay, half-spread, impact and fees, by symbol, size vs ADV, order type and hour; algo shortfalls; shadow gaps.', { accountId: acctId, days: z.number().optional() }, RO, async (q) =>
+    text(envelope('GET /api/tca', await api.get('tca', q, 120_000))),
+  );
+  tool('journal_benchmark', 'Alpha (with t-stat), beta, tracking error, information ratio and up/down capture of the account against SPY, BTC or any symbol.', { accountId: acctId, benchmark: z.string().optional() }, RO, async (q) =>
+    text(envelope('GET /api/benchmark', await api.get('benchmark', q, 120_000))),
+  );
+  tool('journal_attribution', 'Fama–French 5-factor + momentum attribution of the account (Newey–West t-stats): how much of the return was cheap beta and whether any alpha is left.', { accountId: acctId }, RO, async (q) =>
+    text(envelope('GET /api/attribution', await api.get('attribution', q, 120_000))),
+  );
+  tool(
+    'journal_tax',
+    'Tax lots: FIFO/LIFO/HIFO matching, short- vs long-term, US wash sales with the disallowed loss carried into the replacement, or PSX CGT by tax year.',
+    { accountId: acctId, method: z.enum(['fifo', 'lifo', 'hifo']).default('fifo'), jurisdiction: z.enum(['us', 'psx']).default('us'), filer: z.boolean().default(true) },
+    RO,
+    async (q) => text(envelope('GET /api/tax', await api.get('tax', q))),
+  );
+
+  // ------------------------------------------------------------------ execution (paper)
+  const orderShape = {
+    accountId: acctId,
+    symbol: z.string(),
+    side: z.enum(['buy', 'sell']),
+    type: z.enum(['market', 'limit', 'stop', 'stop_limit', 'trailing_stop']).default('market'),
+    qty: z.number().positive().optional().describe('units (shares, coins, FX units, contracts); or give riskPct + stopLoss'),
+    riskPct: z.number().positive().max(0.05).optional().describe('size so the stop loses this fraction of equity, e.g. 0.005'),
+    price: z.number().optional().describe('limit price'),
+    stopPrice: z.number().optional().describe('trigger price'),
+    trailPercent: z.number().optional(),
+    stopLoss: z.number().optional(),
+    takeProfit: z.number().optional(),
+    tif: z.enum(['GTC', 'DAY', 'IOC', 'FOK']).optional(),
+    leverage: z.number().optional(),
+    reduceOnly: z.boolean().optional(),
+    note: z.string().optional().describe('setup / thesis, saved on the order'),
+    algo: z.object({ style: z.enum(['twap', 'vwap']), minutes: z.number().min(1), limit: z.number().optional(), slices: z.number().int().optional() }).optional().describe('work the order over time instead'),
+  };
+
+  tool(
+    'exec_preview',
+    [
+      'Step 1 of 2 for any new paper order. The broker runs every check it would run on the real order (size, margin, brackets, trading rules, PSX rules, the volume cap) without placing it, and the book is re-risked with the trade added.',
+      'Returns the size, risk at the stop, R:R, estimated cost, VaR before/after, flags, and a confirmation token valid for 120 s.',
+      'Show the trader the preview and get their go-ahead, then call exec_place with the token.',
+    ].join(' '),
+    orderShape,
+    { readOnlyHint: true, openWorldHint: false },
+    async ({ accountId, riskPct, algo, ...o }) => {
+      const body: Record<string, unknown> = { ...o };
+      if (body.qty === undefined) {
+        if (!riskPct || o.stopLoss === undefined) throw new Error('Give qty, or riskPct together with stopLoss.');
+        const inst = await api.get(`instrument/${encodeURIComponent(o.symbol)}`);
+        const probeQty = Math.max(inst.minQty ?? inst.qtyStep ?? 1, inst.qtyStep ?? 1);
+        const probe = await api.post('orders/preview', { accountId, ...o, qty: probeQty });
+        if (probe.riskUsd === undefined && probe.error) throw new Error(`Cannot size: ${probe.error}`);
+        const perUnit = (probe.riskUsd ?? 0) / probeQty;
+        if (!(perUnit > 0)) throw new Error('Cannot size: the stop is at the entry price or no quote is available.');
+        const step = inst.qtyStep ?? 1;
+        body.qty = Number((Math.floor((riskPct * probe.equity) / perUnit / step + 1e-9) * step).toFixed(Math.max(0, Math.ceil(-Math.log10(step) - 1e-9))));
+        if (!((body.qty as number) > 0)) throw new Error(`At ${(riskPct * 100).toFixed(2)}% risk the size rounds to 0 (minimum ${probeQty}). Widen risk or tighten the stop.`);
+      }
+      const p = await api.post('orders/preview', { accountId, ...body });
+      const flags: string[] = [];
+      if (!p.ok) flags.push(`REFUSED: ${p.error}`);
+      if (!p.marketOpen) flags.push(`${p.symbol} market is closed: a market order waits for the open and may gap.`);
+      if (p.syntheticSpread) flags.push('Spread is simulated (no real bid/ask on this feed).');
+      if (p.quoteTime && Date.now() / 1000 - p.quoteTime > 120) flags.push(`Quote is ${Math.round(Date.now() / 1000 - p.quoteTime)}s old.`);
+      if (o.stopLoss === undefined && !o.reduceOnly) flags.push('No stop loss: the risk is open-ended.');
+      if (p.riskPct !== undefined && p.riskPct > 0.02) flags.push(`Risks ${(p.riskPct * 100).toFixed(2)}% of equity at the stop (above 2%).`);
+      if (p.rr !== undefined && p.rr < 1) flags.push(`Reward:risk ${p.rr.toFixed(2)} is below 1.`);
+      if (p.leverage > 5) flags.push(`${p.leverage}x leverage.`);
+      let risk: any;
+      if (p.ok && p.notionalUsd) {
+        const signed = (o.side === 'buy' ? 1 : -1) * p.notionalUsd;
+        try {
+          const [before, after] = await Promise.all([api.get('risk', { accountId }, 120_000), api.get('risk', { accountId, add: `${p.symbol}:${signed}` }, 120_000)]);
+          risk = {
+            var95Before: before.var95,
+            var95After: after.var95,
+            es975After: after.es975,
+            var95AfterPctEquity: after.equity > 0 ? after.var95 / after.equity : null,
+            diversification: after.diversification,
+            warnings: after.warnings,
+          };
+        } catch (e) {
+          risk = { error: `risk check unavailable: ${(e as Error).message}` };
+        }
+      }
+      const result: Record<string, unknown> = { preview: p, risk, flags, algo };
+      if (p.ok) {
+        const summary = `${o.side} ${body.qty} ${p.symbol} ${o.type}${o.price ? ` @ ${o.price}` : ''}${o.stopLoss ? ` SL ${o.stopLoss}` : ''}${o.takeProfit ? ` TP ${o.takeProfit}` : ''}${algo ? ` via ${algo.style.toUpperCase()} over ${algo.minutes}m` : ''}`;
+        const pending = algo
+          ? store.issue({ kind: 'algo', body: { accountId, symbol: o.symbol, side: o.side, qty: body.qty, style: algo.style, durationSec: Math.round(algo.minutes * 60), limitPrice: algo.limit, slices: algo.slices, reduceOnly: o.reduceOnly } }, summary)
+          : store.issue({ kind: 'order', body: { accountId, ...body } }, summary);
+        result.confirm = { token: pending.token, expiresInSec: 120, summary, next: 'Ask the trader to confirm, then call exec_place with this token.' };
+      }
+      return text(envelope('POST /api/orders/preview', result));
+    },
+  );
+
+  tool(
+    'exec_place',
+    'Step 2 of 2: place the exact paper order a previous exec_preview checked, by its confirmation token. Single use, expires after 120 s.',
+    { token: z.string() },
+    { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    async ({ token }) => {
+      const p = store.take(token);
+      const r = p.payload.kind === 'algo' ? await api.post('algos', p.payload.body) : await api.post('orders', p.payload.body);
+      return text(envelope(p.payload.kind === 'algo' ? 'POST /api/algos' : 'POST /api/orders', { placed: p.summary, ...r }));
+    },
+  );
+
+  tool('exec_cancel', 'Cancel a working paper order (or a TWAP/VWAP algo with kind="algo").', { accountId: acctId, id: z.string(), kind: z.enum(['order', 'algo']).default('order') }, { readOnlyHint: false, openWorldHint: false }, async ({ accountId, id, kind }) =>
+    text(envelope(`DELETE /api/${kind}s/:id`, await api.del(`${kind === 'algo' ? 'algos' : 'orders'}/${encodeURIComponent(id)}`, { accountId }))),
+  );
+
+  tool(
+    'exec_modify',
+    'Change a working paper order: price, trigger, quantity, or its attached stop/target.',
+    { accountId: acctId, id: z.string(), price: z.number().optional(), stopPrice: z.number().optional(), qty: z.number().optional(), stopLoss: z.number().optional(), takeProfit: z.number().optional() },
+    { readOnlyHint: false, openWorldHint: false },
+    async ({ id, ...patch }) => text(envelope('PATCH /api/orders/:id', await api.patch(`orders/${encodeURIComponent(id)}`, patch))),
+  );
+
+  tool(
+    'exec_close',
+    'Close a paper position at market (all of it, or `qty`). symbol="*" flattens the whole account. Risk-reducing, so no token is needed, but say what you are closing first.',
+    { accountId: acctId, symbol: z.string(), qty: z.number().optional() },
+    { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    async (b) => text(envelope('POST /api/positions/close', await api.post('positions/close', b))),
+  );
+
+  tool(
+    'exec_set_stops',
+    'Move, set or remove (null) the stop loss and take profit of an open paper position.',
+    { accountId: acctId, symbol: z.string(), sl: z.number().nullable().optional(), tp: z.number().nullable().optional() },
+    { readOnlyHint: false, openWorldHint: false },
+    async (b) => {
+      const v = await api.post('positions/stops', b);
+      const pos = v?.positions?.find((p: any) => p.symbol?.toUpperCase() === b.symbol.toUpperCase());
+      return text(envelope('POST /api/positions/stops', { position: pos ?? null }));
+    },
+  );
+
+  tool('exec_algos', 'TWAP/VWAP algos on the account: progress, average price vs arrival (implementation shortfall), skipped slices.', { accountId: acctId }, RO, async (q) => text(envelope('GET /api/algos', await api.get('algos', q))));
+
+  // ------------------------------------------------------------------ broker bridge (no order entry)
+  tool('route_status', 'Broker bridge (Alpaca/OANDA): connections and env (paper/practice/live), kill-switch state, pre-route limits, order streams and alert channels.', {}, RO, async () =>
+    text(envelope('GET /api/route/status', await api.get('route/status'))),
+  );
+  tool('route_reconcile', "Reconcile broker positions with our baseline plus streamed fills: breaks, fee dust, and orders we didn't send.", {}, RO, async () =>
+    text(envelope('GET /api/route/reconcile', await api.get('route/reconcile', undefined, 60_000))),
+  );
+  tool('route_shadow', 'Shadow log: paper fills mirrored to the broker paper account, with the gap against each venue\'s own mid. A consistency check of the simulator, not proof of live execution quality.', { accountId: acctId }, RO, async (q) =>
+    text(envelope('GET /api/route/shadow', await api.get('route/shadow', q), { notes: ['Paper venues do not model live queue position, latency or impact; treat gaps as a consistency check.'] })),
+  );
+  tool('route_calibrate', 'Slippage fitted per market from the shadow log, with a bootstrap 95% CI; only applied when n ≥ 20 and the CI excludes zero.', {}, RO, async () =>
+    text(envelope('GET /api/route/calibrate', await api.get('route/calibrate'))),
+  );
+  tool('route_audit', 'The append-only audit log of every routed request and response.', { limit: z.number().int().max(500).default(50), action: z.string().optional() }, RO, async (q) =>
+    text(envelope('GET /api/route/audit', await api.get('route/audit', q))),
+  );
+  tool(
+    'route_kill',
+    'KILL SWITCH: cancel every routed open order at every broker and block new ones until a human re-arms. Always allowed; use it the moment something looks wrong.',
+    { reason: z.string().default('kill from Claude') },
+    { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    async ({ reason }) => text(envelope('POST /api/route/kill', await api.post('route/kill', { reason }))),
+  );
+
+  // ------------------------------------------------------------------ desk
+  tool('desk_snapshot', "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record.", { fresh: z.boolean().default(false) }, RO, async ({ fresh }) =>
+    text(envelope('GET /api/desk', await api.get('desk', { fresh: fresh ? 1 : undefined }, 120_000))),
+  );
+  tool('desk_app_state', 'What the trader is looking at in the app right now (symbol, timeframe, drawings, indicators, open panels), as the bridge state.', {}, RO, async () => text(envelope('GET /api/state', await api.get('state'))));
+
+  return { api, store };
+}

@@ -694,3 +694,46 @@ describe('fills carry quote context for TCA', () => {
     expect(f.orderType).toBe('limit');
   });
 });
+
+describe('previewOrder', () => {
+  it('reports size, margin, risk at the stop and cost, and places nothing', () => {
+    const { b, events } = makeBroker();
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    const before = events.length;
+    const p = b.previewOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.1, stopLoss: 49010, takeProfit: 52010 });
+    expect(p.ok).toBe(true);
+    expect(p.refPrice).toBe(50010);
+    expect(p.notionalUsd).toBeCloseTo(5001, 6);
+    expect(p.riskUsd).toBeCloseTo(100, 6);
+    expect(p.riskPct).toBeCloseTo(0.01, 6);
+    expect(p.rr).toBeCloseTo(2, 6);
+    expect(p.estFeeUsd).toBeCloseTo(5001 * 0.0005, 6);
+    expect(p.estSpreadUsd).toBeCloseTo(0.5, 6);
+    expect(b.orders.size).toBe(0);
+    expect(b.positions.size).toBe(0);
+    expect(events.length).toBe(before);
+  });
+
+  it('refuses exactly what placeOrder refuses, with the same reason', () => {
+    const { b } = makeBroker();
+    b.account.settings.rules = { ...DEFAULT_RULES, enabled: true };
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    const req = { symbol: 'BTCUSDT', side: 'buy' as const, type: 'market' as const, qty: 0.1 };
+    const p = b.previewOrder(req);
+    expect(p.ok).toBe(false);
+    expect(p.error).toMatch(/needs a stop loss/);
+    expect(() => b.placeOrder(req)).toThrow(p.error!);
+    const tooBig = b.previewOrder({ ...req, stopLoss: 40000 });
+    expect(tooBig.ok).toBe(false);
+    expect(tooBig.error).toMatch(/risks .* of equity/);
+  });
+
+  it('does not move the rules day counters', () => {
+    const { b } = makeBroker();
+    b.account.settings.rules = { ...DEFAULT_RULES, enabled: true };
+    b.onQuote(q('BTCUSDT', 50000, 50010));
+    const d = { ...b.discipline };
+    b.previewOrder({ symbol: 'BTCUSDT', side: 'buy', type: 'market', qty: 0.01, stopLoss: 49900 });
+    expect(b.discipline).toEqual(d);
+  });
+});

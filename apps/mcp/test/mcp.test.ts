@@ -1,0 +1,156 @@
+import { describe, expect, it } from 'vitest';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { compact, envelope, provenance } from '../src/provenance.ts';
+import { ConfirmStore } from '../src/confirm.ts';
+import { TraderApi } from '../src/api.ts';
+import { registerTools } from '../src/tools.ts';
+
+describe('provenance', () => {
+  it('collects sources, synthetic spreads, delays, stale quotes and warnings', () => {
+    const now = 2_000_000_000;
+    const p = provenance(
+      'x',
+      [
+        { symbol: 'BTCUSDT', bid: 1, ask: 2, time: now - 1, source: 'binance' },
+        { symbol: 'SPY', bid: 1, ask: 2, time: now - 10, source: 'yahoo', synthSpread: true, delayedSec: 900 },
+        { symbol: 'EURUSD', bid: 1, ask: 2, time: now - 4000, source: 'tradingview' },
+        { result: { warnings: ['Only 10 trades'] } },
+      ],
+      now,
+    );
+    expect(p.sources.sort()).toEqual(['binance', 'tradingview', 'yahoo']);
+    expect(p.syntheticSpread).toEqual(['SPY']);
+    expect(p.delayed).toEqual([{ symbol: 'SPY', sec: 900 }]);
+    expect(p.stale).toEqual([{ symbol: 'EURUSD', ageSec: 4000 }]);
+    expect(p.warnings).toEqual(['Only 10 trades']);
+  });
+
+  it('downsamples long arrays (keeping first and last), drops only structured keys, and says so', () => {
+    const c = compact({ equity: Array.from({ length: 1000 }, (_, i) => i), trades: [{ a: 1 }], metrics: { trades: 12 } }, { max: 10, drop: ['trades'] });
+    const d = c.data as any;
+    expect(d.equity).toHaveLength(10);
+    expect(d.equity[0]).toBe(0);
+    expect(d.equity[9]).toBe(999);
+    expect(d.trades).toBeUndefined();
+    expect(d.metrics.trades).toBe(12);
+    expect(c.truncated.join(' ')).toMatch(/equity: 1000 items downsampled to 10/);
+    expect(c.truncated.join(' ')).toMatch(/trades: omitted/);
+  });
+
+  it('envelope puts provenance first', () => {
+    expect(Object.keys(envelope('e', { a: 1 }))).toEqual(['provenance', 'data']);
+  });
+});
+
+describe('confirmation tokens', () => {
+  it('are single use and expire', () => {
+    let t = 0;
+    const s = new ConfirmStore<number>(120, () => t);
+    const a = s.issue(1, 'one');
+    expect(s.take(a.token).payload).toBe(1);
+    expect(() => s.take(a.token)).toThrow(/already-used/);
+    const b = s.issue(2, 'two');
+    t = 121;
+    expect(() => s.take(b.token)).toThrow(/expired/);
+  });
+});
+
+/** A fake Trader server: records requests, answers from a table. */
+function fakeServer(routes: Record<string, (body: any, url: URL) => unknown>) {
+  const calls: { method: string; path: string; body: any }[] = [];
+  const f = (async (input: any, init?: any) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? 'GET';
+    const body = init?.body ? JSON.parse(init.body) : undefined;
+    calls.push({ method, path: url.pathname, body });
+    const h = routes[`${method} ${url.pathname}`];
+    if (!h) return new Response(JSON.stringify({ error: 'no route' }), { status: 404 });
+    return new Response(JSON.stringify(h(body, url)), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  return { f, calls };
+}
+
+async function connect(api: TraderApi) {
+  const server = new McpServer({ name: 'trader', version: 't' });
+  registerTools(server, api);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(a);
+  const client = new Client({ name: 't', version: 't' });
+  await client.connect(b);
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const r: any = await client.callTool({ name, arguments: args });
+    return { error: !!r.isError, text: r.content[0].text as string, json: r.isError ? null : JSON.parse(r.content[0].text) };
+  };
+  return { client, call };
+}
+
+const PREVIEW_OK = (body: any) => ({
+  ok: true,
+  symbol: 'BTCUSDT',
+  side: body.side,
+  type: body.type,
+  qty: body.qty,
+  leverage: 1,
+  refPrice: 50000,
+  quoteTime: Date.now() / 1000,
+  marketOpen: true,
+  rulesEnabled: true,
+  equity: 10000,
+  freeMargin: 10000,
+  notionalUsd: body.qty * 50000,
+  riskUsd: body.qty * 1000,
+  riskPct: (body.qty * 1000) / 10000,
+});
+
+describe('trader-mcp tools', () => {
+  it('exposes the desk toolset, and nothing that sends an order to a real broker', async () => {
+    const { client } = await connect(new TraderApi('http://t', fakeServer({}).f));
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    for (const n of ['account_state', 'market_quotes', 'research_run', 'risk_book', 'exec_preview', 'exec_place', 'route_kill', 'journal_stats']) expect(names).toContain(n);
+    expect(names.some((n) => /route_(order|submit|place|rearm)/.test(n))).toBe(false);
+  });
+
+  it('preview → place: places exactly the previewed order, once; sizes from riskPct', async () => {
+    const { f, calls } = fakeServer({
+      'GET /api/instrument/BTCUSDT': () => ({ minQty: 0.00001, qtyStep: 0.00001 }),
+      'POST /api/orders/preview': PREVIEW_OK,
+      'GET /api/risk': () => ({ var95: 50, equity: 10000, warnings: [] }),
+      'POST /api/orders': (b) => ({ order: { id: 'o1', ...b, status: 'open' } }),
+    });
+    const { call } = await connect(new TraderApi('http://t', f));
+    const p = await call('exec_preview', { symbol: 'BTCUSDT', side: 'buy', type: 'market', riskPct: 0.005, stopLoss: 49000 });
+    expect(p.error).toBe(false);
+    expect(p.json.data.preview.qty).toBeCloseTo(0.05, 8); // 0.5% of 10k = $50 at $1000 risk per unit
+    const token = p.json.data.confirm.token;
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/api/orders')).toBe(false); // the preview placed nothing
+    const placed = await call('exec_place', { token });
+    expect(placed.json.data.order.qty).toBeCloseTo(0.05, 8);
+    expect(placed.json.data.order.stopLoss).toBe(49000);
+    const again = await call('exec_place', { token });
+    expect(again.error).toBe(true);
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/orders')).toHaveLength(1);
+  });
+
+  it('a refused preview issues no token and says why', async () => {
+    const { f } = fakeServer({
+      'POST /api/orders/preview': () => ({ ok: false, error: 'Rule: every new position needs a stop loss.', symbol: 'BTCUSDT', marketOpen: true, equity: 1, freeMargin: 1, rulesEnabled: true }),
+    });
+    const { call } = await connect(new TraderApi('http://t', f));
+    const p = await call('exec_preview', { symbol: 'BTCUSDT', side: 'buy', qty: 1 });
+    expect(p.json.data.confirm).toBeUndefined();
+    expect(p.json.data.flags.join(' ')).toMatch(/REFUSED: Rule: every new position needs a stop loss/);
+    expect(p.json.data.flags.join(' ')).toMatch(/No stop loss/);
+  });
+
+  it('reports a stopped server as a readable tool error', async () => {
+    const down = (async () => {
+      throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+    }) as unknown as typeof fetch;
+    const { call } = await connect(new TraderApi('http://t', down));
+    const r = await call('market_quotes');
+    expect(r.error).toBe(true);
+    expect(r.text).toMatch(/not running.*npm run dev/);
+  });
+});
