@@ -105,10 +105,11 @@ function windowPath(c: Map<number, number>, from: number, to: number): { days: n
   return { days, px: days.map((d) => c.get(d)!) };
 }
 
-export function stressTest(book: RiskPosition[], history: Record<string, Candle[]>, equity: number, crises: Crisis[] = CRISES, options: OptionRiskLeg[] = []): StressReport {
+export function stressTest(book: RiskPosition[], history: Record<string, Candle[]>, equity: number, crises: Crisis[] = CRISES, options: OptionRiskLeg[] = [], volIndex: Record<string, Map<number, number>> = {}): StressReport {
   const closes = Object.fromEntries(Object.entries(history).map(([k, v]) => [k, closesByDay(v)]));
   const results: StressResult[] = [];
   const proxiedAny = new Set<string>();
+  const coShocked = new Set<string>();
   for (const cr of crises) {
     const from = day(cr.from);
     const to = day(cr.to);
@@ -165,10 +166,19 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
         continue;
       }
       const v0 = ls.map((l) => legValue(l, l.S, l.T, l.sigma));
+      // IV follows the vol index (Deribit DVOL, from 2021) through the window when it has data there; else frozen
+      const vi = volIndex[u];
+      const vBase = vi?.get(wp.days[0]);
+      const volScale = (i: number) => {
+        const v = vi?.get(wp!.days[i]);
+        return vBase && v ? v / vBase : 1;
+      };
+      if (vBase) coShocked.add(`${label} in ${cr.id}`);
       const valueAt = (i: number) => {
         const elapsed = (wp!.days[i] - wp!.days[0]) / 365;
         const k = wp!.px[i] / wp!.px[0];
-        return ls.reduce((a, l, j) => a + l.units * (legValue(l, l.S * k, Math.max(0, l.T - elapsed), l.sigma) - v0[j]), 0);
+        const m = volScale(i);
+        return ls.reduce((a, l, j) => a + l.units * (legValue(l, l.S * k, Math.max(0, l.T - elapsed), l.sigma * m) - v0[j]), 0);
       };
       const ser = new Map<number, number>();
       for (let i = 1; i < wp.days.length; i++) ser.set(wp.days[i], valueAt(i));
@@ -206,7 +216,12 @@ export function stressTest(book: RiskPosition[], history: Record<string, Candle[
   const miss = [...new Set(results.flatMap((r) => r.missing))];
   if (miss.length) warnings.push(`No data or proxy for ${miss.join(', ')} in some windows; they are excluded from those results (not assumed flat).`);
   warnings.push('Paths are close-to-close: intraday lows (e.g. 12 Mar 2020 for crypto) were worse, and margin calls happen intraday.');
-  if (options.length) warnings.push("Options are repriced along each path at today's implied vol. In a real crash vol jumps too, so short options lose more than shown; see the vega stress in the risk report.");
+  if (options.length)
+    warnings.push(
+      coShocked.size
+        ? `Options are repriced along each path. Implied vol moves with Deribit DVOL where it has history (${[...coShocked].join(', ')}); elsewhere (pre-2021 crises, equity options) it is held at today's, so short options lose more there than shown: see the vega stress.`
+        : "Options are repriced along each path at today's implied vol. In a real crash vol jumps too, so short options lose more than shown; see the vega stress in the risk report.",
+    );
   return { equity, results, warnings };
 }
 
@@ -217,6 +232,7 @@ export async function bookStress(
   fetch: (symbol: string, tf: string, range: { from?: number; to?: number; limit: number }) => Promise<{ candles: Candle[] }>,
   crises: Crisis[] = CRISES,
   options: OptionRiskLeg[] = [],
+  volIndex: Record<string, Map<number, number>> = {},
 ): Promise<StressReport> {
   const need = new Set<string>();
   for (const p of book) for (const s of proxyChain(resolveInstrument(p.symbol))) need.add(s);
@@ -233,5 +249,5 @@ export async function bookStress(
       }
     }),
   );
-  return stressTest(book, history, equity, crises, options);
+  return stressTest(book, history, equity, crises, options, volIndex);
 }
