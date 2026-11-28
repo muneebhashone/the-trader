@@ -33,6 +33,14 @@ describe('cpcv', () => {
     expect(r.headline.reasons.join(' ')).toMatch(/buy & hold Sharpe/);
   }, 120_000);
 
+  it('when holds outrun the purge cap, trades straddle train and test, so no verdict is given', () => {
+    // even on a strong trend: a purge longer than a quarter block is capped, and the verdict must say inconclusive
+    const r = cpcv(walk(1200, 3, 0.002), donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 12, groups: 8, testGroups: 2, purge: 5000 });
+    expect(r.purge).toBe(Math.floor(r.bars / 32));
+    expect(r.headline.verdict).toBe('inconclusive');
+    expect(r.headline.reasons.join(' ')).toMatch(/purge capped/);
+  });
+
   it('is deterministic and counts its trials for the ledger', () => {
     const c = walk(800, 5);
     const a = cpcv(c, donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 12, groups: 4, testGroups: 1 });
