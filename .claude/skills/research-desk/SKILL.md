@@ -19,7 +19,7 @@ The job is to **kill bad ideas cheaply**, not to find a backtest that looks good
 2. **Baseline:** `research_run` mode `backtest` with default params over the full period. Note trades, CAGR, Sharpe, max DD, PSR, exposure, `vsHold`, and every warning.
 3. **Search:** mode `optimize` with `optimize: [...]` over the pre-registered ranges. Record the DSR, the plateau score (is the winner a lone spike?) and N trials.
 4. **Out of sample:** mode `walkforward` (anchored or rolling, ≥5 folds). Report OOS Sharpe/return, walk-forward efficiency and parameter churn. This is where most ideas die; say so if it dies.
-5. **CPCV (the headline):** run `research_run` in mode `cpcv` (same `optimize` list). Report:
+5. **CPCV (the headline):** run `research_run` in mode `cpcv` (same `optimize` list). It takes a `symbol` or a portfolio `universe` (pairs, baskets): portfolio ideas get the same headline test, with equal-weight buy-and-hold of the universe as the alpha benchmark (it only binds when the book is net long). Report:
    - `result.oosSharpe` 5/50/95%;
    - PBO, the Deflated Sharpe and MinBTL;
    - SPA against cash and against hold (`result.vsHold`);
