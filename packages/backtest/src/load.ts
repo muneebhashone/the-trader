@@ -52,13 +52,18 @@ export async function loadStrategyAssets(fetch: CandleFetcher, strategy: Strateg
  * Fetch a long history by paging forward from `from` (providers cap one request at ~20k bars).
  * Without `from`, fetches the most recent `limit` bars.
  */
-export async function loadHistory(fetch: CandleFetcher, symbol: string, tf: string, opts: { from?: number; to?: number; limit?: number } = {}): Promise<{ candles: Candle[]; sources: string[] }> {
+export async function loadHistory(fetch: CandleFetcher, symbol: string, tf: string, opts: { from?: number; to?: number; limit?: number } = {}): Promise<{ candles: Candle[]; sources: string[]; warnings: string[] }> {
   const tfSec = tfSeconds(tf);
   const sources = new Set<string>();
+  const warnings: string[] = [];
+  const now = Math.floor(Date.now() / 1000);
+  let incomplete = 0;
+  const closed = (cs: Candle[]) => [...cs].sort((a, b) => a.time - b.time).filter(c => { if (c.time + tfSec > now) { incomplete++; return false; } return true; });
+  const notices = () => incomplete ? [`Excluded ${incomplete} incomplete ${tf} bar(s) for ${symbol}; backtests use closed bars only.`] : warnings;
   if (opts.from === undefined) {
     const r = await fetch(symbol, tf, { to: opts.to, limit: opts.limit ?? 5000 });
     sources.add(r.source);
-    return { candles: r.candles, sources: [...sources] };
+    return { candles: closed(r.candles), sources: [...sources], warnings: notices() };
   }
   const to = opts.to ?? Math.floor(Date.now() / 1000);
   const out: Candle[] = [];
@@ -66,13 +71,13 @@ export async function loadHistory(fetch: CandleFetcher, symbol: string, tf: stri
   for (let page = 0; page < 50 && from < to; page++) {
     const r = await fetch(symbol, tf, { from, to, limit: 20000 });
     sources.add(r.source);
-    const fresh = r.candles.filter((c) => c.time >= from && c.time <= to && (!out.length || c.time > out[out.length - 1].time));
+    const fresh = closed(r.candles).filter((c) => c.time >= from && c.time <= to && (!out.length || c.time > out[out.length - 1].time));
     if (!fresh.length) break;
     out.push(...fresh);
     from = fresh[fresh.length - 1].time + tfSec;
     if (opts.limit && out.length >= opts.limit) break;
   }
-  return { candles: opts.limit ? out.slice(0, opts.limit) : out, sources: [...sources] };
+  return { candles: opts.limit ? out.slice(0, opts.limit) : out, sources: [...sources], warnings: notices() };
 }
 
 export function isStrategy(x: unknown): x is Strategy {

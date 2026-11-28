@@ -34,7 +34,7 @@ export interface EntryRequest {
   qty?: number;
   /** fraction of equity to lose if the stop is hit, e.g. 0.01. Default: the run's `risk` setting */
   risk?: number;
-  /** fraction of equity to deploy as notional when there is no stop, e.g. 1 = 100% (default) */
+  /** Entry notional as a fraction of current equity when there is no stop. Quantity is fixed thereafter; exposure can drift. */
   notional?: number;
   /** 'market' fills at the next bar's open. 'limit' / 'stop' rest at `price` until filled or cancelled */
   type?: 'market' | 'limit' | 'stop';
@@ -200,6 +200,8 @@ export interface BacktestMetrics {
   maxDrawdownBars: number;
   ulcer: number;
   exposure: number; // fraction of bars in the market
+  /** Peak absolute position notional / equity at bar closes; not an intrabar maximum. */
+  maxExposure: number;
   trades: number;
   winRate: number;
   profitFactor: number | null;

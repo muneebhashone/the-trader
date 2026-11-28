@@ -367,6 +367,7 @@ export function formatCpcv(r: CpcvResult): string {
     `CPCV  ${r.configs} configs traded (of ${r.gridSize} in the grid) · ${r.bars} bars · N=${r.groups}, k=${r.testGroups}: ${r.splits} splits, ${r.pathSharpes.length} OOS paths · purge/embargo ${r.purge} bars`,
     `  OOS Sharpe (ann.)  median ${h.oosSharpeMedian?.toFixed(2) ?? 'n/a'}   walk-forward ${h.walkForwardOosSharpe?.toFixed(2) ?? 'unavailable; run walkforward separately'}${r.oosBandIsDistribution ? `   5% ${r.oosSharpe.p5.toFixed(2)}   95% ${r.oosSharpe.p95.toFixed(2)}` : ''}`,
     `  Selection          ${r.selectionRule.explanation}`,
+    `  ${r.requestedConfig.label}: ${JSON.stringify(r.requestedConfig.params)} · Sharpe ${r.requestedConfig.metrics?.sharpe.toFixed(2) ?? 'n/a'} · trades ${r.requestedConfig.activity ?? 'n/a'}`,
     `  Effective counts   configEffectiveN ${r.configEffectiveN.toFixed(2)} (this run); ledgerEffectiveTrials ${r.ledgerEffectiveTrials ?? 'n/a'} (DSR/MinBTL across runs)`,
     `  PBO                ${pct(r.pbo?.pbo)}${r.pbo ? `   degradation slope ${r.pbo.degradationSlope.toFixed(2)}   P(OOS loss) ${pct(r.pbo.probLoss)}   (${r.pbo.combinations} CSCV splits)` : ''}`,
     `  Deflated Sharpe    ${pct(r.deflatedSharpe)}   best full-sample SR ${r.best?.sharpe.toFixed(2) ?? 'n/a'} vs luck ${r.luckSharpe.toFixed(2)} over ${r.cumulativeTrials} trials`,

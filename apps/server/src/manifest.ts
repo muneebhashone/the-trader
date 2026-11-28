@@ -33,6 +33,8 @@ export interface RunManifest {
   code: { commit: string | null; dirty: boolean; hash: string };
   strategyFile?: { path: string; hash: string };
   dataHash: string;
+  /** Hash of the broader replay inputs, including financing, FX and dividends. */
+  replayInputHash: string;
   resultHash: string;
   sources?: unknown;
   /** a few headline numbers, so a listing is useful without loading the result */
@@ -114,7 +116,13 @@ function headline(out: any): RunManifest['headline'] {
 
 export function recordRun(id: string, request: unknown, job: any, out: any, extra: { sources?: unknown } = {}): RunManifest {
   fs.mkdirSync(RUNS_DIR, { recursive: true });
-  const data = { candles: job.candles, universe: job.universe, magnifier: job.magnifier, fx: job.fx, financing: job.financing, financingBySymbol: job.financingBySymbol, dividends: job.dividends, dividendsBySymbol: job.dividendsBySymbol };
+  const ordered = (candles: any[] | undefined) => candles?.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume })).sort((a, b) => a.time - b.time);
+  const prices = job.universe ? Object.fromEntries(Object.entries(job.universe as Record<string, any[]>).map(([s, cs]) => [s, ordered(cs)])) : ordered(job.candles);
+  const priceSources = Array.isArray(extra.sources) ? [...extra.sources].sort() : extra.sources;
+  // Price identity is independent of strategy, financing availability, fetch metadata and source ordering.
+  const data = { symbols: job.universe ? Object.keys(job.universe).sort() : [job.symbol], tf: job.tf, prices, sources: priceSources };
+  const replayInputs = { data, magnifier: job.magnifier, assets: job.assets, fx: job.fx, financing: job.financing, financingBySymbol: job.financingBySymbol, dividends: job.dividends, dividendsBySymbol: job.dividendsBySymbol, membership: job.membership, inst: job.inst, instruments: job.instruments, config: job.config };
+
   const symbols = job.universe ? Object.keys(job.universe) : [job.symbol];
   const bars = job.candles ?? (job.universe ? Object.values(job.universe)[0] : undefined);
   const m: RunManifest = {
@@ -129,6 +137,7 @@ export function recordRun(id: string, request: unknown, job: any, out: any, extr
     code: codeFingerprint(job.strategyPath),
     ...(job.strategyPath ? { strategyFile: { path: path.resolve(job.strategyPath), hash: sha(fs.readFileSync(job.strategyPath)) } } : {}),
     dataHash: sha(canonical(data)),
+    replayInputHash: sha(canonical(replayInputs)),
     resultHash: resultHash(out),
     sources: extra.sources,
     headline: headline(out),
