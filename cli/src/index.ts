@@ -333,7 +333,7 @@ PSX after capital gains tax: P&L ${fmtUsd(psxTax.pnl, true)} − CGT ${fmtUsd(ps
       const trades = repo.queryTrades({ accountId: a.id, run: flags['all-runs'] ? undefined : a.run, mode: flags.mode as any, limit: 100000 });
       const r = computeReadiness(trades, a.startingBalance, { minTrades: flags['min-trades'] ? Number(flags['min-trades']) : undefined });
       return out(r, () => {
-        console.log(`Live-money readiness — ${a.name} run ${a.run}: ${r.passed}/${r.total} checks pass${r.ready ? ' — READY' : ''}
+        console.log(`Live-money readiness — ${a.name} run ${a.run}: ${r.passed}/${r.total} checks pass${r.ready ? ' — every check passed. This is evidence from past trades, not a forecast; start live at a fraction of paper size.' : ''}
 `);
         for (const c of r.checks) console.log(`  ${c.pass ? 'PASS' : 'fail'}  ${c.label.padEnd(36)} ${c.value}  (target ${c.target})`);
         console.log(`
