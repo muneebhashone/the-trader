@@ -10,6 +10,34 @@ import type { Strategy } from './types.ts';
 
 export type CandleFetcher = (symbol: string, tf: string, range: { from?: number; to?: number; limit?: number }) => Promise<{ candles: Candle[]; source: string }>;
 
+/** Load user-supplied OHLCV data without sorting or silently repairing it. */
+export function loadCsv(file: string, tf: string): { candles: Candle[]; source: string; warnings: string[] } {
+  if (!file.toLowerCase().endsWith('.csv')) throw new Error('own data supports CSV only (Parquet is not available)');
+  const lines = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter(line => line.trim());
+  const header = (lines.shift() ?? '').split(',').map(x => x.trim().toLowerCase());
+  const fields = ['time', 'open', 'high', 'low', 'close', 'volume'];
+  const indexes = fields.map(f => header.indexOf(f));
+  if (indexes.some(i => i < 0)) throw new Error('CSV requires header time,open,high,low,close,volume');
+  const candles: Candle[] = [];
+  let gaps = 0, nonPositive = 0, inverted = 0;
+  for (const [i, line] of lines.entries()) {
+    const cols = line.split(',').map(x => x.trim());
+    const raw = cols[indexes[0]] ?? '';
+    const time = /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : Date.parse(raw) / 1000;
+    const values = indexes.slice(1).map(j => cols[j] === undefined || cols[j] === '' ? NaN : Number(cols[j]));
+    if (!Number.isFinite(time) || values.some(v => !Number.isFinite(v))) throw new Error(`CSV row ${i + 2}: invalid time or OHLCV number`);
+    const [open, high, low, close, volume] = values;
+    const prev = candles[candles.length - 1];
+    if (prev && time <= prev.time) throw new Error(`CSV row ${i + 2}: ${time === prev.time ? 'duplicate' : 'unsorted'} timestamp; timestamps must be strictly increasing`);
+    if (prev && time - prev.time > tfSeconds(tf)) gaps++;
+    if ([open, high, low, close].some(v => v <= 0)) nonPositive++;
+    if (high < low) inverted++;
+    candles.push({ time, open, high, low, close, volume });
+  }
+  const warnings = [`CSV data quality: ${gaps} gaps larger than ${tf}, 0 duplicate/unsorted timestamps, ${nonPositive} rows with non-positive prices, ${inverted} rows with high < low. Gaps may include market closures.`];
+  return { candles, source: `csv:${file}`, warnings };
+}
+
 export async function loadStrategyAssets(fetch: CandleFetcher, strategy: Strategy<any>, tf: string, candles: Candle[]): Promise<Record<string, Candle[]>> {
   if (!candles.length) return {};
   const entries = await Promise.all((strategy.assets ?? []).map(async symbol => {
