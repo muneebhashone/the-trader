@@ -22,3 +22,4 @@ data/universes/
 
 bridge/desk/
 data/runs/
+__pycache__/
