@@ -61,6 +61,11 @@ CREATE TABLE IF NOT EXISTS route_audit (
 CREATE INDEX IF NOT EXISTS route_audit_time ON route_audit(time);
 CREATE TRIGGER IF NOT EXISTS route_audit_no_update BEFORE UPDATE ON route_audit BEGIN SELECT RAISE(ABORT, 'route_audit is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS route_audit_no_delete BEFORE DELETE ON route_audit BEGIN SELECT RAISE(ABORT, 'route_audit is append-only'); END;
+CREATE TABLE IF NOT EXISTS trials_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, strategy TEXT NOT NULL, kind TEXT NOT NULL,
+  range_from REAL NOT NULL, range_to REAL NOT NULL, n INTEGER NOT NULL, sum REAL NOT NULL, sum_sq REAL NOT NULL, time REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trials_ledger_key ON trials_ledger(key);
 `;
 
 let db: DatabaseSync | null = null;

@@ -21,6 +21,7 @@ import {
   type OrderRequest,
   type Quote,
   type Series,
+  type TickTape,
   atr as atrSeries,
   barPath,
   bollinger,
@@ -38,6 +39,8 @@ import {
   sortino,
   stdev as stdevSeries,
   stochastic,
+  levelDepthFromTape,
+  tapeIndex,
   tfSeconds,
   ulcerIndex,
   vwap as vwapSeries,
@@ -176,6 +179,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
       swaps: cfg.financing,
       impact: { ...DEFAULT_SETTINGS.impact!, enabled: cfg.impact },
       calibration: opts.config?.calibration,
+      queue: opts.config?.ticks && opts.config.queueFactor !== false ? { factor: Math.max(0, opts.config?.queueFactor ?? 1) } : undefined,
       defaultLeverage: { ...DEFAULT_SETTINGS.defaultLeverage, [inst.market]: leverage },
       maxLeverage: { ...DEFAULT_SETTINGS.maxLeverage, [inst.market]: Math.max(leverage, DEFAULT_SETTINGS.maxLeverage[inst.market]) },
     },
@@ -369,7 +373,37 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   // ---- intrabar paths
   const magnifier = opts.config?.magnifier?.length ? opts.config.magnifier : undefined;
   let mPtr = 0;
-  const pathOf = (c: Candle): { price: number; time: number; kind: 'open' | 'path' }[] => {
+  type Step = { price: number; time: number; kind: 'open' | 'path'; qty?: number; aggressor?: 'buy' | 'sell' };
+  const tape: TickTape | undefined = opts.config?.ticks?.length ? opts.config.ticks : undefined;
+  let tickBars = 0;
+  let tickMismatch = 0;
+  let depth: number | undefined;
+  let prevRange: [number, number] | null = null;
+  const tickPath = (c: Candle): Step[] | null => {
+    if (!tape) return null;
+    const a = tapeIndex(tape, c.time);
+    const b = tapeIndex(tape, c.time + tfSec);
+    // depth for this bar comes from the previous bar's prints only (causal)
+    depth = prevRange ? levelDepthFromTape(tape, prevRange[0], prevRange[1]) ?? depth : depth;
+    prevRange = b > a ? [a, b] : prevRange;
+    if (b <= a) return null;
+    tickBars++;
+    let hi = -Infinity;
+    let lo = Infinity;
+    const out: Step[] = [{ price: c.open, time: c.time, kind: 'open' }];
+    for (let k = a; k < b; k++) {
+      const p = tape.price[k];
+      if (p > hi) hi = p;
+      if (p < lo) lo = p;
+      out.push({ price: p, time: tape.time[k], kind: 'path', qty: tape.qty[k], aggressor: tape.buy[k] ? 'buy' : 'sell' });
+    }
+    const tol = (inst.tickSize || 1e-9) * 1.5;
+    if (Math.abs(hi - c.high) > tol || Math.abs(lo - c.low) > tol || Math.abs(tape.price[a] - c.open) > tol) tickMismatch++;
+    return out;
+  };
+  const pathOf = (c: Candle): Step[] => {
+    const tp = tickPath(c);
+    if (tp) return tp;
     if (magnifier) {
       while (mPtr < magnifier.length && magnifier[mPtr].time < c.time) mPtr++;
       const subs: Candle[] = [];
@@ -387,8 +421,13 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     }
     return barPath(c).map((st) => ({ price: st.price, time: c.time + st.frac * tfSec, kind: st.kind }));
   };
-  const tick = (price: number, time: number, kind: 'open' | 'path') => {
+  const tick = (price: number, time: number, kind: 'open' | 'path', st?: Step) => {
     const qt: Quote = { symbol: inst.symbol, bid: price - spread / 2, ask: price + spread / 2, last: price, time, kind, synthSpread: true };
+    if (st?.qty !== undefined) {
+      qt.tradeQty = st.qty;
+      qt.aggressor = st.aggressor;
+      qt.levelDepth = depth;
+    }
     broker.onQuote(qt);
   };
 
@@ -420,12 +459,13 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     fxTick(c.time);
     // ambiguity: both the stop and the target sit inside this bar, so the intrabar path decides the outcome
     const pv = broker.positions.size ? positionView() : null;
-    if (!magnifier && pv && pv.stop !== undefined && pv.target !== undefined) {
+    const path = pathOf(c);
+    const fromTicks = path.length > 1 && path[1].qty !== undefined;
+    if (!magnifier && !fromTicks && pv && pv.stop !== undefined && pv.target !== undefined) {
       const hitStop = pv.side === 'long' ? c.low <= pv.stop : c.high >= pv.stop;
       const hitTarget = pv.side === 'long' ? c.high >= pv.target : c.low <= pv.target;
       if (hitStop && hitTarget) ambiguous++;
     }
-    const path = pathOf(c);
     // ex-dividend at this bar's open: holders at the previous close are paid (before today's orders run)
     while (divPtr < divs.length && divs[divPtr].exTime <= c.time) {
       const d = divs[divPtr++];
@@ -438,7 +478,15 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     const actions = queue;
     queue = [];
     for (const a of actions) a();
-    for (let k = 1; k < path.length; k++) tick(path[k].price, path[k].time, path[k].kind);
+    for (let k = 1; k < path.length; k++) {
+      // with real prints, a flat book with no resting orders cannot change inside the bar: skip to the close
+      if (fromTicks && broker.orders.size === 0 && broker.positions.size === 0) {
+        const last = path[path.length - 1];
+        tick(last.price, last.time, 'path');
+        break;
+      }
+      tick(path[k].price, path[k].time, path[k].kind, path[k]);
+    }
     // the bar has closed
     if (bar >= warm - 1) strategy.onBar(ctx as BarContext<any>);
     for (const [id, exp] of entryExpiry) {
@@ -482,6 +530,11 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     warnings.push(
       `${ambiguous} bar(s) touched both the stop and the target; the intrabar path (open → nearer extreme → farther extreme → close) decided them. Re-run with a lower-timeframe magnifier to resolve them from real data.`,
     );
+  if (tape) {
+    const notCovered = n - tickBars;
+    if (notCovered > 0) warnings.push(`Tick replay covered ${tickBars} of ${n} bars; the other ${notCovered} used ${magnifier ? 'the magnifier' : 'the synthetic open → extremes → close path'} (no prints for them).`);
+    if (tickMismatch > 0) warnings.push(`${tickMismatch} bar(s) disagree with their prints (open/high/low off by more than a tick) — the bars and the ticks may come from different venues.`);
+  }
   if (cfg.fill === 'close') warnings.push("fill=close executes on the signal bar's close — optimistic; next_open is the honest default.");
   if (inst.financing === 'none' && cfg.financing && inst.market !== 'stock')
     warnings.push('No historical financing for this instrument: overnight swap/funding is not charged. Real carry can be material for multi-day holds.');
@@ -502,7 +555,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     tf: opts.tf,
     from: candles[startBar].time,
     to: candles[n - 1].time,
-    config: { ...cfg, leverage, spread, magnifier: !!magnifier, financingSource: opts.financing?.source, calibration: opts.config?.calibration },
+    config: { ...cfg, leverage, spread, magnifier: !!magnifier, financingSource: opts.financing?.source, calibration: opts.config?.calibration, ticks: tape ? { bars: tickBars, prints: tape.length, source: tape.source, queueFactor: opts.config?.queueFactor ?? 1 } : undefined },
     metrics,
     trades: closed,
     equity,

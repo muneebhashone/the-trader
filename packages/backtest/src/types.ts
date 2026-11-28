@@ -1,5 +1,5 @@
 import type { BenchmarkStats } from '@trader/shared';
-import type { Candle, Instrument, Trade } from '@trader/shared';
+import type { Candle, Instrument, Trade, TickTape } from '@trader/shared';
 import type { MonteCarloResult } from '@trader/shared';
 
 export interface ParamSpec {
@@ -127,6 +127,18 @@ export interface BacktestConfig {
    * walked open → nearer extreme → farther extreme → close, which decides which of stop or target hit first.
    */
   magnifier?: Candle[];
+  /**
+   * Real trade prints (e.g. the Binance archive). Each bar they cover is walked print by print instead of a
+   * synthetic or lower-timeframe path, so the order of stop and target hits is the order trades happened.
+   * Takes precedence over `magnifier` for the bars it covers.
+   */
+  ticks?: TickTape;
+  /**
+   * Queue model for resting limits in tick mode: queue ahead = factor × the level depth inferred from the
+   * previous bar's prints (default 1). 0 = no one ahead (fills once your own size trades at your price).
+   * false = off (limits use the bar-mode trade-through rule on prints).
+   */
+  queueFactor?: number | false;
   /** first bar index allowed to open trades (walk-forward uses this to keep warm-up out of the test) */
   tradeFrom?: number;
   /** credit / charge cash dividends on the ex-date (default true when dividends are supplied) */
@@ -204,7 +216,7 @@ export interface BacktestResult {
   tf: string;
   from: number;
   to: number;
-  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread' | 'calibration'>> & { spread: number; magnifier: boolean; financingSource?: string; calibration?: BacktestConfig['calibration'] };
+  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread' | 'ticks' | 'queueFactor' | 'calibration'>> & { spread: number; magnifier: boolean; financingSource?: string; calibration?: BacktestConfig['calibration']; ticks?: { bars: number; prints: number; source: string; queueFactor: number | false } };
   metrics: BacktestMetrics;
   trades: BacktestTrade[];
   equity: EquityPoint[];

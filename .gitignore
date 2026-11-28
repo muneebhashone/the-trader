@@ -15,3 +15,5 @@ bridge/coach-inbox/**/*.json
 .claude/worktrees/
 
 data/cache/
+data/ticks/
+data/universes/

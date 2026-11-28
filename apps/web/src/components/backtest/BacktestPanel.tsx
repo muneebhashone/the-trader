@@ -327,7 +327,7 @@ export function BacktestPanel() {
                 <select className="w-full" value={universe.startsWith('@') ? universe : ''} onChange={(e) => e.target.value && setUniverse(e.target.value)}>
                   {Object.entries(universes).map(([k, u]) => (
                     <option key={k} value={`@${k}`}>
-                      @{k} — {u.symbols.length} symbols
+                      @{k} — {u.symbols.length ? `${u.symbols.length} symbols` : "point-in-time"}
                     </option>
                   ))}
                   <option value="">custom list…</option>

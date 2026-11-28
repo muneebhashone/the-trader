@@ -7,3 +7,5 @@ export * from './report.ts';
 export * from './portfolio.ts';
 export * from './portfolio-strategies.ts';
 export * from './series.ts';
+export * from './trials.ts';
+export * from './pit.ts';

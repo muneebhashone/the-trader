@@ -251,3 +251,27 @@ export function addLedger(accountId: string, time: number, reason: string, amoun
 export function ledger(accountId: string, limit = 300) {
   return db().prepare('SELECT time, reason, amount, balance, symbol FROM ledger WHERE account_id = ? ORDER BY id DESC LIMIT ?').all(accountId, limit) as any[];
 }
+
+// ---------------------------------------------------------------- multiple-testing ledger
+/** Every optimisation / walk-forward ever run, so later runs on the same data deflate against all of them. */
+export interface TrialsRow {
+  key: string;
+  strategy: string;
+  kind: string;
+  from: number;
+  to: number;
+  n: number;
+  sum: number;
+  sumSq: number;
+  time: number;
+}
+export function addTrials(r: TrialsRow) {
+  if (!(r.n > 0)) return;
+  db()
+    .prepare('INSERT INTO trials_ledger(key, strategy, kind, range_from, range_to, n, sum, sum_sq, time) VALUES(?,?,?,?,?,?,?,?,?)')
+    .run(r.key, r.strategy, r.kind, r.from, r.to, r.n, r.sum, r.sumSq, r.time);
+}
+export function trialsFor(key?: string): TrialsRow[] {
+  const sql = 'SELECT key, strategy, kind, range_from AS "from", range_to AS "to", n, sum, sum_sq AS sumSq, time FROM trials_ledger' + (key ? ' WHERE key = ?' : '') + ' ORDER BY id';
+  return (key ? db().prepare(sql).all(key) : db().prepare(sql).all()) as unknown as TrialsRow[];
+}
