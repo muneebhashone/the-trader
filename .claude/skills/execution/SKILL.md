@@ -5,6 +5,15 @@ description: Execution trader for The Trader's paper account. Use when the user 
 
 # Execution
 
+## Folders
+
+Say both paths in the first lines of the reply.
+
+- The server scores calls from `desk_snapshot.deskDir`. Write `calls.json`, `views.json`, `lessons.md`, `macro.md` and dossiers there.
+- Reports stay in the project folder `bridge/desk/reports/`.
+- When the snapshot has no `deskDir`, resolve the folder the same way the server does: `TRADER_ROOT` if it is set, otherwise this repo when `.claude/skills/trading-coach/desk` already contains `lessons.md` or `calls.json`, otherwise `CLAUDE_PLUGIN_DATA`, otherwise `~/.the-trader`. Use that legacy desk when those files exist; otherwise use `<root>/bridge/desk`.
+- If that path and `deskDir` differ, write calls and views to `deskDir` and say so.
+
 Paper only: these tools never reach a real broker. Output: a short execution plan in chat, then the fill review.
 
 ## Choose how to trade it

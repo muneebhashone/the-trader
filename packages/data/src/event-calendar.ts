@@ -11,6 +11,14 @@ const ECB_CAL = 'https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.h
 const BOE = 'https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates';
 const DERIBIT = 'https://support.deribit.com/hc/en-us/articles/25944688876957-Contract-Introduction-Policy';
 const DERIBIT_API = 'https://www.deribit.com/api/v2/public/get_instruments';
+const DERIBIT_ANN = 'https://www.deribit.com/api/v2/public/get_announcements';
+const NINJA_UNLOCKS = 'https://ninjatools.io/tools/token-unlock-calendar';
+/** MSCI index-review dates. The CSV is the calendar; the November 2026 PR confirms the 30 Nov close / 1 Dec effective open. Checked 2026-11-29. Dates may change. */
+const MSCI_IR = 'https://app2.msci.com/eqb/pressreleases/archive/ir_dates.csv';
+/** FTSE Russell GEIS 2026 effective opens (LSEG FAQ, July 2026). No 2027 dates were on that page. Russell US reconstitution is a different calendar and is not listed. */
+const FTSE_GEIS = 'https://www.lseg.com/content/dam/ftse-russell/en_us/documents/policy-documents/ftse-faq-document-geis-2026.pdf';
+/** The only S&P quarterly rebalance verified on an S&P Global press release. The rest of the series was not verified and is not listed. */
+const SPX_REBALANCE = 'https://press.spglobal.com/2026-09-04-Bloom-Energy,-Illumina,-and-Everpure-Set-to-Join-S-P-500-Others-to-Join-S-P-100,-S-P-MidCap-400,-and-S-P-SmallCap-600';
 const FRED_API = 'https://api.stlouisfed.org/fred/release/dates';
 const FRED_PAGE = 'https://fred.stlouisfed.org/releases/calendar';
 // 41st ONOMM press statement, dated 7 June 2026. Point 8 schedules the 42nd on 29 November 2026. Point 3 says the JMMC meets every two months and gives no dates. Checked 2026-11-29.
@@ -32,6 +40,23 @@ const OPEC_MEETINGS = [
   { date: '2026-06-07', title: '41st OPEC and non-OPEC Ministerial Meeting (ONOMM)' },
   { date: '2026-11-29', title: '42nd OPEC and non-OPEC Ministerial Meeting (ONOMM)' },
 ];
+/** MSCI effective opens and announcement dates, from ir_dates.csv. The event itself is the prior weekday's close. */
+const MSCI_REVIEWS: { announced: string; open: string }[] = [
+  { announced: '2026-05-12', open: '2026-06-01' },
+  { announced: '2026-08-12', open: '2026-09-01' },
+  { announced: '2026-11-11', open: '2026-12-01' },
+  { announced: '2027-02-09', open: '2027-03-01' },
+  { announced: '2027-05-10', open: '2027-05-28' },
+  { announced: '2027-08-12', open: '2027-09-01' },
+  { announced: '2027-11-11', open: '2027-12-01' },
+  { announced: '2028-02-10', open: '2028-03-01' },
+];
+/** GEIS effective opens for 2026. December 2026 is effective Monday 21 Dec after the Friday 18 Dec close (notice 2622506). */
+const FTSE_GEIS_OPENS = ['2026-03-23', '2026-06-22', '2026-09-21', '2026-12-21'];
+/** Effective open verified for S&P 500/100/400/600. Close is the prior weekday. */
+const SP_OPENS = ['2026-09-21'];
+const CLOSE_NOTE = 'The 16:00 America/New_York clock is the US cash-close convention, not an official published minute.';
+const MON3: Record<string, string> = { jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12' };
 const FALLBACK: Record<string, { source: string; dates: string[] }> = {
   CPI: { source: CPI, dates: ['2026-12-10','2027-01-13','2027-02-11','2027-03-10','2027-04-13','2027-05-12','2027-06-10','2027-07-14','2027-08-11','2027-09-14','2027-10-14','2027-11-10','2027-12-10'] },
   'Employment Situation': { source: EMP, dates: ['2026-12-04','2027-01-08','2027-02-05','2027-03-05','2027-04-02','2027-05-07','2027-06-04','2027-07-02','2027-08-06','2027-09-03','2027-10-08','2027-11-05','2027-12-03'] },
@@ -233,7 +258,8 @@ function eventZone(e: CalendarEvent): string {
   if (e.kind === 'boj') return 'Asia/Tokyo';
   if (e.kind === 'ecb') return 'Europe/Berlin';
   if (e.kind === 'boe') return 'Europe/London';
-  if (e.kind === 'opec' || e.kind === 'crypto-expiry') return 'UTC';
+  if (e.kind === 'index-rebalance') return 'America/New_York';
+  if (e.kind === 'opec' || e.kind === 'crypto-expiry' || e.kind === 'crypto-announcement' || e.kind === 'token-unlock') return 'UTC';
   if (e.kind === 'fomc') return /date only|no policy decision/i.test(e.title) ? 'UTC' : 'America/New_York';
   if (e.kind === 'ex-dividend') return e.time % 86400 === 0 ? 'UTC' : 'America/New_York';
   if (e.kind === 'cpi' || e.kind === 'employment' || e.kind === 'gdp' || e.kind === 'pce' || e.kind === 'earnings') return 'America/New_York';
@@ -251,6 +277,78 @@ function eventTimeFields(e: CalendarEvent, now: number): { tz: string; iso: stri
     local: `${p.year}-${pad(p.month)}-${pad(p.day)} ${pad(hour)}:${pad(p.minute)} ${tz}`,
     inDays: Math.round(((e.time - now) / 86400) * 100) / 100,
   };
+}
+
+/** `public/get_announcements`. Keeps listing, delisting, maintenance and settlement notices. The time is the publication timestamp. */
+export function parseDeribitAnnouncements(body: unknown): CalendarEvent[] {
+  const result = Array.isArray(body) ? body : (body as { result?: unknown } | null)?.result;
+  if (!Array.isArray(result)) throw new Error('invalid Deribit announcements payload');
+  const events: CalendarEvent[] = [];
+  for (const row of result) {
+    if (!row || typeof row !== 'object') continue;
+    const rec = row as { title?: unknown; body?: unknown; important?: unknown; publication_timestamp?: unknown };
+    const title = String(rec.title ?? '').trim();
+    const text = `${title} ${strip(String(rec.body ?? ''))}`;
+    if (!/listing|delist|maintenance|settlement/i.test(text)) continue;
+    const time = deribitExpirySeconds(rec.publication_timestamp);
+    if (time === null) continue;
+    events.push({
+      time,
+      kind: 'crypto-announcement',
+      title: title || 'Deribit announcement',
+      source: DERIBIT_ANN,
+      estimated: false,
+      importance: rec.important === true || rec.important === 1 ? 'high' : 'medium',
+    });
+  }
+  return events;
+}
+
+/**
+ * NinjaTools token-unlock table (no key). The date cell looks like `28 Nov 2026 WAL`.
+ * The page is a larger-events subset of DefiLlama emissions. api.llama.fi/emissions is paid (402) and CryptoRank needs a key, so neither is fetched.
+ * Throws when the table is missing so coverage is reported unavailable instead of an empty calendar.
+ */
+export function parseTokenUnlocks(html: string): CalendarEvent[] {
+  const table = html.match(/<table\b[\s\S]*?<\/table>/i);
+  if (!table) throw new Error('token unlock calendar has no table');
+  const rows = [...table[0].matchAll(/<tr\b[\s\S]*?<\/tr>/gi)].map((m) =>
+    [...m[0].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((c) => strip(c[1])),
+  );
+  const header = rows.findIndex((r) => r.some((c) => /date/i.test(c)));
+  if (header < 0) throw new Error('token unlock calendar table has no date column');
+  const asOf = html.match(/data as of\s+([^<·|\n]+)/i)?.[1]?.replace(/\s+/g, ' ').trim();
+  const events: CalendarEvent[] = [];
+  for (const cells of rows.slice(header + 1)) {
+    const m = (cells[0] ?? '').match(/(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})(?:\s+([A-Z][A-Z0-9]{1,14}))?/);
+    if (!m) continue;
+    const mon = MON3[m[2].slice(0, 3).toLowerCase()];
+    if (!mon) continue;
+    const date = `${m[3]}-${mon}-${m[1].padStart(2, '0')}`;
+    const ticker = m[4];
+    const typeCell = cells[cells.length - 1] ?? '';
+    const type = /cliff|linear/i.test(typeCell) ? typeCell : '';
+    events.push({
+      time: day(date),
+      kind: 'token-unlock',
+      title: `${ticker ?? 'Token'} unlock${type ? ` (${type})` : ''} (NinjaTools; DefiLlama emissions subset)`,
+      ...(ticker ? { symbol: ticker } : {}),
+      source: NINJA_UNLOCKS,
+      estimated: false,
+      importance: 'medium',
+      ...(asOf ? { asOf } : {}),
+    });
+  }
+  if (!events.length) throw new Error('token unlock calendar table matched no rows');
+  return events;
+}
+
+/** Weekday immediately before an effective open. */
+function priorWeekday(iso: string): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  do d.setUTCDate(d.getUTCDate() - 1);
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6);
+  return d.toISOString().slice(0, 10);
 }
 
 /** Free scheduled event coverage. Times are Unix seconds; from and to are inclusive. */
@@ -286,7 +384,24 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
   for (const m of OPEC_MEETINGS) add({ time: day(m.date), kind: 'opec', title: `${m.title} (dated fallback)`, source: dated(OPEC_PR), asOf: AS_OF, estimated: false, importance: 'high' });
   coverage.push({ source: OPEC_PR, status: 'fallback', detail: `Dated ONOMM schedule as of ${AS_OF}: 41st on 2026-06-07 (the press statement of that meeting) and 42nd on 2026-11-29 (point 8 of that statement). No clock is published, so the time is the meeting date only. JMMC is described only as every two months, so no JMMC dates are listed.` });
   if (from < day('2026-06-07') || to >= day('2026-11-30')) warnings.push('OPEC fallback does not cover the entire requested period.');
+  for (const m of MSCI_REVIEWS) {
+    const close = priorWeekday(m.open);
+    add({ time: at(close, '1600', 'America/New_York'), kind: 'index-rebalance', title: `MSCI index review: changes as of the close of ${close} (effective at the open of ${m.open}; announced ${m.announced}). ${CLOSE_NOTE}`, source: dated(MSCI_IR), asOf: AS_OF, estimated: false, importance: 'high', tz: 'America/New_York' });
+  }
+  coverage.push({ source: MSCI_IR, status: 'fallback', detail: `Dated MSCI index-review effective opens from ir_dates.csv as of ${AS_OF} (May 2026 through February 2028). The November 2026 press release confirms changes as of the close of 30 Nov 2026, effective 1 Dec 2026. MSCI says the dates may change. Each event is the prior weekday close, stamped 16:00 America/New_York as a cash-close convention.` });
+  for (const open of FTSE_GEIS_OPENS) {
+    const close = priorWeekday(open);
+    add({ time: at(close, '1600', 'America/New_York'), kind: 'index-rebalance', title: `FTSE Russell GEIS review: changes as of the close of ${close} (effective at the open of ${open}). ${CLOSE_NOTE}`, source: dated(FTSE_GEIS), asOf: AS_OF, estimated: false, importance: 'high', tz: 'America/New_York' });
+  }
+  coverage.push({ source: FTSE_GEIS, status: 'fallback', detail: `Dated FTSE Russell GEIS 2026 effective opens from the LSEG GEIS FAQ (July 2026): 23 Mar, 22 Jun, 21 Sep and 21 Dec 2026. The December notice says changes are effective Monday 21 Dec 2026 after the close of Friday 18 Dec 2026. No 2027 GEIS dates were verified, so none are listed. Russell US reconstitution is a different schedule and is not included.` });
+  for (const open of SP_OPENS) {
+    const close = priorWeekday(open);
+    add({ time: at(close, '1600', 'America/New_York'), kind: 'index-rebalance', title: `S&P Dow Jones indices (S&P 500, S&P 100, S&P MidCap 400 and S&P SmallCap 600): changes as of the close of ${close} (effective at the open of ${open}, to coincide with the quarterly rebalance). ${CLOSE_NOTE}`, source: dated(SPX_REBALANCE), asOf: AS_OF, estimated: false, importance: 'high', tz: 'America/New_York' });
+  }
+  coverage.push({ source: SPX_REBALANCE, status: 'fallback', detail: `Only the 21 Sep 2026 effective open was verified on an S&P Global press release (changes effective prior to the open on Monday 21 Sep 2026). The rest of the S&P quarterly series was not verified and was not added. A Dow Jones Global Indices methodology note about third-Friday closes is not an S&P 500 calendar.` });
   const tasks: Promise<void>[] = [];
+  const annWarnings: string[] = [];
+  const unlockWarnings: string[] = [];
   let blsError: string | null = null;
   const beaFailures: { url: string; message: string }[] = [];
   const fredGot = new Set<MacroKind>();
@@ -365,6 +480,29 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
       add({ time: last.getTime() / 1000, kind: 'crypto-expiry', title: `Deribit ${last.getUTCMonth() % 3 === 2 ? 'monthly and quarterly' : 'monthly'} option/futures expiry (schedule estimate)`, symbol, source: DERIBIT, estimated: true, importance: 'medium' });
     }
   };
+  tasks.push((async () => {
+    try {
+      const rows = parseDeribitAnnouncements(await (await get(`${DERIBIT_ANN}?count=50`)).json());
+      for (const e of rows) add(e);
+      coverage.push({ source: DERIBIT_ANN, status: 'answered', detail: `${rows.length} listing, delisting, maintenance or settlement announcement${rows.length === 1 ? '' : 's'} in the Deribit public feed.` });
+    } catch (e) {
+      const message = (e as Error).message;
+      annWarnings.push(`Deribit announcements unavailable: ${message}.`);
+      coverage.push({ source: DERIBIT_ANN, status: 'unavailable', detail: message });
+    }
+  })());
+  tasks.push((async () => {
+    try {
+      const rows = parseTokenUnlocks(await (await get(NINJA_UNLOCKS)).text());
+      for (const e of rows) add(e);
+      const asOf = rows.find((e) => e.asOf)?.asOf;
+      coverage.push({ source: NINJA_UNLOCKS, status: 'answered', detail: `${rows.length} unlocks on the NinjaTools page (a larger-events subset of DefiLlama emissions, not the full market; schedules can be revised)${asOf ? `; data as of ${asOf}` : ''}. api.llama.fi/emissions returns 402 without a paid plan and CryptoRank requires an API key, so neither is fetched.` });
+    } catch (e) {
+      const message = (e as Error).message;
+      unlockWarnings.push(`Token unlocks unavailable: ${message}.`);
+      coverage.push({ source: NINJA_UNLOCKS, status: 'unavailable', detail: message });
+    }
+  })());
   if (crypto.length) tasks.push((async () => {
     for (const symbol of crypto) {
       const url = `${DERIBIT_API}?currency=${symbol}`;
@@ -404,6 +542,7 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
     }
   })());
   await Promise.all(tasks);
+  warnings.push(...annWarnings, ...unlockWarnings);
   const need: MacroKind[] = [];
   if (blsError) need.push('cpi', 'employment');
   if (beaFailures.length) need.push('pce', 'gdp');

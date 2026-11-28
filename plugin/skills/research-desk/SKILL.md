@@ -5,6 +5,15 @@ description: Take a trading idea from hypothesis to a verdict memo in The Trader
 
 # Research desk
 
+## Folders
+
+Say both paths in the first lines of the reply.
+
+- The server scores calls from `desk_snapshot.deskDir`. Write `calls.json`, `views.json`, `lessons.md`, `macro.md` and dossiers there.
+- Reports stay in the project folder `bridge/desk/reports/`.
+- When the snapshot has no `deskDir`, resolve the folder the same way the server does: `TRADER_ROOT` if it is set, otherwise this repo when `.claude/skills/trading-coach/desk` already contains `lessons.md` or `calls.json`, otherwise `CLAUDE_PLUGIN_DATA`, otherwise `~/.the-trader`. Use that legacy desk when those files exist; otherwise use `<root>/bridge/desk`.
+- If that path and `deskDir` differ, write calls and views to `deskDir` and say so.
+
 The job is to **kill bad ideas cheaply**, not to find a backtest that looks good. Output: a memo in `bridge/desk/reports/<YYYY-MM-DD>-research-<slug>.md`, plus a 5-line verdict in chat.
 
 ## Non-negotiables
