@@ -29,8 +29,8 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 | E3 | Size-dependent market impact, causal, with a participation cap | impact tests; >10% ADV refused | ✅ |
 | E4 | Limit orders fill only on trade-through; stops gap | broker tests | ✅ |
 | E5 | Historical financing: funding, FX carry and margin interest at the rate in force that day | backtest uses dated series | ✅ |
-| E6 | **Shadow-measured fills**: every paper fill can be mirrored to a real broker paper account and the gap logged | `trader route shadow` shows ≥1 mirrored fill per venue | 🟡 |
-| E7 | **Self-calibrating costs**: slippage/impact parameters fitted from the shadow log per market, with a confidence interval, and applied on request | `trader calibrate` prints fitted parameters + CI | ❌ |
+| E6 | **Shadow-measured fills**: every paper fill can be mirrored to a real broker paper account and the gap logged | `trader route shadow` shows ≥1 mirrored fill per venue | 🟡 Alpaca crypto measured (venue-mid corrected: 5.5 bp worse than its own mid on paper, n=3). OANDA FX and US stocks are wired but unmeasured until markets reopen. A paper venue is not a live venue |
+| E7 | **Self-calibrating costs**: slippage/impact parameters fitted from the shadow log per market, with a confidence interval, and applied on request | `trader calibrate` prints fitted parameters + CI | ✅ per-market bootstrap CI; applied only when n ≥ 20 and the CI excludes zero. Today: no market has enough samples, so nothing is applied |
 | E8 | Tick-level replay for crypto from free exchange trade archives (aggTrades), so intrabar order is data, not assumption | backtest `--ticks` on BTCUSDT reproduces bar OHLC exactly | ❌ |
 | E9 | Queue-position model for resting limits using real trade prints | limit fill probability depends on traded volume at the price | ❌ |
 | E10 | Order-book (L2) history for equities | — | 💰 |
@@ -44,21 +44,21 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 | R3 | Portfolio backtests on one shared account | portfolio tests | ✅ |
 | R4 | **Point-in-time universes** where free data exists (S&P 500 membership history), with members that later left the index kept in the test | `@sp500-pit` universe; a backtest in 2008 includes names removed since | ❌ |
 | R5 | Delisted-stock prices | — | 💰 (members with no free price history are listed, never silently dropped) |
-| R6 | **Forward test**: a Lab strategy runs unchanged on live data on the paper account, and its live results are compared with what the backtest predicted for the same period | `trader run <strategy>`; drift report | ❌ |
-| R7 | Factor attribution: returns explained by market, size, value, momentum (Fama–French, free) with alpha and its t-stat | `trader attribution` | ✅ FF5 + momentum, Newey–West t-stats, for the account and for backtests. Prices exclude dividends, and the report says so (a stock's alpha reads low by its dividend yield) |
+| R6 | **Forward test**: a Lab strategy runs unchanged on live data on the paper account, and its live results are compared with what the backtest predicted for the same period | `trader run <strategy>`; drift report | ✅ `trader run start`: the same `runBacktest` code drives the paper account bar by bar; `trader run drift` reports gap, tracking error and entry slippage vs the backtest of the same bars |
+| R7 | Factor attribution: returns explained by market, size, value, momentum (Fama–French, free) with alpha and its t-stat | `trader attribution` | ✅ FF5 + momentum, Newey–West t-stats, for the account and for backtests. Backtests are total return (dividends credited on the ex-date, hold reinvests); the account curve uses broker cash, so paid dividends count |
 | R8 | Multiple-testing ledger: every optimisation run is recorded and the deflation counts all trials ever run on that dataset, not just this one | trials ledger in the DB | ❌ |
 
 ## 3. Order management (pro desk)
 
 | # | Requirement | Check | Status |
 |---|---|---|---|
-| O1 | Broker order state streamed (Alpaca trade updates, OANDA transaction stream), not polled | stream reconnects; state matches broker | ❌ |
-| O2 | Reconciliation: positions and open orders compared with the broker on a schedule; breaks raised | `trader route reconcile` | ❌ |
-| O3 | Pre-route risk limits: max order notional, max position, max daily routed notional, symbol allow-list, price collar vs last quote | routed order outside a limit is refused with the reason | ❌ |
-| O4 | Kill switch: one command cancels every routed open order and blocks new ones | `trader route kill` | ❌ |
-| O5 | Immutable audit log of every routed order request and response | append-only table; `trader route audit` | ❌ |
-| O6 | Idempotent submission with client ids and lookup-before-retry | tests | 🟡 |
-| O7 | Alerts on fills, breaks, limit hits and kill — to a free channel (webhook / ntfy / Telegram) | alert delivered | ❌ |
+| O1 | Broker order state streamed (Alpaca trade updates, OANDA transaction stream), not polled | stream reconnects; state matches broker | ✅ Alpaca `trade_updates` websocket + OANDA transaction stream, heartbeat, reconnect with backoff, deduped |
+| O2 | Reconciliation: positions and open orders compared with the broker on a schedule; breaks raised | `trader route reconcile` | ✅ baseline + our streamed fills vs broker positions every 15 min; breaks alerted, fee-in-coin dust separated, orders we did not send flagged |
+| O3 | Pre-route risk limits: max order notional, max position, max daily routed notional, symbol allow-list, price collar vs last quote | routed order outside a limit is refused with the reason | ✅ allow-list, max order / position / daily USD, price collar, quote age; refusals carry the reason and are audited |
+| O4 | Kill switch: one command cancels every routed open order and blocks new ones | `trader route kill` | ✅ `trader route kill`: cancels at every venue, blocks until `rearm`; state survives restart |
+| O5 | Immutable audit log of every routed order request and response | append-only table; `trader route audit` | ✅ `route_audit` table; UPDATE/DELETE raise in SQLite triggers |
+| O6 | Idempotent submission with client ids and lookup-before-retry | tests | ✅ unique `trader-…` client ids; a timeout / network error / 5xx triggers a lookup by client id (Alpaca `by_client_order_id`, OANDA `@id`) and never a blind resubmit; a 4xx is final |
+| O7 | Alerts on fills, breaks, limit hits and kill — to a free channel (webhook / ntfy / Telegram) | alert delivered | ✅ webhook / ntfy / Telegram from env vars; fills, breaks, limit refusals, kill; repeats collapsed for 60 s |
 | O8 | TWAP / VWAP with implementation shortfall | broker tests | ✅ |
 
 ## 4. Analytics
@@ -86,7 +86,7 @@ Status: ✅ met · 🟡 partial · ❌ not yet · 💰 paid-only (out of scope b
 
 | # | Requirement | Check | Status |
 |---|---|---|---|
-| G1 | CI: typecheck + tests on every PR | GitHub Actions green | ❌ |
+| G1 | CI: typecheck + tests on every PR | GitHub Actions green | ✅ `.github/workflows/ci.yml`: typecheck, tests, build on every PR and push to main |
 | G2 | Every new module has tests; broker changes need a test that would fail without them | review rule | 🟡 |
 | G3 | Every external API is mocked in tests; no test touches the network or places an order | tests pass offline | ✅ |
 | G4 | Docs: README, coach skill and this file updated in the same PR as the feature | review rule | ✅ |

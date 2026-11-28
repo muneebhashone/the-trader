@@ -26,6 +26,7 @@ function fakeVenue() {
     positions: async () => v.pos,
     submit: async (o: any) => (v.sent.push(o), { venue: 'alpaca', env: 'paper', id: `o${v.sent.length}`, status: 'accepted', symbol: o.symbol, side: o.side, qty: o.qty, filledQty: 0 }),
     order: async () => ({}),
+    byClientId: async () => null,
     cancel: async () => {},
     openOrders: async () => v.open,
     cancelAll: async () => {
@@ -159,5 +160,43 @@ describe('OMS', () => {
     const f = oandaEvent({ type: 'ORDER_FILL', id: '9', orderID: '8', clientOrderID: 'trader-x', instrument: 'EUR_USD', units: '-1000', time: '1800000000.123', tradeOpened: { units: '-1000', price: '1.0850' } }, 'paper')!;
     expect(f).toMatchObject({ kind: 'fill', symbol: 'EURUSD', side: 'sell', qty: 1000, price: 1.085, clientId: 'trader-x' });
     expect(oandaEvent({ type: 'MARKET_ORDER_REJECT', instrument: 'EUR_USD' }, 'paper')!.kind).toBe('rejected');
+  });
+});
+
+describe('idempotent submission', () => {
+  it('a timeout after the broker accepted is recovered by client id, never resubmitted', async () => {
+    now += 86400 * 2;
+    const { router, v, oms } = setup();
+    router.lookupDelay = 1;
+    let accepted: any;
+    v.submit = async (o: any) => {
+      v.sent.push(o);
+      accepted = { venue: 'alpaca', env: 'paper', id: 'late1', status: 'filled', symbol: o.symbol, side: o.side, qty: o.qty, filledQty: o.qty, avgPrice: 200 };
+      throw new Error('The operation was aborted due to timeout');
+    };
+    v.byClientId = async (cid: string) => (accepted && v.sent[0].clientId === cid ? accepted : null);
+    const f = await router.submit({ symbol: 'AAPL', side: 'buy', qty: 1, type: 'market' });
+    expect(f.id).toBe('late1');
+    expect(v.sent).toHaveLength(1);
+    const row = oms.auditLog({ action: 'submit', limit: 1 })[0];
+    expect(row.ok).toBe(1);
+    expect(JSON.parse(row.response!).note).toMatch(/recovered by client id/);
+  });
+  it('a definite rejection (4xx) is not looked up; an order the broker never saw fails cleanly', async () => {
+    now += 86400 * 2;
+    const { router, v } = setup();
+    router.lookupDelay = 1;
+    let lookups = 0;
+    v.byClientId = async () => (lookups++, null);
+    v.submit = async () => {
+      throw Object.assign(new Error('403 insufficient buying power'), { status: 403 });
+    };
+    await expect(router.submit({ symbol: 'AAPL', side: 'buy', qty: 1, type: 'market' })).rejects.toThrow(/403/);
+    expect(lookups).toBe(0);
+    v.submit = async () => {
+      throw new Error('fetch failed');
+    };
+    await expect(router.submit({ symbol: 'AAPL', side: 'buy', qty: 1, type: 'market' })).rejects.toThrow(/fetch failed/);
+    expect(lookups).toBe(1);
   });
 });

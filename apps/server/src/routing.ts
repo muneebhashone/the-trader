@@ -57,6 +57,8 @@ export interface Venue {
   positions(): Promise<{ symbol: string; qty: number; avgPrice: number; unrealized: number }[]>;
   submit(o: VenueOrder): Promise<VenueFill>;
   order(id: string): Promise<VenueFill>;
+  /** the order carrying our client id, or null if the broker never received it */
+  byClientId(clientId: string): Promise<VenueFill | null>;
   cancel(id: string): Promise<void>;
   openOrders(): Promise<VenueOpenOrder[]>;
   /** the venue's own top of book right now */
@@ -130,9 +132,19 @@ async function http<T>(url: string, init: RequestInit & { timeoutMs?: number } =
     } catch {
       /* not json */
     }
-    throw new Error(`${r.status} ${msg}`);
+    throw Object.assign(new Error(`${r.status} ${msg}`), { status: r.status });
   }
   return (text ? JSON.parse(text) : {}) as T;
+}
+
+/**
+ * Did the request fail in a way that leaves the order's fate unknown? A 4xx is a definite rejection; a
+ * timeout, a dropped connection or a 5xx may have been accepted by the broker before the failure.
+ */
+export function ambiguousFailure(e: unknown): boolean {
+  const status = (e as { status?: number })?.status;
+  if (typeof status === 'number') return status >= 500;
+  return true;
 }
 
 /** Reject quantities a broker would silently round, and give every order a client id for reconciliation. */
@@ -218,6 +230,15 @@ export class AlpacaVenue implements Venue {
     if (o.type === 'stop') body.stop_price = String(o.stopPrice);
     const r = await http<any>(`${this.base}/v2/orders`, { method: 'POST', headers: this.headers, body: JSON.stringify(body) });
     return this.toFill(r, inst);
+  }
+  async byClientId(clientId: string): Promise<VenueFill | null> {
+    try {
+      const r = await http<any>(`${this.base}/v2/orders:by_client_order_id?client_order_id=${encodeURIComponent(clientId)}`, { headers: this.headers });
+      return this.toFill(r, resolveInstrument(fromAlpacaSymbol(r.symbol, r.asset_class)));
+    } catch (e) {
+      if ((e as { status?: number }).status === 404) return null;
+      throw e;
+    }
   }
   async order(id: string): Promise<VenueFill> {
     const r = await http<any>(`${this.base}/v2/orders/${encodeURIComponent(id)}`, { headers: this.headers });
@@ -416,6 +437,15 @@ export class OandaVenue implements Venue {
       raw: r,
     };
   }
+  async byClientId(clientId: string): Promise<VenueFill | null> {
+    try {
+      // OANDA addresses an order by its client id with an '@' prefix
+      return await this.order(`@${clientId.slice(0, 120)}`);
+    } catch (e) {
+      if ((e as { status?: number }).status === 404) return null;
+      throw e;
+    }
+  }
   async order(oid: string): Promise<VenueFill> {
     const id = await this.account();
     const r = (await http<any>(`${this.base}/v3/accounts/${id}/orders/${encodeURIComponent(oid)}`, { headers: this.headers })).order;
@@ -557,12 +587,14 @@ export interface ShadowRecord {
 export interface RouteGate {
   /** throw to refuse the order (limits, kill switch) */
   before(o: VenueOrder, v: Venue, source: 'direct' | 'shadow'): Promise<void>;
-  after(o: VenueOrder, v: Venue, source: 'direct' | 'shadow', result: { fill?: VenueFill; error?: string }): void;
+  after(o: VenueOrder, v: Venue, source: 'direct' | 'shadow', result: { fill?: VenueFill; error?: string; note?: string }): void;
 }
 
 export class Router {
   venues: Venue[] = [new AlpacaVenue(), new OandaVenue()];
   gate?: RouteGate;
+  /** tests: cap the wait between client-id lookups (ms) */
+  lookupDelay?: number;
   constructor(private store: { get: () => ShadowRecord[]; set: (r: ShadowRecord[]) => void }) {}
 
   /** every order to a broker goes through here: limits, kill switch, audit */
@@ -574,6 +606,18 @@ export class Router {
       this.gate?.after(ready, v, source, { fill });
       return fill;
     } catch (e) {
+      // Never resubmit blindly: if the broker may have accepted the order, look it up by our client id.
+      if (ambiguousFailure(e) && ready.clientId) {
+        for (const wait of [500, 2000, 5000]) {
+          await new Promise((r) => setTimeout(r, this.lookupDelay ? Math.min(wait, this.lookupDelay) : wait));
+          const found = await v.byClientId(ready.clientId).catch(() => undefined);
+          if (found) {
+            this.gate?.after(ready, v, source, { fill: found, note: `recovered by client id after: ${(e as Error).message}` });
+            return found;
+          }
+          if (found === null) break; // the broker answered: it never received the order
+        }
+      }
       this.gate?.after(ready, v, source, { error: (e as Error).message });
       throw e;
     }
