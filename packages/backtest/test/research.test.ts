@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { type Candle, normInv, seededRng } from '@trader/shared';
 import {
   datasetKey,
+  cpcv,
+  type Strategy,
   isMemberAt,
   membersAt,
   membersBetween,
@@ -91,6 +93,49 @@ describe('point-in-time membership', () => {
     expect(Math.min(...ccc.map((t) => t.openedAt))).toBeGreaterThanOrEqual(T0 + 50 * DAY);
     expect(r.warnings.join(' ')).toMatch(/Point-in-time universe/);
     expect(r.warnings.join(' ')).toMatch(/target weight\(s\) on non-members were ignored/);
+  });
+});
+
+describe('sample-scaled research eligibility', () => {
+  const slow: Strategy = {
+    name: 'slow-clock', description: 'approximately three trades per year', params: {}, warmup: () => 1,
+    onBar(ctx) { if (ctx.i % 100 === 2) ctx.buy({ notional: 0.2 }); else if (ctx.i % 100 === 50 && ctx.position) ctx.exit(); },
+  };
+  const candles = series(2000, 0.0002, 55);
+  const base = { symbol: 'BTCUSDT', tf: '1d', space: {}, config: { fast: true, financing: false } };
+  it('scales the same rule for full samples and each fold and admits a slow strategy', () => {
+    const opt = optimize(candles, slow, base);
+    const cp = cpcv(candles, slow, { ...base, groups: 4, testGroups: 1 });
+    const wf = walkForward(candles, slow, { ...base, folds: 3 });
+    expect(opt.best).not.toBeNull(); expect(cp.best).not.toBeNull(); expect(wf.anyValid).toBe(true);
+    expect(opt.selectionRule).toEqual(cp.selectionRule);
+    expect(opt.selectionRule.minTrades).toBeGreaterThanOrEqual(5);
+    expect(opt.selectionRule.minTrades).toBeLessThan(30);
+    expect(opt.selectionRule.explanation).toMatch(/not evidence of significance/);
+    expect(wf.folds.every(f => f.selectionRule.minTrades >= 5 && f.selectionRule.minTrades < opt.selectionRule.minTrades)).toBe(true);
+  });
+  it('records no trial statistics when every configuration is filtered', () => {
+    const opts = { ...base, minTrades: 10000 };
+    const opt = optimize(candles, slow, opts);
+    const cp = cpcv(candles, slow, opts);
+    const wf = walkForward(candles, slow, { ...opts, folds: 3 });
+    expect(opt.tested).toBe(1); expect(opt.trialStats.n).toBe(0); expect(opt.cumulativeTrials).toBe(0);
+    expect(opt.verdict).toMatch(/no trials.*ledger/i);
+    expect(cp.trialStats.n).toBe(0); expect(cp.cumulativeTrials).toBe(0);
+    expect(cp.headline.reasons.join(' ')).toMatch(/no trials.*ledger/i);
+    expect(wf.anyValid).toBe(false); expect(wf.trialStats!.n).toBe(0);
+    expect(wf.verdict).toMatch(/loosen/i);
+  });
+  it('distinguishes current effective configurations from ledger deflation trials and suppresses thin bands from the headline', () => {
+    const cp = cpcv(candles, slow, { ...base, minTrades: 1, groups: 4, testGroups: 1, priorTrials: { n: 100, sum: 0, sumSq: 0.01 } });
+    expect(cp.configEffectiveN).toBeCloseTo(1);
+    expect(cp.ledgerEffectiveTrials!).toBeGreaterThan(cp.configEffectiveN);
+    expect(cp.oosBandIsDistribution).toBe(false);
+    const headline = cp.headline.reasons.join(' ');
+    expect(headline).toMatch(/configEffectiveN.*correlation-adjusted/);
+    expect(headline).toMatch(/ledgerEffectiveTrials.*DSR and MinBTL/);
+    expect(headline).not.toMatch(/5–95%/);
+    expect(cp.details.oosSharpeBand).toHaveProperty('p5'); expect(cp.details.oosSharpeBand).toHaveProperty('p95');
   });
 });
 
