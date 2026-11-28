@@ -114,3 +114,26 @@ describe('hub fallback on partial history', () => {
     expect(hub.status().providers.down.ok).toBe(false);
   });
 });
+
+describe('hub: a feed that silently truncates history does not win', () => {
+  const D = 86400;
+  const from = Date.UTC(2005, 0, 3) / 1000;
+  const fakeD = (id: string, impl: () => Promise<Candle[]>): MarketDataProvider => ({ id, markets: ['forex'], nativeTfs: [86400], canServe: () => true, fetchCandles: impl, fetchQuotes: async () => [] });
+  it('falls through to the deeper feed when the preferred one starts years late', async () => {
+    const hub = hubWith(fakeD('keyed', async () => bars(2000, Date.UTC(2018, 0, 2) / 1000, D)), fakeD('deep', async () => bars(7000, from, D)));
+    const r = await hub.getCandles('EURUSD', '1d', { from, limit: 20000 });
+    expect(r.source).toBe('deep');
+    expect(r.candles[0].time).toBe(from);
+  });
+  it('keeps the late answer when nothing deeper exists (a recent listing)', async () => {
+    const hub = hubWith(fakeD('keyed', async () => bars(2000, Date.UTC(2018, 0, 2) / 1000, D)), fakeD('short', async () => bars(500, Date.UTC(2023, 0, 2) / 1000, D)));
+    const r = await hub.getCandles('EURUSD', '1d', { from, limit: 20000 });
+    expect(r.source).toBe('keyed');
+    expect(r.candles).toHaveLength(2000);
+  });
+  it('a weekend start is not "late"', async () => {
+    const sat = Date.UTC(2026, 0, 3) / 1000;
+    const hub = hubWith(fakeD('keyed', async () => bars(50, sat + 2 * D, D)), fakeD('deep', async () => bars(60, sat, D)));
+    expect((await hub.getCandles('EURUSD', '1d', { from: sat, limit: 100 })).source).toBe('keyed');
+  });
+});

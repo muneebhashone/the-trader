@@ -171,6 +171,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
       limitFill: cfg.limitFill,
       swaps: cfg.financing,
       impact: { ...DEFAULT_SETTINGS.impact!, enabled: cfg.impact },
+      calibration: opts.config?.calibration,
       defaultLeverage: { ...DEFAULT_SETTINGS.defaultLeverage, [inst.market]: leverage },
       maxLeverage: { ...DEFAULT_SETTINGS.maxLeverage, [inst.market]: Math.max(leverage, DEFAULT_SETTINGS.maxLeverage[inst.market]) },
     },
@@ -435,6 +436,17 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     }
   }
   bar = n - 1;
+  // what the strategy holds and has resting at the end, before any end-of-run close (the forward runner
+  // drives a live account from this)
+  const fp = broker.positions.get(inst.symbol);
+  const resting = [...broker.orders.values()].filter((o) => o.symbol === inst.symbol);
+  const slO = resting.find((o) => o.kind === 'sl');
+  const tpO = resting.find((o) => o.kind === 'tp');
+  const final = {
+    position: fp ? { qty: fp.qty, avgPrice: fp.avgPrice, sl: slO?.stopPrice ?? slO?.price, tp: tpO?.price ?? tpO?.stopPrice } : null,
+    orders: resting.filter((o) => o.kind !== 'sl' && o.kind !== 'tp').map((o) => ({ side: o.side, type: o.type, qty: o.qty, price: o.price, stopPrice: o.stopPrice, kind: o.kind, reduceOnly: o.reduceOnly, stopLoss: o.stopLoss, takeProfit: o.takeProfit })),
+    equity: broker.summary().equity,
+  };
   if (cfg.closeAtEnd) {
     for (const o of [...broker.orders.values()]) broker.cancelOrder(o.id, 'backtest ended');
     if (broker.positions.has(inst.symbol)) {
@@ -469,13 +481,14 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     tf: opts.tf,
     from: candles[startBar].time,
     to: candles[n - 1].time,
-    config: { ...cfg, leverage, spread, magnifier: !!magnifier, financingSource: opts.financing?.source },
+    config: { ...cfg, leverage, spread, magnifier: !!magnifier, financingSource: opts.financing?.source, calibration: opts.config?.calibration },
     metrics,
     trades: closed,
     equity,
     plots,
     signals,
     warnings,
+    final,
   };
 }
 

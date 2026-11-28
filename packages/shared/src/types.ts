@@ -284,6 +284,11 @@ export interface AccountSettings {
    * (Alpaca for US stocks/crypto, OANDA for FX/metals) and log real vs simulated fill prices.
    */
   route?: { shadow: boolean };
+  /**
+   * Extra adverse slippage per market in basis points, fitted from real broker fills (`trader calibrate`).
+   * Applied on top of the model whenever slippage is not 'off'.
+   */
+  calibration?: Partial<Record<Market, number>>;
   stopOutLevel: number; // margin level fraction, e.g. 0.5
   marginCallLevel: number; // e.g. 1.0
   defaultLeverage: Record<Market, number>;

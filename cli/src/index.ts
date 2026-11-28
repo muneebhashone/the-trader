@@ -158,6 +158,15 @@ const HELP = `the-trader CLI (coach tools)
   route status | shadow | positions [alpaca|oanda] | order SYMBOL buy|sell QTY [--limit P] --confirm
                                 Broker bridge: Alpaca (US stocks, crypto) and OANDA (FX, metals), paper /
                                 practice unless TRADER_ROUTE_LIVE=1. shadow = sim vs real fill audit.
+  route limits [--max-order-usd N ...] | kill [reason] | rearm | audit [--last N] | reconcile [--adopt]
+                                Order management: pre-route limits, kill switch (cancels every broker order),
+                                append-only audit log, position reconciliation against the broker.
+  calibrate [--apply]           Fit extra slippage per market from real broker fills (bootstrap CI); --apply
+                                sets it on paper accounts and on backtests run with --calibrated.
+  run start <strategy> <SYMBOL> <tf> [--set k=v] [--balance N] [--shadow] | list | drift <id> | stop <id>
+                                Forward test: a Lab strategy runs unchanged on live data on its own paper
+                                account; drift = live result vs the backtest of the same bars.
+  alerts [test]                 Alert channels (webhook / ntfy / Telegram) and the recent alert log.
   resets [--account A]          Reset log (blow-ups are never hidden)
   quote <SYMBOL>                Latest bid/ask (needs the app server running)
   candles <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--csv]
@@ -391,7 +400,118 @@ ${r.next}`);
         const r = await http<any>('POST', '/route/orders', { venue: flags.venue, symbol: sym.toUpperCase(), side, qty: Number(q), type: flags.limit ? 'limit' : 'market', limitPrice: flags.limit ? Number(flags.limit) : undefined });
         return out(r, () => console.log(`${r.fill.venue} (${r.fill.env}) order ${r.fill.id}: ${r.fill.status}, filled ${r.fill.filledQty}/${r.fill.qty}${r.fill.avgPrice ? ` at ${r.fill.avgPrice}` : ''}`));
       }
-      throw new Error('route status | shadow | positions [alpaca|oanda] | order SYMBOL buy|sell QTY --confirm');
+      if (sub === 'kill') {
+        const r = await http<any>('POST', '/route/kill', { reason: pos.slice(1).join(' ') || 'manual (CLI)' });
+        return out(r, () => console.log(`KILL SWITCH ENGAGED. Cancelled at the brokers: ${JSON.stringify(r.cancelled)}. Positions were not touched. Re-arm: trader route rearm`));
+      }
+      if (sub === 'rearm') {
+        const r = await http<any>('POST', '/route/rearm', {});
+        return out(r, () => console.log('Routing re-armed.'));
+      }
+      if (sub === 'limits') {
+        const patch: Record<string, unknown> = {};
+        for (const k of ['maxOrderUsd', 'maxPositionUsd', 'maxDailyUsd', 'collarBps', 'maxQuoteAgeSec']) {
+          const flag = k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+          if (flags[flag] !== undefined) patch[k] = Number(flags[flag]);
+        }
+        if (flags.allow !== undefined) patch.allow = flags.allow === true || flags.allow === '' ? [] : String(flags.allow).split(',');
+        const r = Object.keys(patch).length ? await http<any>('PUT', '/route/limits', patch) : await http<any>('GET', '/route/limits');
+        return out(r, () => {
+          console.log(`max order     $${r.maxOrderUsd}\nmax position  $${r.maxPositionUsd}\nmax per day   $${r.maxDailyUsd}\nprice collar  ${r.collarBps} bp\nquote max age ${r.maxQuoteAgeSec} s\nallow-list    ${r.allow.length ? r.allow.join(', ') : '(every symbol the venue trades)'}`);
+          console.log('\nChange with --max-order-usd N --max-position-usd N --max-daily-usd N --collar-bps N --max-quote-age-sec N --allow A,B');
+        });
+      }
+      if (sub === 'audit') {
+        const r = await http<{ rows: any[] }>('GET', `/route/audit?limit=${num(flags.last, 30)}${flags.action ? `&action=${flags.action}` : ''}`);
+        return out(r, () => {
+          for (const x of r.rows)
+            console.log(`#${String(x.id).padStart(5)} ${new Date(x.time * 1000).toISOString().slice(0, 19)} ${(x.venue ?? '—').padEnd(7)} ${x.action.padEnd(18)} ${x.ok ? 'ok ' : 'ERR'} ${(x.symbol ?? '').padEnd(9)} ${x.error ?? (x.venue_order_id ? 'order ' + x.venue_order_id : '')}`);
+          if (!r.rows.length) console.log('Audit log is empty.');
+        });
+      }
+      if (sub === 'reconcile') {
+        if (flags.adopt) {
+          const b = await http<any>('POST', '/route/baseline', {});
+          if (!flags.json) console.log(`Baseline adopted: ${JSON.stringify(b.baseline)}`);
+        }
+        const r = await http<any>('GET', '/route/reconcile');
+        return out(r, () => {
+          for (const v of r.venues) console.log(`${v.venue.padEnd(7)} ${v.env.padEnd(6)} ${v.ok ? `${v.positions} positions, ${v.openOrders} open orders` : 'ERROR ' + v.error}`);
+          if (r.breaks.length) {
+            console.log('\nBREAKS (broker ≠ baseline + our fills):');
+            for (const b of r.breaks) console.log(`  ${b.venue} ${b.symbol}: broker ${b.broker}, expected ${b.expected} (diff ${b.diff})`);
+          } else console.log('\nNo breaks: broker positions match the baseline plus our fills.');
+          if (r.dust?.length) console.log(`Fee dust (fees taken in the coin, not breaks): ${r.dust.map((b: any) => `${b.venue} ${b.symbol} ${b.diff}`).join(', ')}`);
+          if (r.foreignOrders.length) console.log(`${r.foreignOrders.length} open order(s) at the broker were not sent by us: ${r.foreignOrders.map((o: any) => `${o.venue}:${o.symbol}`).join(', ')}`);
+        });
+      }
+      if (sub === 'open-orders') {
+        const r = await http<any>('GET', `/route/open-orders?venue=${pos[1] ?? 'alpaca'}`);
+        return out(r, () => {
+          console.log(`${r.venue} (${r.env})`);
+          for (const o of r.orders) console.log(`  ${o.id}  ${o.side.padEnd(4)} ${o.qty} ${o.symbol} ${o.type}${o.price ? ' @ ' + o.price : ''}${o.clientId?.startsWith('trader-') ? '' : '  (not ours)'}`);
+          if (!r.orders.length) console.log('  no open orders');
+        });
+      }
+      throw new Error('route status | shadow | positions | open-orders | order | kill | rearm | limits | audit | reconcile [--adopt]');
+    }
+
+    case 'calibrate': {
+      const r = flags.apply ? await http<any>('POST', '/route/calibrate/apply', {}) : await http<any>('GET', '/route/calibrate');
+      const rep = flags.apply ? r.report : r;
+      return out(r, () => {
+        if (!rep.markets.length) return console.log('No matched real fills yet. Turn on shadow mode (Account → Broker bridge) or run a forward test, then come back.');
+        for (const m of rep.markets) console.log(`${m.market.padEnd(10)} n=${String(m.n).padStart(4)}  mean ${m.meanBps.toFixed(1).padStart(6)} bp  95% CI ${m.lo95.toFixed(1)}…${m.hi95.toFixed(1)}  → ${m.verdict}`);
+        console.log(flags.apply ? `\nApplied to every paper account and to backtests run with --calibrated: ${JSON.stringify(r.applied)}` : `\nCurrently applied: ${JSON.stringify(r.applied)}. Apply the fit with --apply.`);
+      });
+    }
+
+    case 'run': {
+      // trader run start <strategy> <SYMBOL> <tf> [--set k=v,...] [--balance N] [--risk 0.01] [--shadow] | list | drift <id> | stop <id> [--keep]
+      const sub = pos[0] ?? 'list';
+      if (sub === 'start') {
+        const [, strategy, sym, tf] = pos;
+        if (!strategy || !sym || !tf) throw new Error('usage: run start <strategy> <SYMBOL> <tf> [--set k=v] [--balance N] [--risk 0.01] [--shadow]');
+        const params: Record<string, number> = {};
+        if (typeof flags.set === 'string') for (const kv of flags.set.split(',')) params[kv.split('=')[0]] = Number(kv.split('=')[1]);
+        const r = await http<any>('POST', '/runs', { strategy, symbol: sym.toUpperCase(), tf, params, balance: flags.balance ? Number(flags.balance) : undefined, risk: flags.risk ? Number(flags.risk) : undefined, shadow: !!flags.shadow });
+        return out(r, () => console.log(`started ${r.run.id}: ${r.run.strategy} on ${r.run.symbol} ${r.run.tf}, paper account ${r.run.accountId}; first tradable bar opens ${new Date(r.run.startedAt * 1000).toISOString().slice(0, 16)}Z${r.run.shadow ? ', fills mirrored to the broker paper account' : ''}.`));
+      }
+      if (sub === 'list') {
+        const r = await http<{ runs: any[] }>('GET', '/runs');
+        return out(r, () => {
+          if (!r.runs.length) return console.log('No forward tests. Start one: trader run start donchian-breakout BTCUSDT 1h');
+          for (const x of r.runs) console.log(`${x.id}  ${x.status.padEnd(8)} ${x.strategy.padEnd(20)} ${x.symbol.padEnd(9)} ${x.tf.padEnd(4)} since ${new Date(x.startedAt * 1000).toISOString().slice(0, 16)}${x.lastBar ? '  last bar ' + new Date(x.lastBar * 1000).toISOString().slice(0, 16) : ''}${x.error ? '  ERROR ' + x.error : ''}`);
+        });
+      }
+      if (sub === 'drift') {
+        if (!pos[1]) throw new Error('usage: run drift <id>');
+        const r = await http<any>('GET', `/runs/${pos[1]}/drift`);
+        return out(r, () => {
+          console.log(`${r.run.strategy} on ${r.run.symbol} ${r.run.tf}: ${r.bars} bars forward`);
+          console.log(`  live ${(r.liveReturn * 100).toFixed(2)}%  vs backtest of the same bars ${(r.btReturn * 100).toFixed(2)}%  gap ${r.gap >= 0 ? '+' : ''}${r.gap.toFixed(2)} pp`);
+          console.log(`  trades live ${r.liveTrades} / backtest ${r.btTrades}, matched ${r.matched}${r.entrySlipBps !== null ? `, entries ${r.entrySlipBps.toFixed(1)} bp worse live` : ''}${r.trackingError !== null ? `, tracking error ${(r.trackingError * 100).toFixed(2)}%/yr` : ''}`);
+          console.log(`\n${r.verdict}`);
+        });
+      }
+      if (sub === 'stop') {
+        if (!pos[1]) throw new Error('usage: run stop <id> [--keep]');
+        const r = await http<any>('POST', `/runs/${pos[1]}/stop`, { flatten: !flags.keep });
+        return out(r, () => console.log(`stopped ${r.run.id}${flags.keep ? ' (position kept)' : ' and flattened'}`));
+      }
+      throw new Error('run start | list | drift <id> | stop <id>');
+    }
+
+    case 'alerts': {
+      if (pos[0] === 'test') {
+        const r = await http<any>('POST', '/alerts/test', {});
+        return out(r, () => console.log(r.sent ? `sent to ${r.sent.channels.join(', ') || 'no channel'}${r.sent.errors ? ' — errors: ' + r.sent.errors.join('; ') : ''}` : 'suppressed (same alert within 60 s)'));
+      }
+      const r = await http<any>('GET', '/alerts');
+      return out(r, () => {
+        console.log(`channels: ${r.channels.length ? r.channels.join(', ') : 'none (set TRADER_ALERT_WEBHOOK, TRADER_NTFY_TOPIC or TRADER_TELEGRAM_TOKEN + TRADER_TELEGRAM_CHAT)'}`);
+        for (const a of r.log.slice(0, 20)) console.log(`  ${new Date(a.time * 1000).toISOString().slice(0, 19)} ${a.level.padEnd(8)} ${a.title}: ${a.message.split('\n')[0].slice(0, 120)}`);
+      });
     }
 
     case 'risk': {

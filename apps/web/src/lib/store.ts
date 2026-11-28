@@ -26,7 +26,7 @@ export interface ChartConfig {
 
 export type Tool = 'cursor' | DrawingType | 'eraser';
 export type RightTab = 'trade' | 'book' | 'learn' | 'coach';
-export type BottomTab = 'positions' | 'orders' | 'history' | 'journal' | 'stats' | 'risk' | 'account';
+export type BottomTab = 'positions' | 'orders' | 'history' | 'journal' | 'stats' | 'risk' | 'runs' | 'account';
 
 export interface OrderDraft {
   side?: 'buy' | 'sell';
