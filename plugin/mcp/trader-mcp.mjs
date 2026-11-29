@@ -42197,9 +42197,22 @@ function scenarioEnvelope(report, full) {
   return envelope(endpoint, { ...report, scenarios }, { notes: ["Shows up to three largest priced and weak-fit contributions per shock. Set full: true for every position and leg."] });
 }
 var RO = { readOnlyHint: true, openWorldHint: true };
+function sameLevelHeadline(before, after) {
+  const level = before?.headline ?? after?.headline ?? "var99";
+  const v = (r) => r?.quoted?.[level] ?? r?.[level] ?? null;
+  const ok = (r) => !!r?.validated?.[level];
+  return {
+    headline: { level, before: v(before), after: v(after), validatedBefore: ok(before), validatedAfter: ok(after) },
+    headlineNote: `${level === "var99" ? "VaR99" : "VaR95"} on both sides (the level ${before?.headline ? "validated on the book now" : after?.headline ? "validated after the trade" : "quoted when neither level validates"}); ${ok(before) && ok(after) ? "it passes its backtest before and after" : `it ${ok(before) ? "passes" : "does not pass"} its backtest before and ${ok(after) ? "passes" : "does not pass"} after: read the side that fails as a diagnostic`}`,
+    validated: { before: before?.validated ?? null, after: after?.validated ?? null }
+  };
+}
 function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore(), logOrder2 = () => {
 }) {
-  const tool = (name, description, inputSchema, annotations, handler) => server2.registerTool(name, { description, inputSchema, annotations }, (args) => run(() => handler(args)));
+  const tool = (name, description, inputSchema, annotations, handler) => (
+    // strict: an argument the tool does not take (say interval instead of tf) is an error naming it, never a silent default
+    server2.registerTool(name, { description, inputSchema: external_exports.object(inputSchema).strict(), annotations }, (args) => run(() => handler(args)))
+  );
   const acctId = external_exports.string().optional().describe("Account id (default: the active account)");
   tool("alerts_list", "List persistent price alerts and their status.", {}, RO, async () => text(envelope("GET /api/price-alerts", await api.get("price-alerts"))));
   tool("alerts_set", "Set a one-shot price crossing alert.", { symbol: external_exports.string(), price: external_exports.number().positive(), direction: external_exports.enum(["up", "down"]) }, { readOnlyHint: false }, async (a) => text(envelope("POST /api/price-alerts", await api.post("price-alerts", a))));
@@ -42670,9 +42683,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
             var95: { before: before.quoted?.var95 ?? before.var95, after: after.quoted?.var95 ?? after.var95 },
             var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
             es975: { before: before.es975, after: after.es975, model: after.es975Model },
-            headline: after.headline,
-            headlineNote: after.headlineNote,
-            validated: after.validated,
+            ...sameLevelHeadline(before, after),
             worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } }
           };
         } catch (e) {
@@ -42739,9 +42750,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
               var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
               var99Hs: { before: before.var99Hs ?? before.var99, after: after.var99Hs ?? after.var99 },
               es975: { before: before.es975, after: after.es975, model: after.es975Model },
-              headline: after.headline,
-              headlineNote: after.headlineNote,
-              validated: after.validated,
+              ...sameLevelHeadline(before, after),
               worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
               worstScenarioAfter: worstScen && { name: worstScen.name, pnl: worstScen.pnlUsd ?? worstScen.pnl },
               method: after.options?.method
@@ -42790,9 +42799,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
           const [before, after] = await Promise.all([api.get("risk", { accountId }, 12e4), api.get("risk", { accountId, add: `${p.symbol}:${signed}` }, 12e4)]);
           risk = {
             model: `${after.quoted?.model ?? "HS"} (the backtest-recommended model, same as risk_book)`,
-            headline: after.headline,
-            headlineNote: after.headlineNote,
-            validated: after.validated,
+            ...sameLevelHeadline(before, after),
             var95Before: before.quoted?.var95 ?? before.var95,
             var95After: after.quoted?.var95 ?? after.var95,
             var99Before: before.quoted?.var99 ?? before.var99,

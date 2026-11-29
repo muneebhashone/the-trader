@@ -133,6 +133,8 @@ export interface CalendarEvent {
   publishedAt?: number;
   /** `effective` when `time` was read from the title or body. `publication` when no effective date was found and `time` is `publishedAt`. */
   timeIs?: 'effective' | 'publication';
+  /** date only, no published clock: `time` is 00:00 UTC of that day and the event lasts the whole day */
+  allDay?: boolean;
 }
 export interface EventCalendar { from: number; to: number; events: CalendarEvent[]; sources: string[]; coverage: { source: string; status: 'answered' | 'fallback' | 'unavailable'; detail?: string }[]; warnings: string[] }
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -441,6 +443,7 @@ export function parseTokenUnlocks(html: string): CalendarEvent[] {
     const type = /cliff|linear/i.test(typeCell) ? typeCell : '';
     events.push({
       time: day(date),
+      allDay: true,
       kind: 'token-unlock',
       title: `${ticker ?? 'Token'} unlock${type ? ` (${type})` : ''} (NinjaTools; DefiLlama emissions subset)`,
       ...(ticker ? { symbol: ticker } : {}),
@@ -596,7 +599,7 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
   const dated = (url: string) => `${url} (dated fallback, as of ${AS_OF})`;
   const taken = (kind: string, date: string) => events.some((e) => e.kind === kind && isoDay(e.time) === date);
   // FOMC, BoJ, ECB and BoE are fetched below (24h cache, dated constants only when the page fails).
-  for (const m of OPEC_MEETINGS) add({ time: day(m.date), kind: 'opec', title: `${m.title} (dated fallback)`, source: dated(OPEC_PR), asOf: AS_OF, estimated: false, importance: 'high' });
+  for (const m of OPEC_MEETINGS) add({ time: day(m.date), allDay: true, kind: 'opec', title: `${m.title} (dated fallback)`, source: dated(OPEC_PR), asOf: AS_OF, estimated: false, importance: 'high' });
   coverage.push({ source: OPEC_PR, status: 'fallback', detail: `Dated ONOMM schedule as of ${AS_OF}: 41st on 2026-06-07 (the press statement of that meeting) and 42nd on 2026-11-29 (point 8 of that statement). No clock is published, so the time is the meeting date only. JMMC is described only as every two months, so no JMMC dates are listed.` });
   if (from < day('2026-06-07') || to >= day('2026-11-30')) warnings.push('OPEC fallback does not cover the entire requested period.');
   for (const m of MSCI_REVIEWS) {
@@ -633,7 +636,7 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
     try {
       const { rows, ageMs } = await use();
       for (const m of rows) {
-        if (m.strategy) add({ time: day(m.date), kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source: FED, estimated: false, importance: 'high' });
+        if (m.strategy) add({ time: day(m.date), allDay: true, kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source: FED, estimated: false, importance: 'high' });
         else {
           add({ time: at(m.date, '1400', 'America/New_York'), kind: 'fomc', title: 'FOMC statement (second day, 14:00 America/New_York)', source: FED, estimated: false, importance: 'high' });
           add({ time: at(m.date, '1430', 'America/New_York'), kind: 'fomc', title: 'FOMC press conference (second day, 14:30 America/New_York)', source: FED, estimated: false, importance: 'high' });
@@ -645,7 +648,7 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
     } catch (e) {
       const source = (d: string) => (d >= '2027' ? 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm' : FED) + ` (dated constant, as of ${AS_OF}; 2027 tentative)`;
       for (const d of FOMC) {
-        if (FOMC_STRATEGY.has(d)) add({ time: day(d), kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source: source(d), asOf: AS_OF, estimated: false, importance: 'high' });
+        if (FOMC_STRATEGY.has(d)) add({ time: day(d), allDay: true, kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source: source(d), asOf: AS_OF, estimated: false, importance: 'high' });
         else {
           add({ time: at(d, '1400', 'America/New_York'), kind: 'fomc', title: 'FOMC statement (second day, 14:00 America/New_York)', source: source(d), asOf: AS_OF, estimated: false, importance: 'high' });
           add({ time: at(d, '1430', 'America/New_York'), kind: 'fomc', title: 'FOMC press conference (second day, 14:30 America/New_York)', source: source(d), asOf: AS_OF, estimated: false, importance: 'high' });

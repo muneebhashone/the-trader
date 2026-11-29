@@ -43,7 +43,9 @@ export interface PortfolioRisk {
     symbol: string;
     exposureUsd: number;
     weight: number; // share of gross exposure
-    volAnn: number; // the instrument's own annualised volatility
+    volAnn: number; // annualised volatility on the basis named in volBasis
+    /** what volAnn is a volatility of, and per what: for options it is not the underlying's volatility */
+    volBasis: string;
     standaloneVar95: number;
     /** share of the book's ES coming from this position (sums to 1) */
     esContribution: number;
@@ -195,6 +197,7 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
       exposureUsd: c.exposureUsd,
       weight: gross > 0 ? grossOf(c) / gross : 0,
       volAnn: s * annFactor,
+      volBasis: / options$/.test(c.symbol) ? "annualised stdev of the options' daily P&L per gross delta dollar (not the underlying's volatility)" : "annualised stdev of the position's daily P&L per dollar of exposure (the instrument's own volatility)",
       standaloneVar95: tailVar(c.pnl, 0.95),
       esContribution: tailShare,
     };

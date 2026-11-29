@@ -512,7 +512,9 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   const warm = Math.min(warmupBars(strategy, params), n - 1);
   const equity: EquityPoint[] = [];
   const startBar = Math.max(0, Math.min(cfg.tradeFrom, n - 1));
-  const holdBase = candles[startBar].close;
+  // the benchmark buys at the open of the first traded bar, the same price a signal from the warm-up fills at, so the
+  // two curves start from the same balance at the same moment (a close-based base made the strategy start ahead)
+  const holdBase = candles[startBar].open;
   // dividends: credited to the position held into the ex-date, and reinvested in the buy-and-hold benchmark
   const divs = opts.config?.dividends === false ? [] : [...(opts.dividends ?? [])].sort((a, b) => a.exTime - b.exTime);
   let divPtr = 0;
