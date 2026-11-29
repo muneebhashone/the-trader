@@ -3,7 +3,7 @@
  * months), a payoff calculator, and paper options trading on live accounts through the engine's OptionsBook.
  */
 import type { FastifyInstance } from 'fastify';
-import { deribitSettlement, estimatedNextDividend, futuresCurve, optionChain } from '@trader/data';
+import { cryptoDerivsSnapshot, deribitSettlement, estimatedNextDividend, futuresCurve, optionChain } from '@trader/data';
 import { OptionsBook, OrderError, type OptionsState } from '@trader/engine';
 import { candleFeed, type FuturesQuote, type OptionContract, type OptionQuote, buildSmile, parseLegs, parseOption, payoff, realizedVol, termSummary, volSurface } from '@trader/shared';
 import { chainPageAsked, pageChainQuotes, readChainPage } from './chain-page.ts';
@@ -202,6 +202,30 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     // Same term summary the chain returns, so ATM IV, 25Δ RR, 25Δ BF and the expected move agree.
     const term = termSummary(c.quotes, now, c.rate);
     return { root: c.root, source: c.source, spot: c.spot, term, realized: await realizedFor(c, now), ...volSurface(c.quotes, now, undefined, c.rate) };
+  });
+  // one crypto-derivatives line for the brief: funding, DVOL percentile, perp OI, and option OI from the Deribit chain
+  const derivsCache = new Map<string, { at: number; data: unknown }>();
+  app.get('/api/crypto/derivs', async (req: any) => {
+    const root = String(req.query.root ?? 'BTC').toUpperCase().replace(/USDT?$/, '');
+    const hit = derivsCache.get(root);
+    if (hit && Date.now() - hit.at < 120_000) return hit.data;
+    const snap = await cryptoDerivsSnapshot(root);
+    let options: Record<string, unknown> | undefined;
+    try {
+      const c = await chain(root);
+      const qs = c.quotes.filter((q) => q.openInterest > 0);
+      const oi = (t: 'call' | 'put') => qs.filter((q) => q.contract.type === t).reduce((a, q) => a + q.openInterest, 0);
+      const byStrike = new Map<string, number>();
+      for (const q of qs) byStrike.set(`${q.contract.strike}${q.contract.type === 'call' ? 'C' : 'P'}`, (byStrike.get(`${q.contract.strike}${q.contract.type === 'call' ? 'C' : 'P'}`) ?? 0) + q.openInterest);
+      const top = [...byStrike.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => ({ strike: k, contracts: v }));
+      options = { venue: c.source, putCallOiRatio: oi('call') > 0 ? oi('put') / oi('call') : null, callOi: oi('call'), putOi: oi('put'), topStrikesByOi: top, expiriesCovered: new Set(c.quotes.map((q) => q.contract.expiry)).size, units: 'contracts (1 coin each on Deribit)', note: 'summed over the expiries loaded (the nearest 10), not the whole board' };
+      if (snap.perpOpenInterest && c.spot) snap.perpOpenInterest.usd = snap.perpOpenInterest.coins * c.spot;
+    } catch (e) {
+      snap.unavailable.push({ piece: 'options open interest deribit', error: (e as Error).message });
+    }
+    const data = { ...snap, ...(options ? { options } : {}), note: 'funding: per interval and annualised (simple, + = longs pay); DVOL percentile over the last year of daily closes; venues named per piece' };
+    derivsCache.set(root, { at: Date.now(), data });
+    return data;
   });
   app.get('/api/futures/curve', async (req: any) => ({ root: String(req.query.root ?? 'BTC').toUpperCase(), curve: await curve(String(req.query.root ?? 'BTC')) }));
   app.post('/api/options/payoff', async (req: any) => {
