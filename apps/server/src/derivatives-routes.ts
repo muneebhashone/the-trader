@@ -11,7 +11,7 @@ import type { MarketHub } from '@trader/data';
 import type { BrokerManager } from './brokers.ts';
 import type { Bus } from './bus.ts';
 import * as repo from './repo.ts';
-import { optionsJournal } from './options-journal.ts';
+import { archiveLegacyOptionFills, optionPackagesByRun } from './options-journal.ts';
 
 type Chain = Awaited<ReturnType<typeof optionChain>>;
 
@@ -91,9 +91,11 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     if (hit) return hit;
     const broker = d.brokers.get(accountId);
     if (broker.account.mode !== 'live') throw new OrderError('Options trade on live (paper) accounts only — replay has no historical option chains.');
-    const state = repo.kvGet<OptionsState | null>(`options:${accountId}`, null) ?? {};
+    const state: Partial<OptionsState> = repo.kvGet<OptionsState | null>(`options:${accountId}`, null) ?? {};
+    archiveLegacyOptionFills(accountId, d.brokers.run(accountId), state.fills ?? []);
     const book = new OptionsBook(broker, { quote: quoteOf, spot: spotOf, settlementTwap: (c: OptionContract) => settlements.get(c.symbol), nextExDividend: (root: string) => dividends.get(root), settlement: (c: OptionContract) => (c.style === 'crypto' ? chains.get(c.root)?.data?.spot : undefined) ?? spotOf(c.underlying) }, state);
     book.on((e) => {
+      if (e.type === 'option_fill') repo.insertOptionJournalFill(accountId, d.brokers.run(accountId), e.fill);
       save(accountId);
       d.brokers.markDirty(accountId);
       d.bus.broadcast({ t: 'event', accountId, e: e.type === 'notice' ? e : { type: 'notice', level: 'info', message: describe(e) } });
@@ -131,6 +133,16 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
   };
   const timer = setInterval(() => void tick().catch(() => {}), 15_000);
   app.addHook('onClose', async () => clearInterval(timer));
+
+  const journalMarks = (accountId: string) => {
+    const book = books.get(accountId);
+    if (!book) return undefined;
+    return [...book.positions.values()].map(p => {
+      const q = quoteOf(p.symbol);
+      const canMark = (q?.mark != null && q.mark >= 0) || (q?.bid != null && q.ask != null) || !!q?.underlyingPrice || !!q?.indexPrice || !!spotOf(p.contract.underlying);
+      return { symbol: p.symbol, qty: p.qty, mark: canMark ? book.mark(p.contract) : null };
+    });
+  };
 
   const bookView = (id: string) => {
     const book = bookFor(id);
@@ -314,12 +326,9 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
      * marks and P&L, net greeks per underlying, and what options realised and paid in fees since the last reset
      * (from the cash ledger, so it is the same money the balance moved by). null when the account never traded one.
      */
-    optionsJournal: (accountId: string, since = 0, includePreviousRuns = false) => {
-      const book = bookFor(accountId);
-      const resets = repo.ledger(accountId, 5000).filter((r: any) => r.reason === 'reset');
-      const reset = includePreviousRuns ? 0 : Math.max(0, ...resets.map((r: any) => r.time));
-      const positions = [...book.positions.values()].map(p => { const q = quoteOf(p.symbol); const canMark = (q?.mark != null && q.mark >= 0) || (q?.bid != null && q.ask != null) || !!q?.underlyingPrice || !!q?.indexPrice || !!spotOf(p.contract.underlying); return { symbol: p.symbol, qty: p.qty, mark: canMark ? book.mark(p.contract) : null }; });
-      return optionsJournal(book.fills, positions, { since, reset });
+    journalMarks,
+    optionsJournal: (accountId: string, since = 0, run?: number) => {
+      return optionPackagesByRun(accountId, run, journalMarks(accountId), since);
     },
     optionsSummary: (accountId: string, since = 0) => {
       const hasState = books.has(accountId) || !!repo.kvGet<OptionsState | null>(`options:${accountId}`, null);
