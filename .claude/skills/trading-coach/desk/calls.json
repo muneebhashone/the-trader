@@ -282,5 +282,33 @@
     "status": "hit",
     "resolvedAt": "2026-11-25T15:00:00.000Z",
     "resolution": "target 3438 touched"
+  },
+  {
+    "id": 20,
+    "made": "2026-11-29T01:05:00Z",
+    "symbol": "XAUUSD",
+    "ref": 3652.86,
+    "kind": "touch",
+    "claim": "Week Nov 30-Dec 4: Friday's bounce fails, 3520 trades before 3760",
+    "prob": 0.48,
+    "target": 3520,
+    "invalidation": 3760,
+    "deadline": "2026-12-04",
+    "reasoning": "Base rate ~41% (distance-weighted barrier odds, 5d sigma ~$167 from 2.05% daily realised vol). Moved up for three named reasons: double rejection at 3685-3691 (Nov 23 and Nov 27 highs), Friday's +2.4% came on Thanksgiving-thin volume (GLD volume lowest in 90 days) and was short covering, and it rallied against rising yields (10y 4.94%, 2y 4.71%) and DXY 104 with a Dec hike ~99% priced. Target set at 3520, above the obvious 3500 stops. NFP Fri Dec 4 13:30 UTC is the swing event. [Price basis: spot XAUUSD, TradingView OANDA:XAUUSD Fri Nov 27 close 3652.86.]",
+    "status": "open"
+  },
+  {
+    "id": 21,
+    "made": "2026-11-29T01:05:00Z",
+    "symbol": "XAUUSD",
+    "ref": 3652.86,
+    "kind": "close_at",
+    "side": "below",
+    "level": 3700,
+    "claim": "Gold closes Fri Dec 4 below 3700",
+    "prob": 0.62,
+    "deadline": "2026-12-04",
+    "reasoning": "Mostly the base rate (61% with no drift, 5d sigma ~$167). Only a 1pt lean for the downtrend; daily and weekly TradingView MA ratings are 'sell'. A soft NFP is the way this misses. [Price basis: spot XAUUSD, TradingView OANDA:XAUUSD Fri Nov 27 close 3652.86.]",
+    "status": "open"
   }
 ]

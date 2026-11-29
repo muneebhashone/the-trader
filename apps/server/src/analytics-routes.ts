@@ -73,6 +73,19 @@ export function registerAnalyticsRoutes(app: any, d: Deps) {
         /* frozen IV, labelled */
       }
     }
-    return positionsStress([...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty })), add, b.summary().equity, fetch, legs, volIndex, { roll: req.query.roll === '1' || req.query.roll === 'true' });
+    const book = [...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty }));
+    const rollAsked = req.query.roll === '1' || req.query.roll === 'true';
+    const out: any = await positionsStress(book, add, b.summary().equity, fetch, legs, volIndex, { roll: rollAsked });
+    // options that expire inside a window turn a held replay into the structure's max loss in every window: show the
+    // rolled replay (re-opened at the same moneyness and tenor) next to it by default, unless roll was set either way
+    const expiresInside = (out.warnings ?? []).some((w: string) => /expire .* into a .*window/.test(w));
+    if (!rollAsked && req.query.roll === undefined && expiresInside) {
+      const rolled: any = await positionsStress(book, add, b.summary().equity, fetch, legs, volIndex, { roll: true });
+      out.rolled = {
+        note: 'the same replay with expiring options rolled at the same moneyness and original tenor (a hedge kept on through the window); the held results above settle them at expiry',
+        results: (rolled.results ?? []).map((r: any) => ({ crisis: { id: r.crisis.id, name: r.crisis.name }, pnl: r.pnl, pnlPct: r.pnlPct, worstDrawdown: r.worstDrawdown, complete: r.complete })),
+      };
+    }
+    return out;
   });
 }

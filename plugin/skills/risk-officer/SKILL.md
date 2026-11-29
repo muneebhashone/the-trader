@@ -54,3 +54,9 @@ Then, only if the trader agrees, the order goes through `exec_place` with the pr
 - each group's `worst` day.
 
 Short options with a worst day above 3% of equity get a NO-GO for adding more of the same.
+
+## Quoting the numbers (one number per concept)
+- **VaR:** quote the model `risk_book` recommends (`varModel`) and lead with `headline`: when the 95% level fails its own backtest and the 99% passes, lead with VaR99 and say the 95% is not validated (`validated`).
+- **ES:** `es975` comes from the same model as the VaR next to it (`es975Model`); `es975Hs` is plain history. Never put an HS ES next to an FHS VaR.
+- **Max loss:** `maxLossUsd` is from entry (your fills; new legs at the touch) everywhere: account, previews, packages, `risk_hedge`, rules. `maxLossFromMarkUsd` is what the book can still lose from today's marks. Quote both, labelled, when they differ; `deriv_payoff` prices at marks unless you give prices.
+- **Stress with expiring options:** when `rolled` is present, show the held and rolled replays side by side; the held one is often just the max loss.

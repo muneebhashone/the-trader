@@ -1,9 +1,9 @@
 # Gold (XAUUSD)
 
-_Last updated: 2026-11-22 PKT · Fri close 3,515_
+_Last updated: 2026-11-29 PKT · Fri close 3,652.86_
 
 ## Current view
-**Bearish trend, bounce likely first.** A relief bounce toward 3,700 is slightly more likely than a straight drop to 3,400 (55%), but I'd treat it as a bounce to sell while below 3,880 (70% no daily close above 3,880 by Dec 11).
+**Bearish, sell rallies below 3,760 into NFP (Dec 4).** Fri's +2.4% to 3,653 was thin-holiday short covering against rising yields; 3,685-3,691 capped it twice. 48%: 3,520 before 3,760 (base rate ~41%). 62%: Fri Dec 4 close below 3,700. 5-day 1-sigma move ~$167.
 Flips bullish only on: daily close > 3,880 **and** a higher low after it.
 
 ## Structure (daily)
@@ -34,6 +34,7 @@ Flips bullish only on: daily close > 3,880 **and** a higher low after it.
 - 0.01 lot (1 oz) with a 1.5×ATR stop ≈ $150 risk = 1.5% of $10k. Gold is too volatile for 1% risk at current account size unless stops are tighter on lower timeframes.
 
 ## Log
+- 2026-11-29: Fri Nov 27 +2.4% to 3,652.86 (thin, short covering, against 10y 4.94% / DXY 104). Highs 3,685/3,691 = double top. Calls #20 (3520 before 3760, 48%) and #21 (close Dec 4 < 3700, 62%) logged. Realised 5d sigma ~$167.
 - 2026-11-22: Dossier opened. Calls #1, #2 logged.
 - 2026-11-25: Bounce stalled at 3691 (Nov 23), $9 short of Call #1 target. Back to 3535, testing Fri low 3503. Day call #13 logged (#5 in the old log).
 - 2026-11-25 18:50: Core PCE 3.3% (hot). Gold 3,508 low on the print, sitting on 3,487–3,510 confluence (2025 ATH + daily lower BB + Fri low).

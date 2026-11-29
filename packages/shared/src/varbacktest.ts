@@ -121,6 +121,23 @@ export function ewmaVariance(x: number[], lambda = 0.94, seedN = 30): number[] {
 }
 
 /**
+ * Expected shortfall from the same model as a VaR: the mean loss beyond the `level` quantile of the last `window`
+ * days, each rescaled to today's EWMA volatility for FHS (as backtestVar's varNow) or as observed for HS.
+ */
+export function shortfall(pnl: number[], opts: { level?: number; window?: number; model?: 'hs' | 'fhs'; lambda?: number } = {}): number | null {
+  const level = opts.level ?? 0.975;
+  const window = Math.min(opts.window ?? 250, pnl.length);
+  if (window < 30) return null;
+  const end = pnl.length;
+  const sig = opts.model === 'fhs' ? ewmaVariance(pnl, opts.lambda).map(Math.sqrt) : [];
+  const slice = pnl.slice(end - window, end);
+  const losses = (opts.model === 'fhs' ? slice.map((x, j) => (sig[end - window + j] > 0 ? (-x / sig[end - window + j]) * sig[end] : -x)) : slice.map((x) => -x)).sort((a, b) => a - b);
+  const cut = quantile(losses, level);
+  const tail = losses.filter((x) => x >= cut - 1e-12);
+  return tail.length ? Math.max(0, tail.reduce((a, b) => a + b, 0) / tail.length) : null;
+}
+
+/**
  * Roll a VaR model over a P&L series: at each day t ≥ window, estimate VaR from the `window` days before it and
  * record whether that day's loss exceeded it.
  */

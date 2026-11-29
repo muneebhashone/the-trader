@@ -405,6 +405,19 @@ describe('options book: account rules', () => {
     expect(r.orders.map((o) => o.side)).toEqual(['buy', 'sell']);
     expect(book.positions.size).toBe(2);
   });
+  it('risk_hedge, the package preview and the rule use one max-loss basis (entry), and each also reports from marks', () => {
+    const { book, broker, set } = ruled(1);
+    set('BTC-25DEC26-52000-P', 750, 800);
+    book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    broker.account.settings.rules!.maxRiskPct = 0.03;
+    const contracts = ['BTC-25DEC26-52000-P', 'BTC-25DEC26-50000-P'].map((x) => parseOption(x)!);
+    const h = book.hedgeToRule('BTCUSDT', contracts, 10);
+    const fix = [...h.fixes, ...((h as any).wings ?? [])].find((f: any) => f.legs.length === 1 && f.legs[0].symbol === 'BTC-25DEC26-52000-P' && f.legs[0].qty === 1);
+    expect(fix).toBeTruthy();
+    const p = book.previewCombo([{ symbol: 'BTC-25DEC26-52000-P', side: 'buy', qty: 1 }]);
+    expect(p.structures![0].maxLossUsd).toBeCloseTo(fix.maxLossAfterUsd, 6);
+    expect(p.structures![0].maxLossFromMarkUsd).not.toBeUndefined();
+  });
   it('a held structure that breaches the current rules is reported (not closed)', () => {
     const { book, broker } = ruled(1);
     book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });

@@ -42489,7 +42489,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   );
   tool(
     "risk_stress",
-    "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book. `roll: true` keeps option hedges on at constant tenor (expiring legs are re-opened at the same moneyness) instead of holding them to expiry.",
+    "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book. `roll: true` keeps option hedges on at constant tenor (expiring legs are re-opened at the same moneyness) instead of holding them to expiry; when options expire inside a window and roll is not set, `rolled` carries that replay too, next to the held one.",
     { accountId: acctId, add: adds, addOptions: optAdds, roll: external_exports.boolean().optional() },
     RO,
     async ({ accountId, add, addOptions, roll }) => text(envelope("GET /api/stress", await api.get("stress", { accountId, add: addQ(add), addOptions: optQ(addOptions), roll: roll ? "1" : void 0 }, 18e4)))
@@ -42602,7 +42602,9 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
             model: `${after.quoted?.model ?? "HS"} (the backtest-recommended model, same as risk_book)`,
             var95: { before: before.quoted?.var95 ?? before.var95, after: after.quoted?.var95 ?? after.var95 },
             var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
-            es975: { before: before.es975, after: after.es975 },
+            es975: { before: before.es975, after: after.es975, model: after.es975Model },
+            headline: after.headline,
+            validated: after.validated,
             worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } }
           };
         } catch (e) {
@@ -42668,7 +42670,9 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
               var95: { before: before.quoted?.var95 ?? before.var95, after: after.quoted?.var95 ?? after.var95 },
               var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
               var99Hs: { before: before.var99Hs ?? before.var99, after: after.var99Hs ?? after.var99 },
-              es975: { before: before.es975, after: after.es975 },
+              es975: { before: before.es975, after: after.es975, model: after.es975Model },
+              headline: after.headline,
+              validated: after.validated,
               worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
               worstScenarioAfter: worstScen && { name: worstScen.name, pnl: worstScen.pnlUsd ?? worstScen.pnl },
               method: after.options?.method
