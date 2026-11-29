@@ -67,6 +67,7 @@ async function portfolio() {
     const audit = job.audit ? portfolioLookaheadAudit(data, strategy, base) : undefined;
     return { kind: 'portfolio', result: r, audit, financingSources: Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, f.source])) };
   }
+  const turnoverPrecheck = job.mode === 'portfolio-optimize' || job.mode === 'cpcv' ? turnoverCheck(runPortfolioBacktest(data, strategy, { ...base, params: {}, config: { ...base.config, fast: true } }).activity, Object.values(data).reduce((a, b) => a.length >= b.length ? a : b), 'orders') : undefined;
   const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, priorTrials: job.priorTrials, onProgress: progress };
   if (job.mode === 'cpcv') {
     const bars = Math.max(...Object.values(data).map(c => c.length));
@@ -81,13 +82,23 @@ async function portfolio() {
     addWalkForwardHeadline(result, w);
     if (result.walkForward) result.headline.reasons.push(result.walkForward.comparisonToDefault.differs ? `Embedded walk-forward differs from default: ${result.walkForward.comparisonToDefault.differences.join('; ')}.` : 'Embedded walk-forward uses the default fold setup for this grid and filters.');
     if (!w) result.warnings.push(`Default walk-forward unavailable: ${walkError ?? 'estimated work exceeds the cheap-run limit'}; run research_walkforward separately.`);
-    return { kind: 'cpcv', result };
+    if (turnoverPrecheck?.warning) { result.headline.verdict = 'inconclusive'; result.headline.reasons.unshift(turnoverPrecheck.warning); result.warnings.unshift(turnoverPrecheck.warning); }
+    return { kind: 'cpcv', result: { ...result, turnoverPrecheck } };
   }
   if (job.mode === 'portfolio-optimize') {
     const o = optimizePortfolio(data, strategy, opt);
-    return { kind: 'portfolio-optimize', result: { ...o, trials: o.trials.slice(0, 200) } };
+    return { kind: 'portfolio-optimize', result: { ...o, turnoverPrecheck, trials: o.trials.slice(0, 200) } };
   }
   return { kind: 'portfolio-walkforward', result: walkForwardPortfolio(data, strategy, { ...opt, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored }) };
+}
+
+function turnoverCheck(trades: number, candles: { time: number }[], activity = 'trades') {
+  const years = Math.max(0, (candles.at(-1)!.time - candles[0].time) / (365.25 * 86400));
+  const low = trades < 30;
+  const warning = low && !job.force ? `Untestable at this turnover: ${trades} ${activity} in ${years.toFixed(2)} years; DSR/CPCV cannot decide; lower timeframe or longer history.` : null;
+  const result = { trades, activity, years, minimumTrades: 30, flagged: !!warning, forced: !!job.force, warning };
+  if (warning) parentPort?.postMessage({ progress: { stage: 'turnover-precheck', done: 0, total: 1, message: warning } });
+  return result;
 }
 
 async function main() {
@@ -100,11 +111,12 @@ async function main() {
     const audit = job.audit ? lookaheadAudit(job.candles, strategy, base) : undefined;
     return { kind: 'backtest', result: { ...r, signals: undefined }, verdict: backtestVerdict(r), audit };
   }
+  const turnoverPrecheck = job.mode === 'optimize' || job.mode === 'cpcv' ? turnoverCheck(runBacktest(job.candles, strategy, { ...base, params: {}, config: { ...base.config, fast: true } }).metrics.trades, job.candles) : undefined;
   const progress = (d: number, t: number) => parentPort?.postMessage({ progress: { done: d, total: t } });
   const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, priorTrials: job.priorTrials, onProgress: progress };
   if (job.mode === 'optimize') {
     const o = optimize(job.candles, strategy, opt);
-    return { kind: 'optimize', result: { ...o, trials: o.trials.slice(0, 200), bestResult: o.bestResult ? { ...o.bestResult, signals: undefined } : null } };
+    return { kind: 'optimize', result: { ...o, turnoverPrecheck, trials: o.trials.slice(0, 200), bestResult: o.bestResult ? { ...o.bestResult, signals: undefined } : null } };
   }
   if (job.mode === 'cpcv') {
     const cheap = job.candles.length * Math.min(job.walkForwardMaxTrials ?? job.maxTrials ?? 200, Object.values(job.space ?? {}).reduce((n, x) => n * x.length, 1)) <= 300000;
@@ -118,7 +130,8 @@ async function main() {
     addWalkForwardHeadline(r, w);
     if (r.walkForward) r.headline.reasons.push(r.walkForward.comparisonToDefault.differs ? `Embedded walk-forward differs from default: ${r.walkForward.comparisonToDefault.differences.join('; ')}.` : 'Embedded walk-forward uses the default fold setup for this grid and filters.');
     if (!w) r.warnings.push(`Default walk-forward unavailable: ${walkError ?? 'estimated work exceeds the cheap-run limit'}; run research_walkforward separately.`);
-    return { kind: 'cpcv', result: r };
+    if (turnoverPrecheck?.warning) { r.headline.verdict = 'inconclusive'; r.headline.reasons.unshift(turnoverPrecheck.warning); r.warnings.unshift(turnoverPrecheck.warning); }
+    return { kind: 'cpcv', result: { ...r, turnoverPrecheck } };
   }
   const w = walkForward(job.candles, strategy, { ...opt, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored });
   return { kind: 'walkforward', result: w };

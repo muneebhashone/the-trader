@@ -42308,6 +42308,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
       groups: external_exports.number().int().min(3).max(12).optional().describe("cpcv: N groups (default 6)"),
       testGroups: external_exports.number().int().min(1).optional().describe("cpcv: k test groups per split (default 2)"),
       audit: external_exports.boolean().optional().describe("lookahead audit: re-run on truncated history"),
+      force: external_exports.boolean().optional().describe("allow a verdict despite the low-turnover pre-check"),
       calibrated: external_exports.boolean().optional().describe("use slippage fitted from real broker fills"),
       costMultiplier: external_exports.number().min(0).optional().describe("scale fees and slippage, for example 1.5"),
       perp: external_exports.boolean().optional().describe("crypto as the perpetual swap with real funding history"),

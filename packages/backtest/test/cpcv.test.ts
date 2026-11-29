@@ -25,6 +25,11 @@ describe('cpcv', () => {
     expect(r.pbo).not.toBeNull();
   }, 120_000);
 
+  it('does not warn about missing financing on spot crypto', () => {
+    const r = runBacktest(walk(100, 5), donchian, { symbol: 'BTCUSDT', tf: '1d', config: { financing: true } });
+    expect(r.warnings.join(' ')).not.toMatch(/No historical financing/i);
+  });
+
   it('names current effective configurations and ledger-effective trials accurately in warnings', () => {
     const r = cpcv(walk(500, 5), donchian, { symbol: 'BTCUSDT', tf: '1d', space: {}, minTrades: 0, purge: 10000, priorTrials: { n: 500, sum: 0, sumSq: 1 } });
     const warning = r.warnings.find(x => x.includes('OOS band is not a distribution'))!;
@@ -68,6 +73,9 @@ describe('cpcv', () => {
     expect(r.groups).toBe(6); expect(r.testGroups).toBe(3); expect(r.pathSharpes.length).toBeGreaterThanOrEqual(6); expect(r.purge).toBe(50);
     expect(r.purgeCapped).toBe(false); expect(r.fallbackBootstrap).toBeNull();
     expect(r.headline.reasons.join(' ')).toMatch(/layouts tried/);
+    const summary = r.headline.reasons.find(x => x.startsWith('Purge layouts tried:'))!;
+    expect(summary).toContain(`Purge layouts tried: ${r.groupsTried.length}`);
+    expect(summary).not.toContain(r.groupsTried[0].reason);
   });
   it('reports a mean of two paths when no uncapped six-path layout can fit', () => {
     const r = cpcv(walk(1200, 8), donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 1, minTrades: 0, groups: 3, testGroups: 2, purge: 100 });
