@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { type EdgeCategory, type EdgeEntry, type EdgeTier, EDGE_CATEGORIES, EDGE_TIERS } from '@trader/shared';
 import { get, put } from '../../lib/api';
 import { S } from '../../lib/store';
-import { Md } from '../learn/LearnPanel';
+import { Md } from '../Md';
 import { EdgeLive } from './EdgeLive';
 
 const CAT_LABEL = Object.fromEntries(EDGE_CATEGORIES.map((c) => [c.id, c.label])) as Record<EdgeCategory, string>;

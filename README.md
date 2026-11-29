@@ -123,11 +123,12 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - Win rate, expectancy, profit factor, drawdown and equity curve.
 - Breakdowns by symbol, setup, weekday, hour and side.
 
-**Learn**
-- 51 short hands-on lessons that check your work on the chart.
-- 12 famous market scenarios to replay.
-- A 120-term glossary.
-- Everything is unlocked.
+**Desk (home screen)**
+- The book (linear and options together, with greeks) and any rule breach, with the cheapest fixes from `risk_hedge`: preview the package and place it in one click (paper).
+- Risk: the VaR level that passed its own backtest (or "no validated VaR"), full revaluation vs delta-only for options, gap risk at ±1–3 ATR, and crisis replays held vs constant tenor.
+- Today: events in the next 14 days with calendar coverage, and the crypto derivatives line (funding, DVOL percentile, perp OI, put/call OI).
+- Desk calls with their Brier score, the latest Strategy Lab runs with deflated Sharpe and replay hashes, and the broker bridge, TCA and feed health.
+- The same endpoints the MCP tools read, so the screen shows the numbers Claude quotes. **Chart** in the top bar opens the trading screen.
 
 **Edge — the unfair-advantage library** (top bar, or `Ctrl K` → *Edge library*)
 - 65 entries on where the money actually comes from: open data nobody reads, market plumbing (order flow, dark pools, rebalances, gamma, borrow), capital and access advantages, forced flows, the professional playbooks (basis, carry, variance premium, merger and convertible arb), and the grey markets.
@@ -194,9 +195,9 @@ Open Claude Code in this folder while the app is running and ask things like:
 - “quiz me”
 - “how am I doing?”
 
-The `trading-coach` skill (`.claude/skills/trading-coach/`) reads your live state, journal and chart snapshots. It replies by drawing on your chart, grading trades in the journal, and adding missions and messages to the **Coach** tab.
+The `trading-coach` skill (`.claude/skills/trading-coach/`) reads your live state, journal and chart snapshots. It replies by grading trades in the journal and keeping the desk's views and calls.
 
-**The Desk.** The coach keeps market views and makes probabilistic calls (probability, target, invalidation, deadline) in `.claude/skills/trading-coach/desk/`. Every call is scored automatically against real candles, misses included, with a calibration (Brier) score. You can see the views and the track record under **Coach → Desk**.
+**The Desk.** The coach keeps market views and makes probabilistic calls (probability, target, invalidation, deadline) in `.claude/skills/trading-coach/desk/`. Every call is scored automatically against real candles, misses included, with a calibration (Brier) score. You can see the open calls and the track record on the **Desk** screen.
 
 The coach uses a command-line tool you can also run yourself:
 

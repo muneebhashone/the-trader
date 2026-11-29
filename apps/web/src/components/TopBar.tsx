@@ -24,6 +24,7 @@ export function TopBar({ onSearch }: { onSearch: (initial?: string) => void }) {
   const layout = useStore((s) => s.layout);
   const theme = useStore((s) => s.theme);
   const focus = useStore((s) => s.focus);
+  const view = useStore((s) => s.view);
   const replay = useStore((s) => s.replay);
   const replayChartId = useStore((s) => s.replayChartId);
   const [showInd, setShowInd] = useState(false);
@@ -50,6 +51,15 @@ export function TopBar({ onSearch }: { onSearch: (initial?: string) => void }) {
         </div>
       </div>
 
+      <div className="seg" title="Desk: book, risk, today and research on one screen. Chart: the trading screen.">
+        {(['desk', 'chart'] as const).map((v) => (
+          <button key={v} className={view === v ? 'active' : ''} onClick={() => (S().set({ view: v }), savePrefsSoon())}>
+            {v === 'desk' ? 'Desk' : 'Chart'}
+          </button>
+        ))}
+      </div>
+
+      {view === 'chart' && (<>
       {/* symbol */}
       <button
         className="flex items-center gap-3 rounded-[10px] px-2.5 py-1 text-left transition-colors hover:bg-[var(--hover)]"
@@ -153,6 +163,7 @@ export function TopBar({ onSearch }: { onSearch: (initial?: string) => void }) {
           </button>
         ))}
       </div>
+      </>)}
 
       <div className="ml-auto flex items-center gap-2">
         <Hud />
@@ -160,9 +171,9 @@ export function TopBar({ onSearch }: { onSearch: (initial?: string) => void }) {
           {Icons.search}
           <span className="kbd hidden xl:inline-flex">Ctrl K</span>
         </button>
-        <button className={`icon-btn ${focus ? 'active' : ''}`} title="Focus mode — chart only (Shift+F)" onClick={() => S().set({ focus: !focus })}>
+        {view === 'chart' && <button className={`icon-btn ${focus ? 'active' : ''}`} title="Focus mode — chart only (Shift+F)" onClick={() => S().set({ focus: !focus })}>
           {Icons.maximize}
-        </button>
+        </button>}
         <button
           className="icon-btn"
           title="Toggle light/dark"
@@ -212,7 +223,7 @@ function Hud() {
       <Divider />
       <button className="flex flex-col rounded-[9px] px-2.5 py-0.5 text-left hover:bg-[var(--hover)]" onClick={() => goTo('positions')} title="Open P&L across positions">
         <span className="eyebrow">Open P&L</span>
-        <span className={`num text-[13px] font-semibold ${h.positions ? (h.unrealized >= 0 ? 'up' : 'down') : 'faint'}`}>{h.positions ? fmtUsd(h.unrealized, true) : '—'}</span>
+        <span className={`num text-[13px] font-semibold ${h.positions || h.unrealized ? (h.unrealized >= 0 ? 'up' : 'down') : 'faint'}`}>{h.positions || h.unrealized ? fmtUsd(h.unrealized, true) : '—'}</span>
       </button>
       <Divider />
       <button
@@ -319,9 +330,6 @@ function ReplayDialog({ onClose }: { onClose: () => void }) {
         Forex, commodity & stock intraday history reaches ~2 years back (1h/4h) or ~60 days (≤30m). Daily goes back decades. Crypto works on any timeframe since 2018.
       </p>
       <div className="mt-4 flex justify-end gap-2">
-        <button className="btn" onClick={() => (S().set({ rightTab: 'learn' }), onClose())}>
-          Famous scenarios
-        </button>
         <button className="btn btn-primary" disabled={busy} onClick={go}>
           {busy ? 'Loading…' : 'Start replay'}
         </button>
