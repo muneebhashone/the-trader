@@ -128,7 +128,11 @@ export interface Strategy<P extends Params = Params> {
   onBar: (ctx: BarContext<P>) => void;
 }
 
+export type ExposureRebalance = 'none' | 'daily' | 'weekly';
+
 export interface BacktestConfig {
+  /** Perpetuals only: reset to entry exposure at the first observed open of each UTC day or ISO week. */
+  rebalance?: ExposureRebalance;
   balance?: number;
   /** default risk per trade (fraction of equity) when a stop is given and no qty: 0.01 */
   risk?: number;
@@ -136,7 +140,9 @@ export interface BacktestConfig {
   /** absolute spread override; default the instrument's typical spread */
   spread?: number;
   slippage?: 'off' | 'realistic' | 'harsh';
-  /** Scale execution fees and adverse slippage in replay. */
+  /** Frozen per-symbol public depth curves supplied by the research service. */
+  publicBooks?: Record<string, import('@trader/shared').BookCostCurve>;
+  /** Reprice non-negative fees and adverse execution on the default fill path; does not resize or refill orders. */
   costMultiplier?: number;
   /** resting limits (entries and targets): 'through' (default) needs price to trade beyond them; 'touch' fills at a touch */
   limitFill?: 'touch' | 'through';
@@ -179,10 +185,24 @@ export interface BacktestConfig {
 export interface EquityPoint {
   time: number;
   equity: number;
+  /** Equity on the frozen default execution path, present for cost-only sensitivities. */
+  referenceEquity?: number;
   /** buy-and-hold equity on the same capital */
   hold: number;
   exposure: number; // signed position notional / equity
 }
+
+export type PositionSizing =
+  | {
+      method: 'entry-orders';
+      defaultStopRiskFraction: number;
+      filledEntries: { stopRisk: number; notional: number; explicitQty: number };
+      stopRiskFractionRange: [number, number] | null;
+      notionalFractionRange: [number, number] | null;
+      peakNotionalToEquity: number;
+      note: string;
+    }
+  | { method: 'portfolio-weights'; peakNotionalToEquity: number; note: string };
 
 export interface BacktestMetrics {
   bars: number;
@@ -202,6 +222,16 @@ export interface BacktestMetrics {
   exposure: number; // fraction of bars in the market
   /** Peak absolute position notional / equity at bar closes; not an intrabar maximum. */
   maxExposure: number;
+  positionSizing?: PositionSizing;
+  executionSensitivity?: { reference: Pick<BacktestMetrics, 'sharpe' | 'sortino' | 'totalReturn' | 'calmar' | 'expectancyR' | 'expectancyUsd' | 'profitFactor' | 'maxDrawdown'>; conventionalSharpe: number; label: string };
+  perpExposure?: {
+    rebalance: ExposureRebalance;
+    maxExposureToTarget: number | null;
+    rebalanceOrders: number;
+    missedRebalances: number;
+    fundingNetUsd: number;
+    peakAbsoluteCumulativeFundingUsd: number;
+  };
   trades: number;
   winRate: number;
   profitFactor: number | null;
@@ -241,7 +271,7 @@ export interface BacktestResult {
   tf: string;
   from: number;
   to: number;
-  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread' | 'ticks' | 'queueFactor' | 'calibration' | 'calibrationEvidence'>> & { spread: number; magnifier: boolean; financingSource?: string; calibration?: BacktestConfig['calibration']; calibrationEvidence?: BacktestConfig['calibrationEvidence']; ticks?: { bars: number; prints: number; source: string; queueFactor: number | false } };
+  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread' | 'ticks' | 'queueFactor' | 'publicBooks' | 'calibration' | 'calibrationEvidence'>> & { spread: number; magnifier: boolean; financingSource?: string; calibration?: BacktestConfig['calibration']; calibrationEvidence?: BacktestConfig['calibrationEvidence']; ticks?: { bars: number; prints: number; source: string; queueFactor: number | false } };
   metrics: BacktestMetrics;
   trades: BacktestTrade[];
   equity: EquityPoint[];

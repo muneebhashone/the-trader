@@ -13,7 +13,8 @@
  *   - Equity is marked from the last real quote of every holding (stale marks are not refreshed).
  */
 import { Broker, DEFAULT_SETTINGS, OrderError } from '@trader/engine';
-import { type Account, type Candle, type Instrument, type Quote, barPath, nextFunding, resolveInstrument, tfSeconds } from '@trader/shared';
+import { type Account, type Candle, type Instrument, type Quote, barPath, nextFunding, replaySpread, resolveInstrument, tfSeconds } from '@trader/shared';
+import { COST_SENSITIVITY_NOTE, ExecutionCostSensitivity } from './cost-sensitivity.ts';
 import { computeMetrics, liquidityModel } from './engine.ts';
 import { seriesView } from './series.ts';
 import type { BacktestConfig, BacktestMetrics, BacktestTrade, EquityPoint, Indicators, ParamSpec, Params } from './types.ts';
@@ -221,6 +222,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     settings: {
       ...DEFAULT_SETTINGS,
       slippage: cfg.slippage,
+      calibration: opts.config?.calibration,
       limitFill: cfg.limitFill,
       swaps: cfg.financing,
       impact: { ...DEFAULT_SETTINGS.impact!, enabled: cfg.impact },
@@ -233,7 +235,8 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   const broker = new Broker(
     { account },
     {
-      costMultiplier: cfg.costMultiplier,
+      costMultiplier: 1,
+      replayBooks: opts.config?.publicBooks,
       instrument: (s) => insts.get(s) ?? resolveInstrument(s),
       rng: () => 0.5,
       idGen: (p) => `${p}${++seq}`,
@@ -331,7 +334,9 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   const tradeSym = new Map<string, string>();
   const closed: BacktestTrade[] = [];
   const entryAt = new Map<string, number>();
+  const executionCosts = new ExecutionCostSensitivity(cfg.costMultiplier);
   broker.on((e) => {
+    if (e.type === 'fill') executionCosts.record(e.fill, broker.usdPerQuote(insts.get(e.fill.symbol)!), broker.positions.get(e.fill.symbol));
     if (e.type === 'fill' && e.fill.kind === 'entry' && !entryAt.has(e.fill.tradeId)) entryAt.set(e.fill.tradeId, now);
     if (e.type === 'trade_closed') {
       const t = e.trade;
@@ -370,6 +375,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
       // never ask for more than free margin allows (leave room for the fee)
       const maxAdd = (broker.summary().freeMargin * levFor(inst) * 0.995) / (px * usd);
       if (Math.abs(d) > maxAdd) d = Math.sign(d) * Math.floor(maxAdd / step + 1e-9) * step;
+      if (opts.config?.publicBooks?.[s]) d = Math.sign(d) * broker.affordableReplayMarketQty(s, d > 0 ? 'buy' : 'sell', Math.abs(d), levFor(inst));
     }
     d = Number(d.toFixed(12));
     if (Math.abs(d) < inst.minQty) return;
@@ -442,10 +448,9 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     if (anchor === undefined) return nextFunding(t);
     return anchor > t ? anchor - Math.floor((anchor - t - 1) / interval) * interval : anchor + (Math.floor((t - anchor) / interval) + 1) * interval;
   };
-  const spreadOf = (i: Instrument) => opts.config?.spread ?? i.defaultSpread;
   const tick = (s: string, price: number, time: number, kind: 'open' | 'path') => {
-    const sp = spreadOf(insts.get(s)!);
     const inst = insts.get(s)!;
+    const sp = replaySpread(price, inst.defaultSpread, opts.config?.spread, opts.config?.publicBooks?.[s]);
     const units = holdUnits.get(s);
     let next = holdNextFunding.get(s);
     if (units && next !== undefined) while (next <= time) {
@@ -552,7 +557,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
         holdUnits.set(s, 0);
         const alloc = cfg.balance / symbols.length;
         holdCash.v -= alloc;
-        holdUnits.set(s, alloc / c.close);
+        holdUnits.set(s, alloc / c.open); // bought at the open, like the strategy's first fills
         const inst = insts.get(s)!;
         if (cfg.financing && inst.perp && inst.financing === 'funding') holdNextFunding.set(s, fundingAfter(inst, t + 0.99 * tfSec));
         if (cfg.financing && inst.perp && inst.financing === 'funding' && !opts.financing?.[s]) missingHoldFunding.add(s);
@@ -602,7 +607,9 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
           ws.held++;
         }
       }
-      equity.push({ time: t, equity: sm.equity, hold: pit ? (pitHold ?? cfg.balance) : hold, exposure: sm.equity > 0 ? gross / sm.equity : 0 });
+      const point = { time: t, equity: sm.equity, hold: pit ? (pitHold ?? cfg.balance) : hold, exposure: sm.equity > 0 ? gross / sm.equity : 0 };
+      executionCosts.mark(point);
+      equity.push(point);
     }
     if (opts.onProgress && ti % 500 === 0) opts.onProgress(ti, times.length);
   }
@@ -615,9 +622,16 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     }
   }
   if (broker.positions.size) broker.flatten('replay_end');
-  if (equity.length) equity[equity.length - 1].equity = broker.summary().equity;
+  if (equity.length) executionCosts.mark(equity[equity.length - 1], broker.summary().equity);
+  const reference = cfg.costMultiplier === 1 ? undefined : computeMetrics(equity.map(e => ({ ...e, equity: e.referenceEquity ?? e.equity, referenceEquity: undefined })), closed, cfg.balance, tfSec, rejected, true);
+  executionCosts.trades(closed);
+  if (cfg.costMultiplier !== 1) warnings.push(COST_SENSITIVITY_NOTE);
 
-  const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast);
+  const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast, reference);
+  metrics.positionSizing = {
+    method: 'portfolio-weights', peakNotionalToEquity: metrics.maxExposure,
+    note: 'Strategy target weights allocate notional as fractions of equity. A stop can exit a position, but weights determine its size.',
+  };
   if (metrics.trades < 30) warnings.unshift(`Only ${metrics.trades} trades — too few to separate skill from luck.`);
   const nTimes = Math.max(1, equity.length);
   const bySymbol = symbols.map((s) => {

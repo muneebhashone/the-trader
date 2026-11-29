@@ -58,7 +58,7 @@ interface Metrics {
   holdMaxDrawdown: number;
   holdSharpe: number;
   expectancyRCI: { lo: number; hi: number } | null;
-  monteCarlo: { sims: number; finalReturn: { p5: number; p50: number; p95: number }; maxDrawdown: { p50: number; p95: number }; probLoss: number; probRuin: number; ruinDrawdown: number } | null;
+  monteCarlo: import('@trader/shared').MonteCarloResult | null;
   rejectedOrders: number;
 }
 interface BtTrade {
@@ -576,16 +576,16 @@ function BacktestView({ r }: { r: Extract<Response, { kind: 'backtest' }> }) {
           {m.rejectedOrders > 0 && <Row k="Rejected orders" v={String(m.rejectedOrders)} />}
         </div>
         <div className="card p-3">
-          <div className="eyebrow mb-1">Monte Carlo — same trades, different order</div>
-          {m.monteCarlo ? (
+          <div className="eyebrow mb-1">Monte Carlo trade blocks</div>
+          {m.monteCarlo?.reliable ? (
             <>
-              <Row k="Return p5 / p50 / p95" v={`${pct(m.monteCarlo.finalReturn.p5)} / ${pct(m.monteCarlo.finalReturn.p50)} / ${pct(m.monteCarlo.finalReturn.p95)}`} />
-              <Row k="Closed-trade max DD p50 / p95" v={`${pct(m.monteCarlo.maxDrawdown.p50)} / ${pct(m.monteCarlo.maxDrawdown.p95)}`} />
+              <Row k="CAGR p5 / p50 / p95" v={`${pct(m.monteCarlo.cagr.p5)} / ${pct(m.monteCarlo.cagr.p50)} / ${pct(m.monteCarlo.cagr.p95)}`} />
+              <Row k="Closed-trade max DD p5 / p50 / p95" v={`${pct(m.monteCarlo.maxDrawdown.p5)} / ${pct(m.monteCarlo.maxDrawdown.p50)} / ${pct(m.monteCarlo.maxDrawdown.p95)}`} />
               <Row k="Chance of ending down" v={pct(m.monteCarlo.probLoss, 0)} />
               <Row k={`Chance of a ${pct(m.monteCarlo.ruinDrawdown, 0)} drawdown`} v={pct(m.monteCarlo.probRuin, 0)} />
             </>
           ) : (
-            <div className="faint">Needs at least 2 trades.</div>
+            <div className="faint">{m.monteCarlo?.note ?? 'Monte Carlo unavailable.'}</div>
           )}
           {r.audit && (
             <div className={`mt-2 ${r.audit.ok ? 'up' : 'down'}`}>

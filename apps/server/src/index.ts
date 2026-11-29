@@ -5,8 +5,8 @@ import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
-import { MarketHub, type MoverKind, deribitDvolHistory, eventCalendar, macroSnapshot, movers } from '@trader/data';
-import { OrderError } from '@trader/engine';
+import { MarketHub, type MoverKind, deribitDvolHistory, dukascopyNewYorkCloses, eventCalendar, macroSnapshot, movers } from '@trader/data';
+import { OrderError, netOptionLegs } from '@trader/engine';
 import {
   type AccountMode,
   type Drawing,
@@ -29,7 +29,7 @@ import { openDb } from './db.ts';
 import { tradingViewCredentials } from './secrets.ts';
 import { BRIDGE_DIR, DESK_DIR, SNAPSHOT_DIR, WEB_DIST, deskSourceNote, ensureDirs, resolveRequestedDesk } from './paths.ts';
 import * as repo from './repo.ts';
-import { trialsSummary } from './trials-ledger.ts';
+import { trialAudit, trialsSummary } from './trials-ledger.ts';
 import { Router, type ShadowRecord, type VenueOrder } from './routing.ts';
 import { Oms, type RouteLimits } from './oms.ts';
 import { Alerts } from './alerts.ts';
@@ -45,6 +45,7 @@ import { listRuns, loadRun } from './manifest.ts';
 import { loadEdges, loadGlossary, loadLessons, loadScenarios } from './content.ts';
 import { edgeData, presentEdge } from './edgedata.ts';
 import { BacktestService } from './backtest.ts';
+import { optionPackagesByRun, queryJournalTrades } from './options-journal.ts';
 import { registerDerivatives } from './derivatives-routes.ts';
 import { registerScenarioRoutes } from './scenario-routes.ts';
 
@@ -176,6 +177,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       from: req.query.from ? Number(req.query.from) : undefined,
       to: req.query.to ? Number(req.query.to) : undefined,
       limit: req.query.limit ? Number(req.query.limit) : 500,
+      prefer: typeof req.query.prefer === 'string' ? req.query.prefer : undefined,
     });
     return { symbol: resolveInstrument(symbol).symbol, tf, ...r };
   });
@@ -411,7 +413,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const symbols = q.symbols !== undefined ? String(q.symbols).split(',').map((s) => s.trim()).filter(Boolean) : [...brokers.get(id).positions.keys(), ...derivatives.optionUnderlyings(id)];
     const cal = await eventCalendar({ from, to, symbols });
     // an event already behind us (a notice published earlier, an expiry today that has passed) is marked, not mixed in
-    const events = cal.events.map((e: any) => (e.time < nowSec ? { ...e, past: true } : e));
+    // a date-only event (no published clock) is past only once its day is over; until then it is today, all day
+    const events = cal.events.map((e: any) => {
+      const end = e.allDay ? e.time + 86400 : e.time;
+      if (end <= nowSec) return { ...e, past: true };
+      return e.allDay && e.time <= nowSec ? { ...e, today: true, inDays: 0, note: 'date only (no published time): treated as all day today, not as past' } : e;
+    });
     const farExpiry = q.to === undefined && lastExpiry - from > 120 * 86400;
     return { ...cal, events, window: { from: new Date(from * 1000).toISOString(), to: new Date(to * 1000).toISOString(), ...(q.to === undefined && to > from + 14 * 86400 ? { note: 'extended to the last held option expiry' } : farExpiry ? { note: `a held option expires ${new Date(lastExpiry * 1000).toISOString().slice(0, 10)}, beyond the 120-day default: pass \`to\` to cover it` } : {}) } };
   });
@@ -445,12 +452,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const q = req.query;
     const accountId = acct(q.accountId);
     const run = q.run === 'all' ? undefined : q.run !== undefined ? Number(q.run) : brokers.run(accountId);
-    const trades = repo.queryTrades({ accountId: q.accountId === 'all' ? undefined : accountId, symbol: q.symbol, status: q.status, mode: q.mode, run, limit: q.limit ? Number(q.limit) : 500 });
+    const trades = queryJournalTrades({ accountId: q.accountId === 'all' ? undefined : accountId, symbol: q.symbol, status: q.status, mode: q.mode, run, limit: q.limit ? Number(q.limit) : 500, linearOnly: q.kind === 'linear' }, derivatives.journalMarks);
     const notes = repo.allNotes();
     return trades.map((t) => ({ ...t, note: notes.get(t.id) ?? null, feedback: repo.feedbackFor(t.id), snapshots: repo.snapshotsFor(t.id) }));
   });
   app.get('/api/trades/:id', async (req: any) => {
-    const t = repo.getTrade(req.params.id);
+    const linear = repo.getTrade(req.params.id);
+    const t = linear ?? repo.listAccounts(true).flatMap(a => optionPackagesByRun(a.id, undefined, derivatives.journalMarks(a.id)).packages).find(p => p.id === req.params.id);
     if (!t) throw new HttpError(404, 'trade not found');
     return { ...t, note: repo.getNote(t.id) ?? null, fills: repo.fillsForTrade(t.id), feedback: repo.feedbackFor(t.id), snapshots: repo.snapshotsFor(t.id) };
   });
@@ -459,7 +467,19 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     return repo.getNote(req.params.id);
   });
   // multiple-testing ledger: every optimisation ever run, by dataset
-  app.get('/api/trials', async () => ({ datasets: await trialsSummary() }));
+  type TrialsQuery = { explain?: string; runId?: string };
+  const researchTrials = async (req: { query: TrialsQuery }) => {
+    const explain = req.query.explain === '1';
+    if (explain && req.query.runId) {
+      try { return { audit: await trialAudit(req.query.runId) }; }
+      catch (e) { throw new HttpError(404, (e as Error).message); }
+    }
+    return { datasets: await trialsSummary(explain), ...(explain ? {
+      overlapRule: 'For a given run, only same-dataset searches covering at least half its evaluated window qualify. Pass runId for the exact inherited searches used by a recorded run. Null configurations or run ID indicate legacy records without that metadata.',
+    } : {}) };
+  };
+  app.get<{ Querystring: TrialsQuery }>('/api/trials', researchTrials);
+  app.get<{ Querystring: TrialsQuery }>('/api/research/trials', researchTrials);
   app.get('/api/stats', async (req: any) => {
     const accountId = acct(req.query.accountId);
     const b = brokers.get(accountId);
@@ -468,7 +488,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const trades = repo.queryTrades({ accountId, run, since, mode: req.query.mode });
     const notes = repo.allNotes();
     const extras = accountExtras(accountId);
-    const options = extras.options ? { ...derivatives.optionsJournal(accountId, since, req.query.run === 'all'), realized: extras.options.realizedSinceReset, fees: extras.options.feesSinceReset, fills: extras.options.fillsSinceReset, openLegs: extras.options.positions.length, unrealized: extras.options.unrealized, attribution: extras.options.attribution, ruleBreaches: extras.options.ruleBreaches } : null;
+    const options = extras.options ? { ...derivatives.optionsJournal(accountId, since, run), realized: extras.options.realizedSinceReset, fees: extras.options.feesSinceReset, fills: extras.options.fillsSinceReset, openLegs: extras.options.positions.length, unrealized: extras.options.unrealized, attribution: extras.options.attribution, ruleBreaches: extras.options.ruleBreaches } : null;
     return { accountId, asOf: new Date().toISOString(), run, options, lastReset: extras.lastReset, acrossResets: extras.acrossResets, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance, { ruleBreaches: extras.options?.ruleBreaches.length ?? 0 }), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
   });
 
@@ -485,19 +505,33 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       .filter((x) => x.symbol && Number.isFinite(x.exposureUsd));
     const positions = [...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty }));
     const proposed = await derivatives.proposedOptionLegs(b.account.id, parseOptionAdds(req.query.addOptions));
-    const legs = [...(b.account.mode === 'live' ? derivatives.optionLegs(b.account.id) : []), ...proposed.legs];
-    // crypto option IVs move with Deribit's DVOL history in the scenarios (free); others stay frozen and say so
+    // proposed legs netted against the held ones: a buy-back shows as the leg gone, not as two offsetting legs
+    const netted = netOptionLegs(b.account.mode === 'live' ? derivatives.optionLegs(b.account.id) : [], proposed.legs);
+    const legs = netted.legs;
     const volIndex: Record<string, Map<number, number>> = {};
-    const now = Math.floor(Date.now() / 1000);
-    for (const u of new Set(legs.filter((l) => l.style === 'crypto').map((l) => l.underlying))) {
-      try {
-        const m = await deribitDvolHistory(u.replace(/USDT?$/, ''), now - 520 * 86400, now);
-        if (m.size) volIndex[u] = m;
-      } catch {
-        /* frozen IV, labelled */
+    const riskWarnings: string[] = [];
+    if (b.account.mode === 'live') {
+      for (const p of derivatives.optionPositions(b.account.id)) {
+        // a held leg the proposal closes nets to zero: that is the trade working, not missing data
+        if (netted.changes.some((c) => c.symbol === p.symbol && c.closed)) continue;
+        if (!legs.some(l => l.symbol === p.symbol)) riskWarnings.push(`${p.symbol}: held option valuation inputs unavailable; omitted from option gap risk and historical VaR.`);
       }
     }
-    const raw = await bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs, volIndex);
+    for (const symbol of proposed.unpriced) riskWarnings.push(`${symbol}: proposed option could not be priced; omitted from option gap risk and historical VaR.`);
+    const now = Math.floor(Date.now() / 1000);
+    for (const u of new Set(legs.filter(l => l.style === 'crypto').map(l => l.underlying))) {
+      const currency = u.replace(/USDT?$/, '');
+      if (currency !== 'BTC' && currency !== 'ETH') continue;
+      try {
+        const m = await deribitDvolHistory(currency, now - 520 * 86400, now);
+        if (m.size) volIndex[u] = m;
+        else riskWarnings.push(`${u}: Deribit DVOL returned no daily history. Gap risk uses its labelled IV assumption.`);
+      } catch (e) {
+        riskWarnings.push(`${u}: Deribit DVOL history unavailable (${(e as Error).message}). Gap risk uses its labelled IV assumption.`);
+      }
+    }
+    const raw = await bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs, volIndex, dukascopyNewYorkCloses);
+    raw.warnings.push(...riskWarnings);
     // one VaR: var95 / var99 are the backtest-recommended model's (quoted); plain historical stays as var95Hs / var99Hs
     const out = {
       ...raw,
@@ -509,13 +543,20 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       // ES from the same model as the VaR it sits next to; plain historical ES stays as es975Hs
       es975: raw.quoted?.es975 ?? raw.es975,
       es975Hs: raw.es975,
-      es975Model: `${raw.quoted?.model ?? 'HS'} (same model as var95 / var99). ES 97.5% is calibrated to sit near VaR 99% (Basel FRTB); a little below it means the tail past 97.5% is thin, well above it means fat`,
+      es975Model: `${raw.quoted?.model ?? 'HS'} (same model as var95 / var99). ES is the mean loss in that model’s 97.5% tail`,
       validated: raw.quoted?.validated ?? null,
-      headline: raw.quoted?.headline ?? 'var95',
-      headlineNote: raw.quoted?.headline === 'var99' ? 'lead with VaR99: it passes its backtest on this book and the 95% level does not' : undefined,
-      volAnnNote: 'volAnn is the book’s annualised USD P&L volatility ÷ gross exposure, not any single asset’s realised vol',
+      headline: raw.quoted.headline,
+      headlineNote: raw.quoted.headline === null ? 'No validated VaR. The 95% and 99% estimates are diagnostics.'
+        : raw.quoted.headline === 'var99' ? 'VaR99 passed validation. VaR95 is diagnostic.' : 'VaR95 passed validation.',
+      volatility: {
+        usdAnnualized: raw.volUsd,
+        fractionOfGrossExposure: raw.grossExposure > 0 ? raw.volUsd / raw.grossExposure : null,
+        grossExposureUsd: raw.grossExposure,
+        denominator: 'Gross USD exposure (options measured in delta dollars)',
+        annualization: 'Daily P&L standard deviation × √252',
+      },
     };
-    return proposed.unpriced.length || proposed.legs.length ? { ...out, proposedOptions: { priced: proposed.legs.map((l) => l.symbol), unpriced: proposed.unpriced } } : out;
+    return proposed.unpriced.length || proposed.legs.length ? { ...out, proposedOptions: { priced: proposed.legs.map((l) => l.symbol), unpriced: proposed.unpriced, changes: netted.changes, note: 'options are shown as the book after the proposed legs, netted contract by contract; units are coins or shares (contracts × multiplier)' } } : out;
   });
 
   // drawings
@@ -579,6 +620,16 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   // backtesting (runs in a worker thread; progress is pushed over the websocket as { t: 'backtest_progress' })
   const backtests = new BacktestService(hub, (id, p) => bus.broadcast({ t: 'backtest_progress', id, ...p }));
   app.get('/api/strategies', async () => backtests.strategies());
+  const inspectResearchCosts = async (input: { symbol?: unknown; perp?: unknown; venue?: unknown }, refresh: boolean) => {
+    if (typeof input.symbol !== 'string' || !/^[A-Z0-9./_-]{1,50}$/i.test(input.symbol.trim())) throw new HttpError(400, 'a valid symbol is required');
+    const venue = input.venue;
+    if (venue !== undefined && venue !== 'binance' && venue !== 'bybit' && venue !== 'deribit') throw new HttpError(400, 'venue must be binance, bybit or deribit');
+    const perp = input.perp;
+    if (perp !== undefined && typeof perp !== 'boolean' && perp !== '1' && perp !== '0') throw new HttpError(400, 'perp must be true/false or 1/0');
+    return backtests.costs.inspect(input.symbol.trim(), perp === true || perp === '1', venue, refresh);
+  };
+  app.get('/api/research/costs', async (req: any) => inspectResearchCosts(req.query ?? {}, false));
+  app.post('/api/research/costs', async (req: any) => inspectResearchCosts(req.body ?? {}, true));
   app.post('/api/backtest', async (req: any) => {
     try {
       return await backtests.run(req.body ?? {}, req.body?.id);

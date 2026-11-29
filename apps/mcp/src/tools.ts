@@ -11,7 +11,7 @@
  * Every result is a provenance envelope (see provenance.ts).
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { isMarketOpen, lastSessionClose, resolveInstrument } from '@trader/shared';
+import { isMarketOpen, lastSessionClose, resolveInstrument, type ScenarioReport } from '@trader/shared';
 import { z } from 'zod';
 import { TraderApi, TraderHttpError, TraderOffline } from './api.ts';
 import { ConfirmStore } from './confirm.ts';
@@ -57,7 +57,7 @@ export function quoteChangeBasis(source: unknown, symbol?: string): string {
   return 'previous daily close';
 }
 
-/** Bid/ask plus session and spread flags. `closedMarket` is true outside the regular open (pre, post, or shut). `wideSpread` is an equity/ETF over 100bp or a major FX pair over 30bp. When the session is shut, `closedSince` is the last regular close and `ageSec` is omitted. */
+/** Bid/ask plus session and spread flags. `closedMarket` is true outside the regular open (pre, post, or shut). `wideSpread` is a stock/ETF on any exchange over 100bp, a major FX pair over 30bp (other FX 100bp), crypto or a commodity over 50bp, anything over 500bp. When the session is shut, `closedSince` is the last regular close and `ageSec` is omitted. */
 export function annotateQuote<T extends { symbol?: string; bid?: number; ask?: number; time?: number }>(q: T, now: number) {
   const bid = Number(q.bid);
   const ask = Number(q.ask);
@@ -70,9 +70,11 @@ export function annotateQuote<T extends { symbol?: string; bid?: number; ask?: n
     const inst = resolveInstrument(String(q.symbol ?? ''));
     session = inst.session;
     closedMarket = !isMarketOpen(inst.session, now);
-    const equity = inst.market === 'stock' && inst.session === 'us_equity';
+    // per market: any stock or ETF (US, PSX, ...) over 100bp, a major FX pair over 30bp, other FX over 100bp,
+    // crypto and commodities over 50bp, and anything over 500bp whatever it is
     const major = FX_MAJORS.has(inst.symbol);
-    wideSpread = spreadBp != null && ((equity && spreadBp > 100) || (major && spreadBp > 30));
+    const limit = inst.market === 'stock' ? 100 : inst.market === 'forex' ? (major ? 30 : 100) : inst.market === 'crypto' || inst.market === 'commodity' ? 50 : 500;
+    wideSpread = spreadBp != null && spreadBp > Math.min(limit, 500);
   } catch { /* an unreadable symbol is not a flag */ }
   const flags = { mid, spreadBp, closedMarket, wideSpread };
   if (closedMarket) {
@@ -110,6 +112,37 @@ const toUnix = (s?: string) => {
   return Math.floor(t / 1000);
 };
 
+const RESEARCH_DETAIL = ['candles', 'equity', 'plots', 'signals', 'weights', 'pathSharpes', 'oosSharpe', 'trainingActivity', 'groupsTried', 'chosen', 'activityTimes', 'trialConfigurations'];
+
+function researchEnvelope(endpoint: string, result: any, full = false, includeTrades = false) {
+  const res = result?.result;
+  const tradeCount = Array.isArray(res?.trades) ? res.trades.length : undefined;
+  return envelope(endpoint, { ...result, tradeCount }, full ? { max: Infinity } : {
+    drop: RESEARCH_DETAIL,
+    dropArrays: ['trials', ...(includeTrades ? [] : ['trades'])],
+    max: 24,
+    notes: ['Decision summary. Set full: true for all series, trials and diagnostics returned by the server.'],
+  });
+}
+
+function scenarioEnvelope(report: ScenarioReport, full: boolean) {
+  const endpoint = 'POST /api/risk/scenarios';
+  if (full) return envelope(endpoint, report, { max: Infinity });
+  const scenarios = report.scenarios.map(({ positions = [], ...scenario }) => {
+    const ranked = positions.filter(p => p.pnl !== null).sort((a, b) => Math.abs(b.pnl!) - Math.abs(a.pnl!));
+    const brief = ({ symbol, underlying, method, betaQuality, pnl, r2, ivShift, beta, factorMoves, rateSpreadBasis, rateSpreadChanges, alignment, warning }: ScenarioReport['scenarios'][number]['positions'][number]) =>
+      ({ symbol, underlying, method, betaQuality, pnl, r2, ivShift, beta, factorMoves, rateSpreadBasis, rateSpreadChanges, alignment, warning });
+    return {
+      ...scenario,
+      positionCount: positions.length,
+      largestContributors: ranked.slice(0, 3).map(brief),
+      largestWeakContributors: ranked.filter(p => p.betaQuality === 'weak').slice(0, 3).map(brief),
+      unmapped: positions.filter(p => p.pnl === null).map(p => p.symbol),
+    };
+  });
+  return envelope(endpoint, { ...report, scenarios }, { notes: ['Shows up to three largest priced and weak-fit contributions per shock. Set full: true for every position and leg.'] });
+}
+
 const RO = { readOnlyHint: true, openWorldHint: true } as const;
 
 export interface PendingExec {
@@ -117,9 +150,25 @@ export interface PendingExec {
   body: Record<string, unknown>;
 }
 
+/**
+ * One VaR level for both sides of a preview, so before and after compare like for like: the level validated on the
+ * book as it is now, else the one validated after the trade, else 99%. Each side says whether that level passed.
+ */
+export function sameLevelHeadline(before: any, after: any) {
+  const level: 'var95' | 'var99' = before?.headline ?? after?.headline ?? 'var99';
+  const v = (r: any) => r?.quoted?.[level] ?? r?.[level] ?? null;
+  const ok = (r: any) => !!r?.validated?.[level];
+  return {
+    headline: { level, before: v(before), after: v(after), validatedBefore: ok(before), validatedAfter: ok(after) },
+    headlineNote: `${level === 'var99' ? 'VaR99' : 'VaR95'} on both sides (the level ${before?.headline ? 'validated on the book now' : after?.headline ? 'validated after the trade' : 'quoted when neither level validates'}); ${ok(before) && ok(after) ? 'it passes its backtest before and after' : `it ${ok(before) ? 'passes' : 'does not pass'} its backtest before and ${ok(after) ? 'passes' : 'does not pass'} after: read the side that fails as a diagnostic`}`,
+    validated: { before: before?.validated ?? null, after: after?.validated ?? null },
+  };
+}
+
 export function registerTools(server: McpServer, api = new TraderApi(), store = new ConfirmStore<PendingExec>(), logOrder: (e: Record<string, unknown>) => void = () => {}) {
   const tool = (name: string, description: string, inputSchema: Record<string, any>, annotations: Record<string, unknown>, handler: (args: any) => Promise<Result>) =>
-    server.registerTool(name, { description, inputSchema: inputSchema as any, annotations }, (args: any) => run(() => handler(args)) as any);
+    // strict: an argument the tool does not take (say interval instead of tf) is an error naming it, never a silent default
+    server.registerTool(name, { description, inputSchema: z.object(inputSchema).strict() as any, annotations }, (args: any) => run(() => handler(args)) as any);
 
   const acctId = z.string().optional().describe('Account id (default: the active account)');
 
@@ -128,7 +177,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   tool('alerts_delete', 'Delete a price alert.', { id: z.string() }, { readOnlyHint: false }, async ({ id }) => text(envelope('DELETE /api/price-alerts', await api.del(`price-alerts/${encodeURIComponent(id)}`))));
 
   // ------------------------------------------------------------------ account / market
-  tool('market_events', 'Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends, Deribit crypto expiries, Deribit public announcements (listing, delisting, maintenance, settlement), NinjaTools token unlocks (a DefiLlama subset; no key) and dated index rebalances (MSCI, FTSE Russell GEIS 2026, and the one verified S&P date). Defaults to the active book and next 14 days. Each event has iso (UTC), local (wall clock in its own timezone, e.g. 2026-12-09 14:00 America/New_York) and inDays. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Index rebalances are stamped 16:00 America/New_York as a cash-close convention. FOMC, ECB, BoJ and BoE come from the live official page when coverage is answered and from the dated constants when it is fallback. A FRED last-good release is answered and carries its age. A Deribit announcement is timed at the effective date in the title or body when one is given (publishedAt stays the publication); otherwise time is the publication. Check coverage, asOf, estimated and warnings.', { from: z.string().optional().describe('YYYY-MM-DD or unix seconds'), to: z.string().optional(), symbols: z.array(z.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
+  tool('market_events', 'Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, JOLTS, GDP/PCE, ISM PMI and announced Treasury auctions), earnings, projected dividends, Deribit crypto expiries, Deribit public announcements (listing, delisting, maintenance, settlement), NinjaTools token unlocks (a DefiLlama subset; no key) and dated index rebalances (MSCI, FTSE Russell GEIS 2026, and the one verified S&P date). Defaults to the active book and next 14 days. Each event has iso (UTC), local (wall clock in its own timezone, e.g. 2026-12-09 14:00 America/New_York) and inDays. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Index rebalances are stamped 16:00 America/New_York as a cash-close convention. FOMC, ECB, BoJ and BoE come from the live official page when coverage is answered and from the dated constants when it is fallback. A FRED last-good release is answered and carries its age. A Deribit announcement is timed at the effective date in the title or body when one is given (publishedAt stays the publication); otherwise time is the publication. Check coverage, asOf, estimated and warnings.', { from: z.string().optional().describe('YYYY-MM-DD or unix seconds'), to: z.string().optional(), symbols: z.array(z.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
     const result = await api.get('events', { from, to, symbols: symbols ? symbols.join(',') || ',' : undefined, accountId });
     return text(envelope('GET /api/events', result));
   });
@@ -162,7 +211,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
 
   tool(
     'market_quotes',
-    'Live bid/ask quotes with source, spread in bp and age in seconds. closedMarket is set when that instrument\'s session is not in its regular open (pre-market, after-hours, or shut). When it is set, closedSince is the last regular-session close and ageSec is omitted. wideSpread is set when an equity or ETF spread is over 100bp, or a major FX pair (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD) is over 30bp. Either flag means the quote is not a tradable price. Omit symbols for every streamed symbol.',
+    'Live bid/ask quotes with source, spread in bp, changePct in percent (changeUnit, changeBasis) and age in seconds. closedMarket is set when that instrument\'s session is not in its regular open (pre-market, after-hours, or shut). When it is set, closedSince is the last regular-session close and ageSec is omitted. wideSpread is set when an equity or ETF spread is over 100bp, or a major FX pair (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD) is over 30bp. Either flag means the quote is not a tradable price. Omit symbols for every streamed symbol.',
     { symbols: z.array(z.string()).optional().describe('e.g. ["BTCUSDT","EURUSD","SPY","XAUUSD"]') },
     RO,
     async ({ symbols }) => {
@@ -171,7 +220,8 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       const now = Date.now() / 1000;
       const rows = all
         .filter((q) => !want || want.includes(q.symbol))
-        .map((q) => annotateQuote(q, now));
+        // changePct in percent, as market_scan and market_macro give it (the server's quote carries a fraction)
+        .map((q) => ({ ...annotateQuote(q, now), ...(q.changePct != null ? { changePct: percentFromFraction(q.changePct), changeUnit: 'percent', changeBasis: quoteChangeBasis(q.source, q.symbol) } : {}) }));
       const missing = want?.filter((s: string) => !rows.some((r) => r.symbol === s)) ?? [];
       return text(envelope('GET /api/quotes', rows, { notes: missing.length ? [`Not streaming yet: ${missing.join(', ')}. Use market_bars or add them to the watchlist.`] : undefined }));
     },
@@ -179,17 +229,18 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
 
   tool(
     'market_bars',
-    'OHLCV candles for any symbol and timeframe (1m…1M, or custom like 2h/3d), with a summary (change, range, ATR14). Bars are [time, open, high, low, close, volume].',
+    'OHLCV candles for any symbol and timeframe (1m…1M, or custom like 2h/3d), with the reference venue, transport, any venue failover, and a summary (change, range, ATR14). Bars are [time, open, high, low, close, volume].',
     {
       symbol: z.string(),
       tf: z.string().default('1h'),
       limit: z.number().int().min(10).max(1500).default(200),
       from: z.string().optional().describe('YYYY-MM-DD or unix seconds'),
       to: z.string().optional(),
+      prefer: z.string().optional().describe('Preferred reference venue, e.g. binance or bybit'),
     },
     RO,
-    async ({ symbol, tf, limit, from, to }) => {
-      const r = await api.get('candles', { symbol, tf, limit, from: toUnix(from), to: toUnix(to) });
+    async ({ symbol, tf, limit, from, to, prefer }) => {
+      const r = await api.get('candles', { symbol, tf, limit, from: toUnix(from), to: toUnix(to), prefer });
       const c: any[] = r.candles ?? [];
       const last = c.at(-1);
       let atr = 0;
@@ -207,7 +258,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
             atr14: n > 0 ? atr / n : null,
           }
         : null;
-      return text(envelope('GET /api/candles', { symbol: r.symbol, tf, source: r.source, summary, bars: c.map((x) => [x.time, x.open, x.high, x.low, x.close, x.volume]) }, { max: 1500 }));
+      return text(envelope('GET /api/candles', { symbol: r.symbol, tf, source: r.source, venue: r.venue, transport: r.transport, failover: r.failover, summary, bars: c.map((x) => [x.time, x.open, x.high, x.low, x.close, x.volume]) }, { max: 1500 }));
     },
   );
 
@@ -226,6 +277,9 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
           changeBasis: quoteChangeBasis(q.source, q.symbol),
           spreadBp: ann.spreadBp,
           source: q.source ?? null,
+          venue: q.venue ?? null,
+          transport: q.transport ?? null,
+          failover: q.failover,
           synthSpread: q.synthSpread ?? null,
           delayedSec: q.delayedSec ?? null,
           time: q.time ?? null,
@@ -246,17 +300,19 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     text(envelope('GET /api/instrument', await api.get(`instrument/${encodeURIComponent(symbol)}`))),
   );
 
-  tool('market_feeds', 'Feed health: which providers are up, the active crypto stream, TradingView connection and data age. Check this before trusting a quiet market.', {}, RO, async () => text(envelope('GET /api/health', await api.get('health'))));
+  tool('market_feeds', 'Feed health: REST availability and stream state are separate. Binance REST can still serve bars while its stream is silent. Quotes on a fallback venue carry that venue and transport. Check this before trusting a quiet market.', {}, RO, async () => text(envelope('GET /api/health', await api.get('health'))));
 
   tool('market_technicals', "TradingView's technical rating summary for a symbol (oscillators, moving averages). A crowd signal, not an edge.", { symbol: z.string() }, RO, async ({ symbol }) =>
     text(envelope('GET /api/tv/technicals', await api.get(`tv/technicals/${encodeURIComponent(symbol)}`))),
   );
 
-  tool('market_macro', 'The macro board: indices, yields, dollar, volatility, commodities, from TradingView. changePct is percent (changeUnit) versus the previous daily close (changeBasis: TradingView session). The row unit is the level, not the change. Rows older than 15 minutes carry closedSince (their market is shut or the feed is behind): never quote those as live.', {}, RO, async () => {
+  tool('market_macro', 'The macro board: indices, yields, dollar, volatility, commodities, from TradingView. Yield changes are changeBps in basis points. Price changes are changePct in percent. Both compare to the previous daily close (TradingView session). The row unit is the level, not the change. Rows older than 15 minutes carry closedSince (their market is shut or the feed is behind): never quote those as live.', {}, RO, async () => {
     const m = await api.get('tv/macro');
     const now = Date.now() / 1000;
     const rows = (m.rows ?? []).map((r: any) => {
-      const row = { ...r, changePct: percentFromFraction(r.changePct), changeUnit: 'percent', changeBasis: MACRO_CHANGE_BASIS };
+      const row = r.key === 'US10Y' || r.key === 'US02Y'
+        ? { ...r, changePct: undefined, changeBps: r.changeBps ?? (Number.isFinite(r.last) && Number.isFinite(r.prevClose) ? Number(((r.last - r.prevClose) * 100).toFixed(8)) : null), changeUnit: 'basis points', changeBasis: MACRO_CHANGE_BASIS }
+        : { ...r, changePct: percentFromFraction(r.changePct), changeUnit: 'percent', changeBasis: MACRO_CHANGE_BASIS };
       return typeof r.ageSec === 'number' && r.ageSec > 900 ? { ...row, closedSince: new Date((now - r.ageSec) * 1000).toISOString(), live: false } : { ...row, live: typeof r.ageSec === 'number' };
     });
     const old = rows.filter((r: any) => r.live === false).map((r: any) => r.key);
@@ -288,7 +344,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   // ------------------------------------------------------------------ derivatives
   tool(
     'deriv_chain',
-    'Option chain for one expiry. Defaults to strikes within ±25% of spot, compact fields (strike, type, bid, ask, mark, markIv, delta, oi), and one page with total. Set fields to "full" for every quote field, pct to 0 for every strike. Deribit for BTC/ETH/SOL/XRP; Yahoo (delayed) for US stocks/ETFs. Smile points with suspect: true (and a reason) are left out of ATM, 25Δ RR/BF and the expected move; smile.excluded counts them. realized carries RV10/RV20/RV60, Parkinson RV20, ATM 30d IV and IV−RV, with the daily bars source, as-of and annualization (365 crypto, 252 equity).',
+    'Option chain for one expiry. Defaults to strikes within ±25% of spot, compact fields (strike, type, bid, ask, mark, markIv, delta, oi), and one page with total. Set fields to "full" for every quote field, pct to 0 for every strike. Deribit for BTC/ETH/SOL/XRP; Yahoo (delayed) for US stocks/ETFs. Smile points with suspect: true (and a reason) are left out of ATM, 25Δ RR/BF and the expected move; smile.excluded counts them. realized carries RV10/RV20/RV60, Parkinson RV20, ATM 30d IV and IV−RV, with the daily bars venue, source, transport, as-of and annualization (365 crypto, 252 equity).',
     {
       root: z.string().describe('BTC, ETH, SPY, AAPL…'),
       expiry: z.string().optional().describe('YYYY-MM-DD; default the first expiry > 7 days'),
@@ -301,7 +357,14 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     async ({ root, expiry, pct = 25, page = 1, limit = 40, fields = 'compact' }) =>
       text(envelope('GET /api/options/chain', await api.get('options/chain', { root, expiry, pct, page, limit, fields }), { max: 200 })),
   );
-  tool('deriv_surface', 'Smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure and the vol surface. Each expiry has excluded: suspect smile points left out of those numbers. realized is RV10/RV20/RV60 (close-to-close), Parkinson RV20, ATM 30-day IV and IV−RV (atm30 minus rv20), with the daily bars source, as-of and annualization.', { root: z.string() }, RO, async ({ root }) =>
+  tool(
+    'market_crypto_derivs',
+    'Crypto derivatives in one line for the brief: perp funding now (Bybit, OKX; per interval and annualised, + = longs pay) and its 30-day mean and percentile, Deribit DVOL level with its 1-year percentile and 7-day change, Bybit perp open interest (coins, USD, 7-day change), and Deribit option open interest (put/call ratio, top strikes). Each piece names its venue and time; a piece that failed is listed in unavailable.',
+    { root: z.string().optional().describe('BTC (default) or ETH; SOL/XRP have funding and OI but no DVOL') },
+    RO,
+    async ({ root }) => text(envelope('GET /api/crypto/derivs', await api.get('crypto/derivs', { root }, 60_000))),
+  );
+  tool('deriv_surface', 'Smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure and the vol surface. Each expiry has excluded for suspect strikes and qualityWarnings for negative butterflies or total-variance drops. Calendar-flagged ATM rows and affected surface cells are suppressed. realized is RV10/RV20/RV60 (close-to-close), Parkinson RV20, ATM 30-day IV and IV−RV (atm30 minus rv20), with the daily bars venue, source, transport, as-of and annualization.', { root: z.string() }, RO, async ({ root }) =>
     text(envelope('GET /api/options/surface', await api.get('options/surface', { root }), { max: 80 })),
   );
   tool('deriv_curve', 'Futures term structure with basis and annualised carry (Deribit futures/perp; CME-style contract months for CL, NG, GC, ES, ZN, 6E…).', { root: z.string() }, RO, async ({ root }) =>
@@ -310,17 +373,35 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   tool(
     'deriv_payoff',
     'Payoff and greeks of a multi-leg structure at expiry and on a chosen date (`greeks` are as of now; with `days`, the curve and `greeksAtHorizon` are at that date). greeks.value is the structure\'s current mark in USD. greeks.pnl is that mark minus the entry premium, in USD. greeks.valuePerUnit is each leg\'s model price per share or coin, before the contract multiplier. Legs like "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C, long 0.5 BTCUSDT".',
-    { legs: z.string(), iv: z.number().optional().describe('override IV (fraction)'), days: z.number().optional().describe('evaluate N days from now'), range: z.number().optional().describe('price range ± fraction'), spot: z.number().optional() },
+    { legs: z.string(), iv: z.number().optional().describe('override IV (fraction)'), days: z.number().optional().describe('evaluate N days from now'), range: z.number().optional().describe('price range ± fraction'), spot: z.number().optional(), full: z.boolean().optional().describe('return all 160 curve points instead of ~25') },
     RO,
-    async (a) => text(envelope('POST /api/options/payoff', await api.post('options/payoff', a), { max: 150 })),
+    async ({ full, ...a }) => {
+      const r = await api.post('options/payoff', a);
+      // ~25 curve points by default, always keeping the ends, the strikes and the breakevens (the kinks a reader needs)
+      if (!full && Array.isArray(r.points) && r.points.length > 30) {
+        const keep = new Set<number>([0, r.points.length - 1]);
+        const step = Math.ceil(r.points.length / 24);
+        for (let i = 0; i < r.points.length; i += step) keep.add(i);
+        const marks = [...(r.breakevens ?? []), ...(r.legs ?? []).map((l: any) => l.contract?.strike).filter((x: any) => Number.isFinite(x))];
+        for (const m of marks) {
+          let best = 0;
+          for (let i = 1; i < r.points.length; i++) if (Math.abs(r.points[i].price - m) < Math.abs(r.points[best].price - m)) best = i;
+          keep.add(best);
+        }
+        const n = r.points.length;
+        r.points = [...keep].sort((x, y) => x - y).map((i) => r.points[i]);
+        r.pointsNote = `${r.points.length} of ${n} curve points (ends, strikes, breakevens and an even grid); pass full: true for all`;
+      }
+      return text(envelope('POST /api/options/payoff', r, { max: 150 }));
+    },
   );
   tool(
     'risk_hedge',
-    'When the options book breaches the account rules (max loss at expiry above the per-trade limit, or unlimited loss with stops required): the cheapest one- or two-leg trades on the same expiry that bring it inside, from the live chain at the touch with fees, ranked by cash out, with max loss and % of equity after; closeAll (cost of closing it), closest (partial fixes ranked by the loss they remove at expiry with the underlying 30% lower, per dollar) and wings (protective strikes on each short leg, same ranking), each with its worst crisis replay before and after. Preview the chosen fix as one package with exec_combo_preview.',
-    { accountId: acctId, top: z.number().int().min(1).max(10).optional() },
+    'When the options book breaches the account rules (max loss at expiry above the per-trade limit, or unlimited loss with stops required): the cheapest trades on the same expiry that bring it inside (single legs, pairs, three-leg combinations and rolls of a short leg: buy it back and sell another strike), each with delta before/after and viewChange when it flips the book’s direction or keeps under a quarter of it (those rank last); minDelta / maxDelta keep only fixes inside the trader’s view, from the live chain at the touch with fees, ranked by cash out, with max loss and % of equity after; closeAll (cost of closing it), closest (partial fixes ranked by the loss they remove at expiry with the underlying 30% lower, per dollar) and wings (protective strikes on each short leg, same ranking), each with its worst crisis replay before and after. Preview the chosen fix as one package with exec_combo_preview.',
+    { accountId: acctId, top: z.number().int().min(1).max(10).optional(), minDelta: z.number().optional().describe('keep the view: leave out fixes whose delta after (in coins/shares) is below this, e.g. 0.3'), maxDelta: z.number().optional() },
     RO,
-    async ({ accountId, top }) => {
-      const h = await api.get('options/hedge', { accountId, top }, 120_000);
+    async ({ accountId, top, minDelta, maxDelta }) => {
+      const h = await api.get('options/hedge', { accountId, top, minDelta, maxDelta }, 120_000);
       // the tail each suggestion leaves: worst complete crisis replay with its legs added (same engine as risk_stress)
       const worst = (s: any) => (s?.results ?? []).filter((r: any) => r.complete !== false && r.pnl != null).reduce((w: any, r: any) => (!w || r.pnl < w.pnl ? r : w), null);
       try {
@@ -366,8 +447,8 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     [
       'Run the Strategy Lab. Every fill goes through the same broker as the paper account (spread, fees, slippage, impact, financing at the historical rate), orders fill at the next bar open, and optimise/walk-forward deflate the winner against every trial ever run on that data.',
       'mode: backtest | optimize | walkforward | cpcv | portfolio | portfolio-optimize | portfolio-walkforward. `cpcv` accepts `symbol` or a portfolio `universe`; other single-symbol modes need `symbol` and portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
-      '`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5–95% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Quote warmup bars, fundingCoverage when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `runOnlyDeflatedSharpe`, `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.',
-      'Report the deflated / out-of-sample numbers, not the in-sample best. Long equity curves are downsampled.',
+      '`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5–95% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit | no-edge (single config). Lead with requested versus evaluated dates and coverage; under 90% is inconclusive. A costMultiplier run holds the default fills, quantities and configuration selection fixed; changing only it adds no trials. Treat full-sample results as in-sample. For plain backtests cite alpha versus buy-and-hold and its t-stat for the verdict. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report fallbackAlpha when present (beta-matched hold, raw and effective-N adjusted p-values), fallbackAlphaFamily for Holm across reported tests, walkForwardBootstrap for thin CPCV, preRegistered.declaredOnly alongside the desk-ledger DSR for declared configs, and loadedStrategiesOnly DSR when requested. Report `positionSizing`, warmup bars, fundingCoverage and perpExposure when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.',
+      'Quote the per-symbol execution cost source in costs. Applied route calibration takes priority, then public depth, then the static model. Defaults to a decision summary. Set full: true for all server detail including equity curves.',
     ].join(' '),
     {
       mode: z.enum(['backtest', 'optimize', 'walkforward', 'cpcv', 'portfolio', 'portfolio-optimize', 'portfolio-walkforward']).default('backtest'),
@@ -385,9 +466,15 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       testGroups: z.number().int().min(1).optional().describe('cpcv: k test groups per split (default 2)'),
       audit: z.boolean().optional().describe('lookahead audit: re-run on truncated history'),
       force: z.boolean().optional().describe('allow a verdict despite the low-turnover pre-check'),
-      calibrated: z.boolean().optional().describe('use slippage fitted from real broker fills'),
-      costMultiplier: z.number().min(0).optional().describe('scale fees and slippage, for example 1.5'),
+      calibrated: z.boolean().optional().describe('use applied route calibration when available (default true)'),
+      costMultiplier: z.number().min(0).optional().describe('reprice fees and adverse fills on the same default path, for example 1.5'),
       perp: z.boolean().optional().describe('crypto as the perpetual swap with real funding history'),
+      rebalance: z.enum(['none', 'daily', 'weekly']).optional().describe('Single-symbol perps: reset exposure to its entry ratio on UTC day or week boundaries. Default none.'),
+      preRegistered: z.object({
+        hypothesis: z.string().min(1),
+        config: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
+        declaredAt: z.string().describe('User-supplied ISO date or timestamp; server clock skew allowed up to 10 minutes.'),
+      }).optional().describe('Evaluate one fixed strategy configuration with backtest, portfolio or cpcv. Incompatible with optimize and params.'),
       magnify: z.string().optional().describe('lower timeframe for the bar magnifier, e.g. 5m'),
       maxTrials: z.number().int().optional(),
       minTrades: z.number().int().min(0).optional(),
@@ -396,24 +483,33 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       anchored: z.boolean().optional(),
       purge: z.number().int().min(0).optional(),
       embargo: z.number().min(0).max(1).optional(),
+      excludeNotLoadedTrials: z.boolean().optional().describe('Add a CPCV/optimise DSR sensitivity excluding inherited trials from strategies no longer loaded.'),
       includeTrades: z.boolean().default(false),
+      full: z.boolean().default(false).describe('Include curves, trials and all other details returned by the server.'),
     },
     { readOnlyHint: false, openWorldHint: true, idempotentHint: true },
-    async ({ from, to, includeTrades, ...a }) => {
-      const r = await api.post('backtest', { ...a, from: toUnix(from), to: toUnix(to) }, 600_000);
-      const drop = ['candles', 'plots', ...(includeTrades ? [] : ['trades'])];
-      const res = r?.result;
-      const tradeCount = Array.isArray(res?.trades) ? res.trades.length : undefined;
-      return text(envelope(`POST /api/backtest (${a.mode})`, { ...r, tradeCount }, { drop, max: 60 }));
-    },
+    async ({ from, to, includeTrades, full, ...a }) =>
+      text(researchEnvelope(`POST /api/backtest (${a.mode})`, await api.post('backtest', { ...a, from: toUnix(from), to: toUnix(to) }, 600_000), full, includeTrades)),
+  );
+
+  tool('research_costs', 'Show cached public order-book spread and impact by USD notional for a symbol. Use refresh: true to sample free public depth. Supports crypto spot, USDT perps, and Deribit option symbols. Applied route calibration is shown separately when available.', {
+    symbol: z.string(),
+    perp: z.boolean().optional().describe('Use the USDT perpetual book for a linear symbol.'),
+    venue: z.enum(['binance', 'bybit', 'deribit']).optional().describe('Preferred public venue.'),
+    refresh: z.boolean().default(false),
+  }, { readOnlyHint: false, openWorldHint: true }, async ({ symbol, perp, venue, refresh }) =>
+    text(envelope(`${refresh ? 'POST' : 'GET'} /api/research/costs`, refresh
+      ? await api.post('research/costs', { symbol, perp, venue })
+      : await api.get('research/costs', { symbol, perp: perp === undefined ? undefined : perp ? '1' : '0', venue }))),
   );
 
   tool('research_runs', 'Recorded Lab runs (newest first): id, mode, strategy, symbols, range, code commit and hash, data and result hashes, headline numbers. Cite the run id in any research memo.', { limit: z.number().int().max(300).default(20) }, RO, async ({ limit }) =>
     text(envelope('GET /api/lab-runs', await api.get('lab-runs', { limit }))),
   );
   tool('research_walkforward', 'Walk-forward optimisation with optional trade-count and drawdown filters.', {
-    strategy: z.string(), symbol: z.string().optional(), universe: z.string().optional(), tf: z.string().default('1d'), from: z.string().optional(), to: z.string().optional(), params: z.record(z.string(), z.number()).optional(), optimize: z.array(z.string()).optional(), objective: z.enum(['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor']).optional(), folds: z.number().int().optional(), oosFraction: z.number().min(0).max(1).optional(), anchored: z.boolean().optional(), minTrades: z.number().int().min(0).optional(), maxDrawdown: z.number().min(0).optional(), maxTrials: z.number().int().optional(), perp: z.boolean().optional(), calibrated: z.boolean().optional(), costMultiplier: z.number().min(0).optional(),
-  }, { readOnlyHint: false, openWorldHint: true, idempotentHint: true }, async ({ from, to, ...args }) => text(envelope('POST /api/backtest (walkforward)', await api.post('backtest', { ...args, mode: args.universe ? 'portfolio-walkforward' : 'walkforward', from: toUnix(from), to: toUnix(to) }, 600_000), { drop: ['candles', 'plots', 'trades'], max: 60 })));
+    full: z.boolean().default(false),
+    strategy: z.string(), symbol: z.string().optional(), universe: z.string().optional(), tf: z.string().default('1d'), from: z.string().optional(), to: z.string().optional(), params: z.record(z.string(), z.number()).optional(), optimize: z.array(z.string()).optional(), objective: z.enum(['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor']).optional(), folds: z.number().int().optional(), oosFraction: z.number().min(0).max(1).optional(), anchored: z.boolean().optional(), minTrades: z.number().int().min(0).optional(), maxDrawdown: z.number().min(0).optional(), maxTrials: z.number().int().optional(), perp: z.boolean().optional(), rebalance: z.enum(['none', 'daily', 'weekly']).optional(), calibrated: z.boolean().optional(), costMultiplier: z.number().min(0).optional(),
+  }, { readOnlyHint: false, openWorldHint: true, idempotentHint: true }, async ({ from, to, full, ...args }) => text(researchEnvelope('POST /api/backtest (walkforward)', await api.post('backtest', { ...args, mode: args.universe ? 'portfolio-walkforward' : 'walkforward', from: toUnix(from), to: toUnix(to) }, 600_000), full)));
   tool(
     'research_replay',
     'Re-run a recorded Lab run from its stored data snapshot and check the result matches bit for bit; if not, says whether the code changed since. Use it to prove a result before relying on it.',
@@ -422,9 +518,13 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     async ({ id }) => text(envelope('POST /api/lab-runs/:id/replay', await api.post(`lab-runs/${encodeURIComponent(id)}/replay`, {}, 600_000))),
   );
 
-  tool('research_trials', 'The multiple-testing ledger: every optimisation and walk-forward ever run, per dataset, across strategies. Use it to say how many tries a result survived.', {}, RO, async () =>
-    text(envelope('GET /api/trials', await api.get('trials'))),
-  );
+  tool('research_trials', 'Audit the multiple-testing ledger across strategies. Set explain: true for contributor runs, configurations and current strategy load status. Supply a research runId for the exact inherited rows used in its DSR.', {
+    explain: z.boolean().default(false),
+    runId: z.string().optional().describe('Audit the ledger snapshot for this recorded research run.'),
+  }, RO, async ({ explain, runId }) => {
+    const audit = explain || !!runId;
+    return text(envelope('GET /api/research/trials', await api.get('research/trials', { explain: audit ? '1' : undefined, runId }), audit ? { max: Infinity } : {}));
+  });
 
   // ------------------------------------------------------------------ risk
   const adds = z
@@ -438,24 +538,25 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     .describe('what-if: proposed option trades, fully revalued with the book (same pricing, calendar gap and DVOL rule as held options)');
   const optQ = (a?: { symbol: string; qty: number }[]) => a?.map((x) => `${x.symbol}:${x.qty}`).join(',');
 
-  tool('risk_book', "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. var95 / var99 are the backtest-recommended model's (varModel: FHS or HS; plain historical as var95Hs / var99Hs): previews quote the same number. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).", { accountId: acctId, add: adds, addOptions: optAdds }, RO, async ({ accountId, add, addOptions }) =>
+  tool('risk_book', "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations (synchronized New York closes for FX pairs, otherwise unavailable), each position's share of tail loss, and the worst real days replayed on today's positions. Option gap risk fully reprices each underlying at ±1/2/3 daily ATR, with a directional DVOL-based or labelled assumed IV shift. Use headline only when a VaR level passed validation. A null headline means no validated VaR. Volatility specifies USD and its gross-exposure denominator. var95 / var99 are from the selected model (varModel: FHS or HS; plain historical as var95Hs / var99Hs): previews quote the same number. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).", { accountId: acctId, add: adds, addOptions: optAdds }, RO, async ({ accountId, add, addOptions }) =>
     text(envelope('GET /api/risk', await api.get('risk', { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 120_000))),
   );
   tool('risk_stress', "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book. `roll: true` keeps option hedges on at constant tenor (expiring legs are re-opened at the same moneyness) instead of holding them to expiry; when options expire inside a window and roll is not set, `rolled` carries that replay too, next to the held one.", { accountId: acctId, add: adds, addOptions: optAdds, roll: z.boolean().optional() }, RO, async ({ accountId, add, addOptions, roll }) =>
-    text(envelope('GET /api/stress', await api.get('stress', { accountId, add: addQ(add), addOptions: optQ(addOptions), roll: roll ? '1' : undefined }, 180_000))),
+    text(envelope('GET /api/stress', await api.get('stress', { accountId, add: addQ(add), addOptions: optQ(addOptions), roll: roll === undefined ? undefined : roll ? '1' : '0' }, 180_000))),
   );
-  tool('risk_scenarios', 'Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. Incomplete results exclude unknown positions. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).', {
+  tool('risk_scenarios', 'Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. BTC/ETH use QQQ for generic equity shocks and the requested USD factor for dollar shocks. FX price-factor fits use synchronized New York closes where available and flag weak dollar fits. The FX 2y spread -50bp scenario uses the base-minus-quote yield spread or a labelled policy-rate proxy. The total excluding weak beta fits is a sensitivity. Incomplete results exclude unknown positions. Set full: true for every position and leg. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).', {
     accountId: acctId,
+    full: z.boolean().default(false),
     add: adds,
     addOptions: optAdds,
     includeBuiltins: z.boolean().optional().describe('Defaults to true; set false to run only custom shocks.'),
-    shocks: z.array(z.object({ name: z.string(), moves: z.record(z.string(), z.number().min(-1)), ivShift: z.number().optional(), ivShifts: z.record(z.string(), z.number()).optional() })).optional().describe('Custom scenarios, e.g. {name:"SPY -10%",moves:{SPY:-0.1},ivShift:20}; ivShifts overrides ivShift by underlying.'),
-  }, RO, async (args) => text(envelope('POST /api/risk/scenarios', await api.post('risk/scenarios', args, 120_000))));
+    shocks: z.array(z.object({ name: z.string(), moves: z.record(z.string(), z.number().min(-1)), ivShift: z.number().optional(), ivShifts: z.record(z.string(), z.number()).optional(), rateSpreadBp: z.number().optional().describe('FX base-minus-quote rate shock in basis points') })).optional().describe('Custom scenarios, e.g. {name:"SPY -10%",moves:{SPY:-0.1},ivShift:20}; ivShifts overrides ivShift by underlying.'),
+  }, RO, async ({ full, ...args }) => text(scenarioEnvelope(await api.post<ScenarioReport>('risk/scenarios', args, 120_000), full)));
 
   // ------------------------------------------------------------------ journal / analytics
   tool(
     'journal_trades',
-    'Closed and open trades with R-multiple, MAE/MFE, mistake flags, notes, coach feedback and snapshot paths.',
+    'Closed and open linear trades and options-package rows with entry premium, entry max-loss R, realised and marked P&L, and fees. Use allRuns for earlier reset runs. Linear rows also include mistake flags, notes, coach feedback and snapshots.',
     { accountId: acctId, limit: z.number().int().max(500).default(30), symbol: z.string().optional(), status: z.enum(['open', 'closed']).optional(), allRuns: z.boolean().default(false) },
     RO,
     async ({ allRuns, ...q }) => text(envelope('GET /api/trades', await api.get('trades', { ...q, run: allRuns ? 'all' : undefined }), { max: 500 })),
@@ -488,7 +589,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     side: z.enum(['buy', 'sell']),
     type: z.enum(['market', 'limit', 'stop', 'stop_limit', 'trailing_stop']).default('market'),
     qty: z.number().positive().optional().describe('units (shares, coins, FX units, contracts); or give riskPct + stopLoss'),
-    riskPct: z.number().positive().max(0.05).optional().describe('size so the stop loses this fraction of equity, e.g. 0.005'),
+    riskPct: z.number().positive().max(0.05).optional().describe('size so the stop loses this FRACTION of equity: 0.005 = 0.5% (not 0.5)'),
     price: z.number().optional().describe('limit price'),
     stopPrice: z.number().optional().describe('trigger price'),
     trailPercent: z.number().optional(),
@@ -542,7 +643,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
             var95: { before: before.quoted?.var95 ?? before.var95, after: after.quoted?.var95 ?? after.var95 },
             var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
             es975: { before: before.es975, after: after.es975, model: after.es975Model },
-            headline: after.headline, validated: after.validated,
+            ...sameLevelHeadline(before, after),
             worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
           };
         } catch (e) {
@@ -614,7 +715,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
               var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
               var99Hs: { before: before.var99Hs ?? before.var99, after: after.var99Hs ?? after.var99 },
               es975: { before: before.es975, after: after.es975, model: after.es975Model },
-            headline: after.headline, validated: after.validated,
+              ...sameLevelHeadline(before, after),
               worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
               worstScenarioAfter: worstScen && { name: worstScen.name, pnl: worstScen.pnlUsd ?? worstScen.pnl },
               method: after.options?.method,
@@ -640,7 +741,12 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
         const probe = await api.post('orders/preview', { accountId, ...o, qty: probeQty });
         if (probe.riskUsd === undefined && probe.error) throw new Error(`Cannot size: ${probe.error}`);
         const perUnit = (probe.riskUsd ?? 0) / probeQty;
-        if (!(perUnit > 0)) throw new Error('Cannot size: the stop is at the entry price or no quote is available.');
+        if (!(perUnit > 0)) {
+          // say which of the three it is, not all three at once
+          if (probe.marketOpen === false && (o.type ?? 'market') === 'market') throw new Error(`Cannot size: ${o.symbol} market is closed, so a market order has no live price to measure the stop against. Use a limit order (it rests until the open) or wait for the open.`);
+          if (probe.refPrice == null) throw new Error(`Cannot size: no quote for ${o.symbol} right now.`);
+          throw new Error(`Cannot size: the stop ${o.stopLoss} is at the entry price ${probe.refPrice}, so the risk per unit is zero.`);
+        }
         const step = inst.qtyStep ?? 1;
         body.qty = Number((Math.floor((riskPct * probe.equity) / perUnit / step + 1e-9) * step).toFixed(Math.max(0, Math.ceil(-Math.log10(step) - 1e-9))));
         if (!((body.qty as number) > 0)) throw new Error(`At ${(riskPct * 100).toFixed(2)}% risk the size rounds to 0 (minimum ${probeQty}). Widen risk or tighten the stop.`);
@@ -655,7 +761,9 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       if (o.stopLoss === undefined && !o.reduceOnly) flags.push('No stop loss: the risk is open-ended.');
       if (p.riskPct !== undefined && p.riskPct > 0.02) flags.push(`Risks ${(p.riskPct * 100).toFixed(2)}% of equity at the stop (above 2%).`);
       if (p.rr !== undefined && p.rr < 1) flags.push(`Reward:risk ${p.rr.toFixed(2)} is below 1.`);
-      if (p.leverage > 5) flags.push(`${p.leverage}x leverage.`);
+      // the trade's own exposure, not the account's margin setting (30x on FX is the margin allowed, not what this order uses)
+      const exposure = p.notionalUsd && p.equity > 0 ? p.notionalUsd / p.equity : null;
+      if (exposure !== null && exposure > 2) flags.push(`This order alone is ${exposure.toFixed(2)}x equity in notional (margin at the account's ${p.leverage}x setting).`);
       let risk: any;
       if (p.ok && p.notionalUsd) {
         const signed = (o.side === 'buy' ? 1 : -1) * p.notionalUsd;
@@ -663,6 +771,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
           const [before, after] = await Promise.all([api.get('risk', { accountId }, 120_000), api.get('risk', { accountId, add: `${p.symbol}:${signed}` }, 120_000)]);
           risk = {
             model: `${after.quoted?.model ?? 'HS'} (the backtest-recommended model, same as risk_book)`,
+            ...sameLevelHeadline(before, after),
             var95Before: before.quoted?.var95 ?? before.var95,
             var95After: after.quoted?.var95 ?? after.var95,
             var99Before: before.quoted?.var99 ?? before.var99,
@@ -762,7 +871,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   );
 
   // ------------------------------------------------------------------ desk
-  tool('desk_snapshot', "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. This process resolves the desk as TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo's coach desk only when the working directory is this repo, else ~/.the-trader, and asks the shared server to score that folder. deskDir is the folder those calls were read from and deskSource is the env var that selected it (TRADER_ROOT when that and CLAUDE_PLUGIN_DATA are the same folder). Write calls and views there. Do not use this repo's coach desk from any other folder. Each call's feeds names the feed that scored it and the board's feed for the same instrument, and mismatch is true when the venues differ (they can differ by spread or basis). contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).", { fresh: z.boolean().default(false) }, RO, async ({ fresh }) => {
+  tool('desk_snapshot', "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. This process resolves the desk as TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo's coach desk only when the working directory is this repo, else ~/.the-trader, and asks the shared server to score that folder. deskDir is the folder those calls were read from and deskSource is the env var that selected it (TRADER_ROOT when that and CLAUDE_PLUGIN_DATA are the same folder). Write calls and views there. Do not use this repo's coach desk from any other folder. Each call has a scoringVenue locked on the first score unless already set by the author. scoringFeed identifies the actual venue and any failover. boardVenue is the board reference, and feeds.mismatch flags a venue difference. contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).", { fresh: z.boolean().default(false) }, RO, async ({ fresh }) => {
     const { root, source } = resolveDataRoot();
     const deskDir = coachDeskDir(root);
     return text(envelope('GET /api/desk', await api.get('desk', { fresh: fresh ? 1 : undefined, deskDir, deskSource: source }, 120_000)));

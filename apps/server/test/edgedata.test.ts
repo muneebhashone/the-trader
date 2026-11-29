@@ -437,3 +437,12 @@ describe('positioning reading', async () => {
     expect(positionReading(100, 0.5)).toBeNull();
   });
 });
+
+describe('COT freshness when the fetch failed', () => {
+  it('says the fetch failed (unavailable), not that an old report is stale', () => {
+    const f = cotFreshness(null, new Date('2026-11-29T17:00:00Z'), 'fetch failed');
+    expect(f.status).toBe('unavailable');
+    expect(f.note).toMatch(/CFTC fetch failed \(fetch failed\)/);
+    expect(cotFreshness(null, new Date('2026-11-29T17:00:00Z')).status).toBe('stale');
+  });
+});

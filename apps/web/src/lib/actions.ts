@@ -83,11 +83,6 @@ export async function refreshAccounts() {
   S().set({ accounts, activeAccountId: r.active });
 }
 
-export async function refreshLessons() {
-  const r = await get<{ lessons: any[]; missions: any[]; progress: any[] }>('/lessons');
-  S().set({ lessons: r.lessons, missions: r.missions, progress: r.progress });
-}
-
 /** Start a TWAP/VWAP execution algo on the active account. */
 export async function placeAlgo(req: AlgoRequest) {
   const accountId = effectiveAccountId(S());

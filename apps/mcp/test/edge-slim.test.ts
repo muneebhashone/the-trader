@@ -47,7 +47,9 @@ describe('slimEdgePayload', () => {
     expect(text).not.toContain('Microsoft');
     expect(text).not.toContain('111111');
     expect(text).not.toContain('GOLD-FULL-ROW');
-    expect(slim.relevant.cot).toEqual([bitcoin]);
+    // the relevant rows live once, in the top-level table; relevant keeps only what it adds
+    expect(slim.cot.rows).toEqual([bitcoin]);
+    expect(slim.relevant.cot).toBeUndefined();
     expect(slim.cot.rows).toEqual([bitcoin]);
     expect(slim.tff.rows).toEqual([btcTff, etherTff]);
     expect(slim.etfFlows.tables).toEqual([{ asset: 'bitcoin', latest: { total: 10 } }]);

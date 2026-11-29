@@ -82,6 +82,19 @@ describe('desk guard (PreToolUse hook)', () => {
     const fromHome = guard({ tool_name: 'mcp__trader__exec_place', tool_input: { token: 'tok-home' } }, env, elsewhere);
     expect(fromHome?.permissionDecisionReason).toContain('HOME-DESK-ORDER');
   });
+
+  it('finds a preview the plugin MCP wrote under its own data folder, which the hook env does not name', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-hook-plug-'));
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-hook-else-'));
+    const dir = path.join(home, '.claude', 'plugins', 'data', 'the-trader-inline', 'bridge', 'desk');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'pending.json'), JSON.stringify([{ token: 'tok-plug', summary: 'PLUGIN-DESK-ORDER', expiresAt: Math.floor(Date.now() / 1000) + 120 }]));
+    const r = guard({ tool_name: 'mcp__plugin_the-trader_trader__exec_place', tool_input: { token: 'tok-plug' } }, { TRADER_ROOT: '', CLAUDE_PLUGIN_DATA: '', USERPROFILE: home, HOME: home }, elsewhere);
+    expect(r?.permissionDecision).toBe('ask');
+    expect(r?.permissionDecisionReason).toContain('PLUGIN-DESK-ORDER');
+    expect(r?.permissionDecisionReason).toMatch(/AWAITING HUMAN CONFIRMATION/);
+    expect(r?.permissionDecisionReason).not.toMatch(/expired or already used/);
+  });
 });
 
 function brief(env: Record<string, string>) {
@@ -166,8 +179,9 @@ describe('desk brief (SessionStart hook)', () => {
     );
     try {
       const out = await brief({ TRADER_URL: srv.url });
-      expect(out.match(/Unavailable:/g)).toEqual(['Unavailable:']);
-      expect(out).toContain('Unavailable: USDPKR (USD_PKR is not offered).');
+      expect(out.match(/Not listed on OANDA/g)).toEqual(['Not listed on OANDA']);
+      expect(out).toContain('(other feeds still quote them; each result names the venue it used): USDPKR (USD_PKR is not offered).');
+      expect(out).not.toMatch(/Unavailable:/);
       expect(out).not.toMatch(/DOWN: oanda/);
     } finally {
       await srv.close();

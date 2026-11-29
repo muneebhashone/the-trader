@@ -146,58 +146,73 @@ export function bootstrapMeanCI(xs: number[], level = 0.95, sims = 2000, rng = s
   return { mean: xs.reduce((p, c) => p + c, 0) / n, lo: quantile(means, a), hi: quantile(means, 1 - a) };
 }
 
-export interface MonteCarloResult {
-  sims: number;
-  /** final return as a fraction of starting equity */
-  finalReturn: { p5: number; p50: number; p95: number };
-  /** max drawdown as a fraction of peak equity */
-  maxDrawdown: { p5: number; p50: number; p95: number };
-  probLoss: number;
-  /** probability the drawdown ever reaches `ruinDrawdown` */
-  probRuin: number;
-  ruinDrawdown: number;
+type Percentiles = { p5: number; p50: number; p95: number };
+
+export interface MonteCarloTrade {
+  pnl: number;
+  equityAtOpen: number;
+  initialRisk?: number;
+  maxEntryNotionalUsd?: number;
 }
 
-/**
- * Resample the trade sequence (returns as a fraction of equity at entry) with replacement and
- * compound it. Answers: how bad could the drawdown have been with the same edge and worse luck?
- */
-export function monteCarloTrades(tradeReturns: number[], sims = 1000, ruinDrawdown = 0.5, rng = seededRng(11)): MonteCarloResult | null {
-  const n = tradeReturns.length;
-  if (n < 2) return null;
-  const finals: number[] = [];
-  const dds: number[] = [];
+export type MonteCarloResult = { trades: number; years: number; note: string } & (
+  | { reliable: false }
+  | { reliable: true; sims: number; blockLength: number; cagr: Percentiles; maxDrawdown: Percentiles;
+      probLoss: number; probRuin: number; ruinDrawdown: number; riskFraction: number | null; notionalFraction: number | null }
+);
+
+/** Resample contiguous blocks in close order, with a common sizing budget capped by each trade's actual size. */
+export function monteCarloTrades(trades: MonteCarloTrade[], years: number, sims = 1000, ruinDrawdown = 0.5, rng = seededRng(11)): MonteCarloResult {
+  const sample = trades.flatMap(t => {
+    const planned = Number.isFinite(t.initialRisk) && t.initialRisk! > 0;
+    const basis = planned ? t.initialRisk! : t.maxEntryNotionalUsd ?? 0;
+    if (!(basis > 0 && Number.isFinite(basis) && t.equityAtOpen > 0 && Number.isFinite(t.equityAtOpen) && Number.isFinite(t.pnl / basis))) return [];
+    return [{ planned, unitReturn: t.pnl / basis, actualFraction: basis / t.equityAtOpen }];
+  });
+  const n = sample.length;
+  const context = { trades: n, years };
+  if (n < 30) return { ...context, reliable: false, note: 'Too few trades for Monte Carlo (requires 30 closed trades with sizing data).' };
+  if (!(years >= 0.25 && Number.isFinite(years))) return { ...context, reliable: false, note: 'Sample too short for Monte Carlo (requires at least three months).' };
+  const target = (planned: boolean) => {
+    const fractions = sample.filter(t => t.planned === planned).map(t => t.actualFraction).sort((a, b) => a - b);
+    return fractions.length ? Math.min(1, quantile(fractions, 0.5)) : null;
+  };
+  const riskFraction = target(true);
+  const notionalFraction = target(false);
+  const returns = sample.map(t => t.unitReturn * Math.min(t.actualFraction, (t.planned ? riskFraction : notionalFraction)!));
+  const blockLength = Math.ceil(Math.cbrt(n));
+  const cagrs: number[] = [];
+  const drawdowns: number[] = [];
   let ruined = 0;
   let losses = 0;
   for (let s = 0; s < sims; s++) {
-    let eq = 1;
-    let peak = 1;
-    let maxDd = 0;
-    for (let i = 0; i < n; i++) {
-      eq *= 1 + tradeReturns[Math.floor(rng() * n)];
-      if (eq <= 0) {
-        eq = 0;
-        maxDd = 1;
-        break;
+    let logEquity = 0;
+    let peak = 0;
+    let maxDrawdown = 0;
+    for (let i = 0; i < n; i += blockLength) {
+      const start = Math.floor(rng() * (n - blockLength + 1));
+      for (let j = 0; j < Math.min(blockLength, n - i); j++) {
+        logEquity += Math.log1p(Math.max(-1, returns[start + j]));
+        peak = Math.max(peak, logEquity);
+        maxDrawdown = Math.max(maxDrawdown, -Math.expm1(logEquity - peak));
       }
-      if (eq > peak) peak = eq;
-      const dd = 1 - eq / peak;
-      if (dd > maxDd) maxDd = dd;
+      if (logEquity === -Infinity) break;
     }
-    finals.push(eq - 1);
-    dds.push(maxDd);
-    if (maxDd >= ruinDrawdown) ruined++;
-    if (eq < 1) losses++;
+    const cagr = Math.expm1(logEquity / years);
+    if (!Number.isFinite(cagr)) return { ...context, reliable: false, note: 'Monte Carlo CAGR exceeds the representable range at the observed sizing.' };
+    cagrs.push(cagr);
+    drawdowns.push(maxDrawdown);
+    if (maxDrawdown >= ruinDrawdown) ruined++;
+    if (logEquity < 0) losses++;
   }
-  finals.sort((a, b) => a - b);
-  dds.sort((a, b) => a - b);
+  const percentiles = (xs: number[]) => {
+    xs.sort((a, b) => a - b);
+    return { p5: quantile(xs, 0.05), p50: quantile(xs, 0.5), p95: quantile(xs, 0.95) };
+  };
   return {
-    sims,
-    finalReturn: { p5: quantile(finals, 0.05), p50: quantile(finals, 0.5), p95: quantile(finals, 0.95) },
-    maxDrawdown: { p5: quantile(dds, 0.05), p50: quantile(dds, 0.5), p95: quantile(dds, 0.95) },
-    probLoss: losses / sims,
-    probRuin: ruined / sims,
-    ruinDrawdown,
+    ...context, reliable: true, sims, blockLength, riskFraction, notionalFraction,
+    note: 'Contiguous blocks of closed trades over the evaluated span. Sizing uses median observed risk, or entry notional when no stop risk was recorded, capped at each trade’s observed fraction. Drawdown is measured at trade closes and excludes intratrade moves and overlap.',
+    cagr: percentiles(cagrs), maxDrawdown: percentiles(drawdowns), probLoss: losses / sims, probRuin: ruined / sims, ruinDrawdown,
   };
 }
 

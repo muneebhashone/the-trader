@@ -30,7 +30,7 @@ import {
   getTechnicalAnalysis,
   searchMarkets,
 } from '@mathieuc/tradingview';
-import { type Candle, FX_CURRENCIES, type Instrument, type Market, type Quote, bucketStart, isMarketOpen } from '@trader/shared';
+import { type Candle, FX_CURRENCIES, type Instrument, type Market, type Quote, bucketStart, isMarketOpen, venueOf } from '@trader/shared';
 import { type CandleRange, type MarketDataProvider, type SearchResult, ProviderError } from './provider.ts';
 
 const DAY = 86400;
@@ -279,21 +279,27 @@ export class TradingViewProvider implements MarketDataProvider {
   }
 
   /** Pick the TradingView symbol for an instrument: first real-time candidate, else the first delayed one. */
-  resolve(inst: Instrument): Promise<Resolved> {
-    const hit = this.resolved.get(inst.symbol);
+  supportsVenue(inst: Instrument, venue: string) {
+    return tvCandidates(inst).some(tv => venueOf(tv) === venue);
+  }
+
+  resolve(inst: Instrument, venue?: string): Promise<Resolved> {
+    const key = venue ? `${inst.symbol}|${venue}` : inst.symbol;
+    const hit = this.resolved.get(key);
     if (hit) return Promise.resolve(hit);
-    const pending = this.resolving.get(inst.symbol);
+    const pending = this.resolving.get(key);
     if (pending) return pending;
     const p = (async () => {
       let delayed: Resolved | undefined;
       let transport: unknown;
       let lastErr = 'no candidate symbols';
       for (const tv of tvCandidates(inst)) {
+        if (venue && venueOf(tv) !== venue) continue;
         try {
           const d = await this.probe(tv);
           const r: Resolved = { tv, scale: tvScale(inst.quote, d.currency_code as string | undefined), currency: d.currency_code as string | undefined, delayedSec: parseDelay(d.update_mode) };
           if (!r.delayedSec) {
-            this.resolved.set(inst.symbol, r);
+            this.resolved.set(key, r);
             return r;
           }
           delayed ??= r;
@@ -303,14 +309,14 @@ export class TradingViewProvider implements MarketDataProvider {
         }
       }
       if (delayed) {
-        this.resolved.set(inst.symbol, delayed);
+        this.resolved.set(key, delayed);
         return delayed;
       }
       if (transport) throw new ProviderError(`tradingview: ${msg(transport)}`);
-      this.failed.set(inst.symbol, Date.now() + SYMBOL_RETRY_MS);
+      if (!venue) this.failed.set(inst.symbol, Date.now() + SYMBOL_RETRY_MS);
       throw new ProviderError(`tradingview: no symbol for ${inst.symbol} (${lastErr})`, false, []);
-    })().finally(() => this.resolving.delete(inst.symbol));
-    this.resolving.set(inst.symbol, p);
+    })().finally(() => this.resolving.delete(key));
+    this.resolving.set(key, p);
     return p;
   }
 
@@ -345,6 +351,8 @@ export class TradingViewProvider implements MarketDataProvider {
       time: Number(d.lp_time) || now,
       ...(prev > 0 ? { prevClose: clean(prev), changePct: (last - prev) / prev } : {}),
       source: this.id,
+      venue: (typeof d.full_name === 'string' ? venueOf(d.full_name) : null) ?? venueOf(d.exchange) ?? venueOf(r.tv) ?? undefined,
+      transport: 'stream',
       ...(synth ? { synthSpread: true } : {}),
       ...(delay && isMarketOpen(inst.session, now) ? { delayedSec: delay } : {}),
     };
@@ -413,7 +421,7 @@ export class TradingViewProvider implements MarketDataProvider {
         try {
           const r = await this.resolve(inst);
           const q = this.toQuote(inst, r, await this.probe(r.tv));
-          if (q) out.push(q);
+          if (q) out.push({ ...q, transport: 'websocket' });
         } catch (e) {
           lastErr = e;
         }
@@ -446,7 +454,8 @@ export class TradingViewProvider implements MarketDataProvider {
   async fetchCandles(inst: Instrument, tfSec: number, range: CandleRange): Promise<Candle[]> {
     const tf = TV_TF[tfSec];
     if (!tf) throw new ProviderError(`tradingview: unsupported tf ${tfSec}`);
-    const r = await this.resolve(inst);
+    const r = await this.resolve(inst, range.prefer);
+    range.onVenue?.(venueOf(r.tv));
     const now = Math.floor(Date.now() / 1000);
     const reachKey = `${r.tv}|${tf}`;
     const known = this.reach.get(reachKey);
@@ -460,13 +469,27 @@ export class TradingViewProvider implements MarketDataProvider {
     const count = Math.max(2, Math.min(MAX_BARS, Math.ceil(reach / tfSec) + (range.from !== undefined ? 2 : range.limit)));
     let raw: Awaited<ReturnType<typeof tvGetCandles>>;
     try {
-      raw = await tvGetCandles({ symbol: r.tv, timeframe: tf as any, count, client: this.conn(), timeoutMs: 60000 });
+      const client = this.conn();
+      // Capture the served chart symbol without changing the library's request or deep-history paging.
+      // TradingView may substitute a venue on anonymous connections.
+      const withVenue = range.onVenue ? new Proxy(client, {
+        get(target, key) {
+          if (key === 'createChart') return () => {
+            const chart = target.createChart();
+            chart.on('symbolLoaded', info => range.onVenue?.(venueOf(info.full_name) ?? venueOf(info.exchange)));
+            return chart;
+          };
+          const value = Reflect.get(target, key, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) : client;
+      raw = await tvGetCandles({ symbol: r.tv, timeframe: tf as any, count, client: withVenue, timeoutMs: 60000 });
     } catch (e) {
       const code = errCode(e);
       if (code === 'NO_DATA' || code === 'SERIES_ERROR') throw new ProviderError(`tradingview: ${msg(e)}`, false, []);
       if (code === 'SYMBOL_ERROR') {
-        this.resolved.delete(inst.symbol);
-        this.failed.set(inst.symbol, Date.now() + SYMBOL_RETRY_MS);
+        this.resolved.delete(range.prefer ? `${inst.symbol}|${range.prefer}` : inst.symbol);
+        if (!range.prefer) this.failed.set(inst.symbol, Date.now() + SYMBOL_RETRY_MS);
         throw new ProviderError(`tradingview: ${msg(e)}`, false, []);
       }
       throw new ProviderError(`tradingview: ${msg(e)}`);
@@ -637,9 +660,14 @@ export interface MacroRow {
   key: string;
   name: string;
   tv: string;
+  /** Exchange prefix of `tv`. TradingView is the transport; this is the venue. */
+  venue: string;
+  transport: 'websocket';
+  source: 'tradingview';
   last: number | null;
   prevClose: number | null;
   changePct: number | null;
+  changeBps?: number | null;
   /** feed delay when TradingView only has a delayed source */
   delayedSec?: number;
   ageSec: number | null;
@@ -651,15 +679,20 @@ export async function macroSnapshot(tv: TradingViewProvider): Promise<{ time: nu
   const now = Date.now() / 1000;
   const rows = MACRO_SYMBOLS.map((m): MacroRow => {
     const d = data[m.tv];
-    const last = d && Number.isFinite(Number(d.lp)) ? Number(d.lp) : null;
-    const prev = d && Number(d.prev_close_price) ? Number(d.prev_close_price) : null;
+    const last = d?.lp != null && String(d.lp) !== '' && Number.isFinite(Number(d.lp)) ? Number(d.lp) : null;
+    const prev = d?.prev_close_price != null && String(d.prev_close_price) !== '' && Number.isFinite(Number(d.prev_close_price)) ? Number(d.prev_close_price) : null;
+    const yieldRow = m.key === 'US10Y' || m.key === 'US02Y';
     return {
       key: m.key,
       name: m.name,
       tv: m.tv,
+      venue: (typeof d?.full_name === 'string' ? venueOf(d.full_name) : null) ?? venueOf(d?.exchange) ?? venueOf(m.tv) ?? 'tradingview',
+      transport: 'websocket',
+      source: 'tradingview',
       last,
       prevClose: prev,
-      changePct: last !== null && prev ? (last - prev) / prev : null,
+      changePct: !yieldRow && last !== null && prev ? (last - prev) / prev : null,
+      ...(yieldRow ? { changeBps: last !== null && prev !== null ? clean((last - prev) * 100) : null } : {}),
       ...(parseDelay(d?.update_mode) ? { delayedSec: parseDelay(d?.update_mode) } : {}),
       ageSec: d?.lp_time ? Math.round(now - Number(d.lp_time)) : null,
       ...(m.unit ? { unit: m.unit } : {}),

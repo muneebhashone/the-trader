@@ -156,10 +156,12 @@ describe('annotateQuote', () => {
     const btc = q('BTCUSDT', 95000, 105000, sat);
     expect(btc.spreadBp).toBeCloseTo(1000, 6);
     expect(btc.closedMarket).toBe(false);
-    expect(btc.wideSpread).toBe(false);
+    expect(btc.wideSpread).toBe(true); // 1000bp on crypto is past its 50bp line
     expect(btc).not.toHaveProperty('closedSince');
     expect(fresh(btc).ageSec).toBe(0);
-    expect(q('XAUUSD', 2000, 2200, sat)).toMatchObject({ closedMarket: true, wideSpread: false });
+    expect(q('XAUUSD', 2000, 2200, sat)).toMatchObject({ closedMarket: true, wideSpread: true });
+    expect(q('BTCUSDT', 99990, 100010, sat).wideSpread).toBe(false);
+    expect(q('OGDC', 200, 300, sat).wideSpread).toBe(true); // PSX stock: the stock line applies on every exchange
     expect(q('SPY', 199, 201, sat)).toMatchObject({ closedMarket: true, wideSpread: false });
     expect(q('EURUSD', 1997, 2003, sat).spreadBp).toBeCloseTo(30, 6);
     expect(q('EURUSD', 1997, 2003, sat).wideSpread).toBe(false);
@@ -181,6 +183,54 @@ describe('annotateQuote', () => {
 });
 
 describe('trader-mcp tools', () => {
+  it('forwards a market_bars venue preference and exposes the actual venue and failover', async () => {
+    const { f } = fakeServer({ 'GET /api/candles': (_, url) => {
+      expect(url.searchParams.get('prefer')).toBe('binance');
+      return { symbol: 'BTCUSDT', candles: [], source: 'bybit', venue: 'bybit', transport: 'rest', failover: 'failover from binance to bybit' };
+    } });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const result = await call('market_bars', { symbol: 'BTCUSDT', prefer: 'binance' });
+    expect(result.error).toBe(false);
+    expect(result.json.data).toMatchObject({ venue: 'bybit', transport: 'rest' });
+    expect(result.json.provenance.warnings).toContain('failover from binance to bybit');
+    await client.close();
+  });
+
+  it('returns package rows from reset runs via journal_trades', async () => {
+    const row = { id: 'package', kind: 'options-package', run: 0, side: 'credit', entryNetPremium: -100, rMultiple: 0.5 };
+    const { f } = fakeServer({ 'GET /api/trades': (_, url) => {
+      expect(url.searchParams.get('run')).toBe('all');
+      return [row];
+    } });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const result = await call('journal_trades', { allRuns: true });
+    expect(result.error).toBe(false);
+    expect(result.json.provenance.endpoint).toBe('GET /api/trades');
+    expect(result.json.data).toEqual([row]);
+    await client.close();
+  });
+
+  it('shows and refreshes research costs with venue provenance', async () => {
+    const data = { source: 'public-book snapshot', snapshot: { venue: 'deribit', asOf: 1_800_000_000, sampleCount: 2 } };
+    const symbol = 'BTC-25DEC26-70000-C';
+    const { f } = fakeServer({
+      'GET /api/research/costs': (_body, url) => {
+        expect(url.searchParams.get('symbol')).toBe(symbol);
+        return data;
+      },
+      'POST /api/research/costs': body => {
+        expect(body).toMatchObject({ symbol, venue: 'deribit' });
+        return data;
+      },
+    });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    expect((await call('research_costs', { symbol })).json.data).toEqual(data);
+    const result = await call('research_costs', { symbol, venue: 'deribit', refresh: true });
+    expect(result.json.provenance.endpoint).toBe('POST /api/research/costs');
+    expect(result.json.provenance.sources).toContain('deribit');
+    await client.close();
+  });
+
   it('forwards research optimisation filters without changing omitted defaults', async () => {
     const bodies: any[] = [];
     const { f } = fakeServer({ 'POST /api/backtest': body => { bodies.push(body); return { result: {} }; } });
@@ -193,6 +243,84 @@ describe('trader-mcp tools', () => {
     expect(bodies[2].minTrades).toBeUndefined();
     await client.close();
   });
+  it('forwards registered hypotheses and perpetual exposure resets', async () => {
+    const preRegistered = { hypothesis: 'Trend persists', config: { fast: 8, slow: 21, allowShort: true }, declaredAt: '2024-01-01' };
+    const { f } = fakeServer({ 'POST /api/backtest': body => {
+      expect(body).toMatchObject({ mode: 'cpcv', preRegistered, perp: true, rebalance: 'daily' });
+      return { result: { preRegistered: { declaredOnly: { rawTrials: 1 } }, walkForwardBootstrap: { folds: 4 }, fallbackAlpha: { effectiveAdjustedPValue: 0.4 } } };
+    } });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const res = await call('research_run', { mode: 'cpcv', strategy: 'ema-trend', symbol: 'BTCUSDT', perp: true, rebalance: 'daily', preRegistered });
+    expect(res.error).toBe(false);
+    expect(res.json.data.result).toMatchObject({ preRegistered: { declaredOnly: { rawTrials: 1 } }, walkForwardBootstrap: { folds: 4 }, fallbackAlpha: { effectiveAdjustedPValue: 0.4 } });
+    await client.close();
+  });
+
+  it('passes through a research ledger audit and the optional loaded-strategy sensitivity', async () => {
+    const audit = { runId: 'abc', priorRuns: [{ strategySource: 'not loaded', trials: 4 }] };
+    const { f } = fakeServer({
+      'GET /api/research/trials': (_, url) => {
+        expect(url.searchParams.get('explain')).toBe('1');
+        expect(url.searchParams.get('runId')).toBe('abc');
+        return { audit };
+      },
+      'POST /api/backtest': body => {
+        expect(body.excludeNotLoadedTrials).toBe(true);
+        return { result: { headline: { deflation: { loadedStrategiesOnly: { excludedInheritedTrials: 4 } } }, fallbackAlpha: { pValue: 0.02, adjustedPValue: 0.1 } } };
+      },
+    });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const explain = await call('research_trials', { explain: true, runId: 'abc' });
+    expect(explain.json.data.audit).toEqual(audit);
+    expect(explain.json.provenance.endpoint).toBe('GET /api/research/trials');
+    const run = await call('research_run', { strategy: 'slow', mode: 'cpcv', symbol: 'BTCUSDT', excludeNotLoadedTrials: true });
+    expect(run.json.data.result).toMatchObject({
+      headline: { deflation: { loadedStrategiesOnly: { excludedInheritedTrials: 4 } } },
+      fallbackAlpha: { pValue: 0.02, adjustedPValue: 0.1 },
+    });
+    await client.close();
+  });
+
+  it('returns a compact research decision with a full-detail opt-in', async () => {
+    const equity = Array.from({ length: 75 }, (_, i) => ({ time: i, equity: 1000 }));
+    const headline = { deflation: { deskLedger: { value: 0.066, rawTrials: 1000 }, runOnly: { value: 0.997, rawTrials: 25 } },
+      pboAssessment: { status: 'diagnostic' }, verdict: 'inconclusive' };
+    const { f } = fakeServer({ 'POST /api/backtest': body => {
+      expect(body.full).toBeUndefined();
+      return { trials: { thisRun: 25 }, result: { headline, equity, trials: [{ params: {} }], metrics: { trades: 34 }, bestResult: { equity } } };
+    } });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const args = { strategy: 'slow', mode: 'cpcv', symbol: 'SPY' };
+    const brief = (await call('research_run', args)).json;
+    expect(brief.data).toMatchObject({ trials: { thisRun: 25 }, result: { headline, metrics: { trades: 34 } } });
+    expect(brief.data.result.equity).toBeUndefined();
+    expect(brief.data.result.trials).toBeUndefined();
+    expect(brief.data.result.bestResult.equity).toBeUndefined();
+    expect(brief.provenance.truncated).toContain('result.equity: omitted');
+    const full = (await call('research_run', { ...args, full: true })).json;
+    expect(full.data.result.equity).toHaveLength(75);
+    expect(full.data.result.bestResult.equity).toHaveLength(75);
+    expect(full.data.result.trials).toHaveLength(1);
+    await client.close();
+  });
+  it('summarises scenario contributions and retains the full leg rows on request', async () => {
+    const positions = Array.from({ length: 7 }, (_, i) => ({
+      symbol: `leg-${i}`, pnl: -i - 1, method: 'beta', r2: 0.25, betaQuality: 'weak', factorMoves: { QQQ: -0.1 }, beta: { QQQ: 0.4 },
+    }));
+    const { f } = fakeServer({ 'POST /api/risk/scenarios': body => {
+      expect(body.full).toBeUndefined();
+      return { scenarios: [{ name: 'equities', pnl: -28, pnlExcludingWeakFit: null, weakFit: { count: 7, pnl: -28, allBetaFitsWeak: true }, positions }] };
+    } });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const brief = (await call('risk_scenarios', {})).json.data.scenarios[0];
+    expect(brief).toMatchObject({ pnl: -28, pnlExcludingWeakFit: null, weakFit: { count: 7, pnl: -28, allBetaFitsWeak: true }, positionCount: 7 });
+    expect(brief.positions).toBeUndefined();
+    expect(brief.largestContributors[0]).toMatchObject({ factorMoves: { QQQ: -0.1 }, beta: { QQQ: 0.4 }, r2: 0.25 });
+    expect(brief.largestWeakContributors.map((p: { symbol: string }) => p.symbol)).toEqual(['leg-6', 'leg-5', 'leg-4']);
+    expect((await call('risk_scenarios', { full: true })).json.data.scenarios[0].positions).toHaveLength(7);
+    await client.close();
+  });
+
   it('returns modelled scenario results with provenance and forwards custom shocks', async () => {
     const { f } = fakeServer({
       'POST /api/risk/scenarios': (body) => {
@@ -451,12 +579,12 @@ describe('trader-mcp tools', () => {
     }
   });
 
-  it('reports macro changePct as percent against the previous daily close', async () => {
+  it('reports macro price changes in percent and yield changes in basis points', async () => {
     const { f } = fakeServer({
       'GET /api/tv/macro': () => ({
         rows: [
           { key: 'SPX500', last: 100, changePct: 0.0123, ageSec: 10 },
-          { key: 'US10Y', last: 4.2, changePct: 0.012, ageSec: 10, unit: '%' },
+          { key: 'US10Y', last: 4.2, changeBps: 5, changePct: null, ageSec: 10, unit: '%' },
         ],
       }),
     });
@@ -471,8 +599,8 @@ describe('trader-mcp tools', () => {
     });
     expect(r.json.data.rows[1]).toMatchObject({
       key: 'US10Y',
-      changePct: 1.2,
-      changeUnit: 'percent',
+      changeBps: 5,
+      changeUnit: 'basis points',
       unit: '%',
       changeBasis: 'previous daily close (TradingView session)',
     });
@@ -523,5 +651,26 @@ describe('provenance: observation time, sample, assumptions, gaps', () => {
     // the macro board keys rows by `key`; fills are events, not quotes
     const m = provenance('GET /api/tv/macro', { rows: [{ key: 'US10Y', last: 4.9, ageSec: 80000 }], fills: [{ symbol: 'BTC-1', side: 'buy', price: 5, fee: 1, time: now - 7000 }] }, now);
     expect(m.stale.map((s) => s.symbol)).toEqual(['US10Y']);
+  });
+});
+
+describe('strict tool arguments', () => {
+  it('rejects an argument the tool does not take instead of silently using a default', async () => {
+    const { f, calls } = fakeServer({ 'GET /api/candles': () => ({ symbol: 'BTCUSDT', candles: [] }) });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const r = await call('market_bars', { symbol: 'BTCUSDT', interval: '1d' });
+    expect(r.error).toBe(true);
+    expect(r.text).toMatch(/interval/);
+    expect(calls.length).toBe(0);
+    await client.close();
+  });
+});
+
+describe('preview VaR headline', () => {
+  it('quotes the same VaR level before and after', async () => {
+    const { sameLevelHeadline } = await import('../src/tools.ts');
+    const h = sameLevelHeadline({ headline: 'var99', quoted: { var95: 1, var99: 2 }, validated: { var95: false, var99: true } }, { headline: 'var95', quoted: { var95: 0.5, var99: 0.9 }, validated: { var95: true, var99: false } });
+    expect(h.headline).toMatchObject({ level: 'var99', before: 2, after: 0.9, validatedBefore: true, validatedAfter: false });
+    expect(h.headlineNote).toMatch(/diagnostic/);
   });
 });

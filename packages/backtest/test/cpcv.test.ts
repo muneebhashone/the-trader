@@ -26,6 +26,31 @@ describe('cpcv', () => {
     expect(r.pbo).not.toBeNull();
   }, 120_000);
 
+  it('corrects fallback alpha by the correlated-grid DSR effective trial count', () => {
+    const r = cpcv(walk(900, 11, 0.001), donchian, {
+      symbol: 'BTCUSDT', tf: '1d', minTrades: 0, space: { entry: [20, 21, 22] }, purge: 10000,
+      priorTrials: { n: 3902, sum: 0, sumSq: 2 },
+    });
+    const alpha = r.fallbackAlpha!;
+    expect(alpha.rawLedgerTrials).toBeGreaterThan(3902);
+    expect(alpha.selectionTrials).toBe(r.headline.deflation.deskLedger.effectiveTrials);
+    expect(alpha.selectionTrials).toBeLessThan(alpha.rawLedgerTrials);
+    expect(alpha.pValue).toBeGreaterThan(0);
+    expect(alpha.effectiveAdjustedPValue).toBeCloseTo(Math.min(1, alpha.pValue! * alpha.selectionTrials!));
+    expect(r.headline.verdict).toBe('inconclusive');
+  });
+
+  it('recovers alpha and beta from paired daily benchmark returns', async () => {
+    const { betaMatchedAlphaBootstrap } = await import('@trader/shared');
+    const hold = walk(500, 5).slice(1).map(c => c.close / c.open - 1);
+    const strategy = hold.map(r => 0.0005 + 0.25 * r);
+    const test = betaMatchedAlphaBootstrap(strategy, hold, 15)!;
+    expect(test.beta).toBeCloseTo(0.25, 10);
+    expect(test.dailyAlpha).toBeCloseTo(0.0005, 10);
+    expect(test.pValue).toBeLessThan(0.01);
+    expect(betaMatchedAlphaBootstrap(strategy, hold, 400)).toBeNull();
+  });
+
   it('does not warn about missing financing on spot crypto', () => {
     const r = runBacktest(walk(100, 5), donchian, { symbol: 'BTCUSDT', tf: '1d', config: { financing: true } });
     expect(r.warnings.join(' ')).not.toMatch(/No historical financing/i);
@@ -39,6 +64,29 @@ describe('cpcv', () => {
     expect(warning).not.toMatch(/effective configurations \(\d/);
     expect(r.runOnlyDeflatedSharpe?.rawTrials).toBeLessThan(r.cumulativeTrials);
     expect(r.runOnlyDeflatedSharpe?.label).toMatch(/global ledger by design/);
+  });
+
+  it('keeps inherited trials out of OOS support and displays both DSR bases', () => {
+    const r = cpcv(walk(900, 11, 0.001), donchian, {
+      symbol: 'BTCUSDT', tf: '1d', space: { entry: [20, 21] }, minTrades: 0, purge: 0,
+      priorTrials: { n: 500, sum: 0, sumSq: 2 },
+    });
+    expect(r.pathSharpes.length).toBeGreaterThanOrEqual(6);
+    expect(r.configEffectiveN).toBeLessThan(3);
+    expect(r.oosBandIsDistribution).toBe(false);
+    expect(r.headline.deflation).toMatchObject({
+      deskLedger: { value: r.deflatedSharpe, rawTrials: r.cumulativeTrials, effectiveTrials: r.ledgerEffectiveTrials },
+      runOnly: { value: r.runOnlyDeflatedSharpe?.value, rawTrials: r.trialStats.n },
+      inheritedTrials: 500,
+    });
+    expect(r.headline.pbo).not.toBeNull();
+    expect(r.headline.pboAssessment).toMatchObject({
+      status: 'diagnostic',
+      reasons: expect.arrayContaining([expect.stringMatching(/effective current-run/)]),
+      method: expect.stringMatching(/CSCV.*independent/),
+    });
+    expect(r.headline.reasons.join(' ')).toMatch(/Desk-ledger DSR.*500 inherited.*run-only DSR/i);
+    expect(r.headline.verdict).not.toBe('likely-real');
   });
 
   it('on a strongly rising market, beating cash is not enough: it must beat buy & hold', () => {
@@ -88,6 +136,11 @@ describe('cpcv', () => {
     expect(r.headline.reasons.join(' ')).toMatch(/every 2–10 group layout.*caps/);
     expect(r.headline.verdict).toBe('inconclusive');
     expect(r.fallbackBootstrap?.label).toMatch(/does not correct for selection/);
+    const alpha = r.fallbackAlpha!;
+    expect(alpha).toMatchObject({ label: expect.stringMatching(/Fallback alpha.*Bonferroni/), beta: expect.any(Number), annualizedAlpha: expect.any(Number), selectionTrials: r.ledgerEffectiveTrials });
+    expect(alpha.pValue).toBeGreaterThan(0);
+    expect(alpha.adjustedPValue).toBeCloseTo(Math.min(1, alpha.pValue! * alpha.selectionTrials!));
+    expect(alpha.blockLengthDays).toBeGreaterThanOrEqual(r.fallbackBootstrap!.medianHoldingDays);
     expect(r.fallbackBootstrap!.blockLengthDays).toBeGreaterThanOrEqual(r.fallbackBootstrap!.medianHoldingDays);
     expect(r.purgeSensitivity?.label).toMatch(/PBO.*does not change with purge/);
     expect(r.purgeSensitivity!.rows.map(row => row.multiple)).toEqual([0.5, 1, 1.5]);
@@ -182,6 +235,38 @@ describe('cpcv', () => {
     expect(r.metrics.maxExposure).toBeCloseTo(Math.max(...r.equity.map(e => Math.abs(e.exposure))));
     expect(r.metrics.maxExposure).toBeGreaterThan(1);
     expect(r.warnings.join(' ')).toMatch(/fixed quantity.*not a continuously rebalanced exposure target/i);
+  });
+  it('resizes funded perps daily or weekly with broker fills, preserving the entry target', () => {
+    const inst = tradedInstrument('BTCUSDT', { perp: true });
+    const data = walk(160, 22).map(c => ({ ...c, open: 100, close: 100, high: 100, low: 100 }));
+    const strategy = BUILTIN_STRATEGIES.find(s => s.name === 'buy-and-hold')!;
+    const base = { symbol: 'BTCUSDT', tf: '1d', inst, financing: { source: 'test', at: () => ({ fundingRate: 0.001 }) } };
+    const run = (rebalance: 'none' | 'daily' | 'weekly') => runBacktest(data, strategy, {
+      ...base, config: { closeAtEnd: false, rebalance, leverage: 1, fast: true, costMultiplier: 0, spread: 0 },
+    });
+    const fixed = run('none'), daily = run('daily'), weekly = run('weekly');
+    expect(fixed.metrics.perpExposure?.rebalanceOrders).toBe(0);
+    expect(fixed.warnings.join(' ')).toMatch(/drift exceeded 1.2x/);
+    expect(daily.metrics.perpExposure!.maxExposureToTarget).toBeLessThan(1.01);
+    expect(weekly.metrics.perpExposure!.maxExposureToTarget).toBeLessThan(1.04);
+    expect(daily.metrics.perpExposure!.rebalanceOrders).toBeGreaterThan(weekly.metrics.perpExposure!.rebalanceOrders);
+    expect(weekly.metrics.perpExposure!.rebalanceOrders).toBeGreaterThan(0);
+    expect(daily.metrics.financing).toBeGreaterThan(weekly.metrics.financing);
+    expect(weekly.metrics.financing).toBeGreaterThan(fixed.metrics.financing);
+    expect(daily.metrics.financing).toBeCloseTo(daily.metrics.endEquity - 10000, 8);
+    expect(daily.final!.position!.qty).toBeLessThan(fixed.final!.position!.qty);
+  });
+
+  it('warns if cumulative perp funding becomes larger than the initial balance', () => {
+    const inst = tradedInstrument('BTCUSDT', { perp: true });
+    const data = walk(120, 22).map(c => ({ ...c, open: 100, close: 100, high: 100, low: 100 }));
+    const strategy = BUILTIN_STRATEGIES.find(s => s.name === 'buy-and-hold')!;
+    const out = runBacktest(data, strategy, { symbol: 'BTCUSDT', tf: '1d', inst,
+      config: { fast: true, rebalance: 'daily', closeAtEnd: false, costMultiplier: 0 },
+      financing: { source: 'test', at: () => ({ fundingRate: -0.004 }) },
+    });
+    expect(out.metrics.perpExposure!.peakAbsoluteCumulativeFundingUsd).toBeGreaterThan(10000);
+    expect(out.warnings.join(' ')).toMatch(/funding exceeded starting balance/);
   });
   it('uses the same activity filter as optimize and reports it', () => {
     const data = walk(200, 12);

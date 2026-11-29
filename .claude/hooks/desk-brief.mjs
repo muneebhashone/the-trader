@@ -112,6 +112,8 @@ if (!accounts) {
 }
 if (health?.feeds?.providers || health?.feeds?.unavailable) {
   const down = Object.entries(health.feeds.providers ?? {}).filter(([, v]) => v.active && !v.ok).map(([k]) => k);
+  const binance = health.feeds.providers?.binance;
+  if (binance?.detail) lines.push(`Binance: ${binance.detail}.`);
   const tv = health.feeds.tradingview;
   const unavailable = (Array.isArray(health.feeds.unavailable) ? health.feeds.unavailable : [])
     .map((u) => (typeof u === 'string' ? u : u?.detail || (u?.source ? `${u.source}: ${u.status ?? 'unavailable'}` : '')))
@@ -119,7 +121,10 @@ if (health?.feeds?.providers || health?.feeds?.unavailable) {
   const feeds = health.feeds.providers
     ? `Feeds: crypto via ${health.feeds.cryptoStream ?? '?'}${tv ? `, TradingView ${tv.connected ? 'connected' : 'DOWN'}${tv.lastDataAgoSec != null ? ` (last data ${tv.lastDataAgoSec}s ago)` : ''}` : ''}${down.length ? `; DOWN: ${down.join(', ')}` : ''}`
     : 'Feeds';
-  lines.push(`${feeds}${unavailable.length ? `. Unavailable: ${unavailable.join('; ')}` : ''}.`);
+  // these are instruments one keyed venue does not list (OANDA), not dead feeds: the board and quotes still get them
+  // from the next provider, so say that instead of "unavailable", which contradicted the macro board
+  const venues = [...new Set((Array.isArray(health.feeds.unavailable) ? health.feeds.unavailable : []).map((u) => (typeof u === 'object' && u?.source ? String(u.source).toUpperCase() : 'one venue')))];
+  lines.push(`${feeds}${unavailable.length ? `. Not listed on ${venues.join('/')} (other feeds still quote them; each result names the venue it used): ${unavailable.join('; ')}` : ''}.`);
 }
 if (route) lines.push(`Broker bridge: kill switch ${route.killed ? 'ENGAGED' : 'armed'}; ${(route.venues ?? []).map((v) => `${v.venue} ${v.env} ${v.ok ? 'ok' : 'not connected'}`).join(', ') || 'no venues configured'}. Real-money routing is blocked from this session by the desk guard.`);
 if (desk?.calls) {

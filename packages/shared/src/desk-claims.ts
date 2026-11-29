@@ -20,6 +20,7 @@ export interface BoardPrint {
   unit?: string;
   /** Feed the board priced this row from, e.g. `tradingview OANDA:XAUUSD`. */
   feed?: string;
+  venue?: string | null;
 }
 
 export interface DeskContradiction {

@@ -14,6 +14,7 @@
  *     with b = 0, r = 0, the same as the book's own marks.
  */
 import { DIVIDEND_TREE_STEPS, baw, binomialAmerican } from './american.ts';
+import type { Candle } from './types.ts';
 import { bsm } from './options.ts';
 
 /** `BTC-25DEC26-50000-P:1,SPY261218C00600000:-2` → proposed option trades (qty in contracts, negative = sell). */
@@ -54,6 +55,56 @@ export interface OptionRiskLeg {
 }
 
 const DAY_T = 1 / 365;
+const DAY_SECONDS = 86400;
+const ATR_PERIOD = 14;
+const ASSUMED_IV_POINTS = 5;
+
+export function optionGapRisk(legs: OptionRiskLeg[], history: Record<string, Candle[]>, volIndex: Record<string, Map<number, number>>) {
+  const underlyings = [...new Set(legs.filter(leg => leg.units !== 0).map(leg => leg.underlying))];
+  return underlyings.map(underlying => {
+    const book = legs.filter(leg => leg.underlying === underlying && leg.units !== 0);
+    const today = Math.floor(Date.now() / 1000 / DAY_SECONDS);
+    const byDay = new Map((history[underlying] ?? []).filter(bar =>
+      Math.floor(bar.time / DAY_SECONDS) < today && [bar.high, bar.low, bar.close].every(Number.isFinite) &&
+      bar.low > 0 && bar.high >= bar.low && bar.close > 0).map(bar => [Math.floor(bar.time / DAY_SECONDS), bar]));
+    const bars = [...byDay.values()].sort((a, b) => a.time - b.time);
+    const recent = bars.slice(-(ATR_PERIOD + 1));
+    if (recent.length <= ATR_PERIOD) return { underlying, atr: null, scenarios: [], warning: 'Daily ATR needs 15 completed daily bars.' };
+    const last = recent.at(-1)!;
+    const atr = recent.slice(1).reduce((sum, bar, i) =>
+      sum + Math.max(bar.high - bar.low, Math.abs(bar.high - recent[i].close), Math.abs(bar.low - recent[i].close)), 0) / ATR_PERIOD;
+    const index = volIndex[underlying];
+    const inverseMoves: number[] = [];
+    for (let i = 1; i < bars.length; i++) {
+      const from = Math.floor(bars[i - 1].time / DAY_SECONDS);
+      const to = Math.floor(bars[i].time / DAY_SECONDS);
+      const before = index?.get(from);
+      const after = index?.get(to);
+      if (to !== from + 1 || !before || !after || !(before > 0 && after > 0)) continue;
+      const change = after / before - 1;
+      if (Number.isFinite(change) && change * (bars[i].close - bars[i - 1].close) < 0) inverseMoves.push(Math.abs(change));
+    }
+    inverseMoves.sort((a, b) => a - b);
+    const mid = Math.floor(inverseMoves.length / 2);
+    const dvolPerAtr = inverseMoves.length >= 10 ? (inverseMoves[mid] + inverseMoves[Math.floor((inverseMoves.length - 1) / 2)]) / 2 : null;
+    return {
+      underlying, atr, referenceClose: last.close, referenceTime: last.time, period: ATR_PERIOD,
+      label: 'Instantaneous option-only full revaluation in USD. ATR is the mean of 14 completed daily true ranges. Time to expiry is unchanged.',
+      ivModel: dvolPerAtr === null ? 'Assumed ±5 IV points per ATR (fewer than 10 paired inverse spot/DVOL daily moves).' :
+        'Compound the median absolute relative DVOL change on inverse spot/DVOL days once per ATR, up for spot declines and down for advances.',
+      ...(dvolPerAtr === null ? {} : { source: 'Deribit DVOL' }),
+      dvolDailyObservations: inverseMoves.length, dvolRelativeMovePerAtr: dvolPerAtr,
+      scenarios: [-3, -2, -1, 1, 2, 3].map(atrMultiple => {
+        const spotReturn = Math.max(-1, atrMultiple * atr / last.close);
+        const ivMultiplier = dvolPerAtr === null ? null : (1 + dvolPerAtr) ** -atrMultiple;
+        const ivShiftPoints = ivMultiplier === null ? -atrMultiple * ASSUMED_IV_POINTS : null;
+        const pnl = book.reduce((sum, leg) => sum + legPnl(leg, spotReturn,
+          ivMultiplier === null ? ivShiftPoints! / 100 : leg.sigma * (ivMultiplier - 1), 0), 0);
+        return { atrMultiple, spotReturn, spotFloored: atrMultiple * atr < -last.close, ivMultiplier, ivShiftPoints, pnl, loss: Math.max(0, -pnl) };
+      }),
+    };
+  });
+}
 
 export function legValue(leg: OptionRiskLeg, S: number, T: number, sigma: number): number {
   if (!(S > 0)) return leg.type === 'put' ? leg.strike : 0;
