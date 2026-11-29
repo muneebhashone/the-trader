@@ -22,6 +22,10 @@ describe('daily CPCV history', () => {
     const short: any = await service.run({ ...base, from: start + 200 * day }, 'full-explicit-test');
     expect(short.history.loadedFrom).toBe(start + 200 * day);
     expect(short.bars).toBe(300);
+    expect(short.result.turnoverPrecheck.years).toBeCloseTo(299 / 365.25);
+    expect(short.result.selectionRule.sampleYears).toBeCloseTo(299 / 365.25);
+    expect(short.result.minBtl?.haveYears ?? 299 / 365.25).toBeCloseTo(299 / 365.25);
+    expect(short.result.turnoverPrecheck.warning).toContain('0.82 years');
     expect(short.fullHistoryComparison).toMatchObject({ available: true, bars: 500, range: [start, start + 499 * day] });
     expect(typeof short.fullHistoryComparison.paths).toBe('number');
     expect(short.fullHistoryComparison.note).toMatch(/extend.*start/i);
