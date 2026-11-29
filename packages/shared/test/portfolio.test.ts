@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Candle, portfolioRisk, seededRng, normInv } from '../src/index.ts';
+import { type Candle, type OptionRiskLeg, legValue, portfolioRisk, seededRng, normInv } from '../src/index.ts';
 
 const DAY = 86400;
 function series(rets: number[]): Candle[] {
@@ -26,6 +26,29 @@ describe('portfolio risk', () => {
     expect(doubled.diversification!).toBeCloseTo(1, 6);
     expect(doubled.warnings.join(' ')).toMatch(/one bet, sized twice/);
     expect(doubled.positions.reduce((a, p) => a + p.esContribution, 0)).toBeCloseTo(1, 6);
+  });
+
+  it('reprices six ATR gaps using inverse DVOL moves, and labels an assumed IV or unavailable ATR', () => {
+    const bars = Array.from({ length: 25 }, (_, i) => {
+      const close = i % 2 ? 101 : 100;
+      return { time: i * DAY, open: close, high: close + 2, low: close - 2, close, volume: 1 };
+    });
+    const leg: OptionRiskLeg = { symbol: 'BTC-C', underlying: 'BTCUSDT', S: 200, strike: 200, T: 0.1, sigma: 0.5, r: 0, type: 'call', style: 'crypto', units: 2 };
+    const dvol = new Map(bars.map((_c, i) => [i, i % 2 ? 50 : 55]));
+    const [gap] = portfolioRisk([], { BTCUSDT: bars }, 10_000, [leg], { BTCUSDT: dvol }).optionGapRisk;
+    expect(gap.atr).toBe(4);
+    expect(gap.scenarios.map(s => s.atrMultiple)).toEqual([-3, -2, -1, 1, 2, 3]);
+    const down = gap.scenarios[0], up = gap.scenarios[5];
+    expect(down.spotReturn).toBeCloseTo(-0.12);
+    expect(down.ivMultiplier).toBeGreaterThan(1);
+    expect(up.ivMultiplier).toBeLessThan(1);
+    const pnl = 2 * (legValue(leg, 176, leg.T, leg.sigma * down.ivMultiplier!) - legValue(leg, 200, leg.T, leg.sigma));
+    expect(down.pnl).toBeCloseTo(pnl, 10);
+    expect(down.loss).toBeCloseTo(Math.max(0, -pnl), 10);
+    const [assumed] = portfolioRisk([], { BTCUSDT: bars }, 10_000, [leg]).optionGapRisk;
+    expect(assumed).toMatchObject({ ivModel: expect.stringMatching(/assumed/i) });
+    expect(assumed.scenarios[0].ivShiftPoints).toBe(15);
+    expect(portfolioRisk([], {}, 10_000, [leg]).optionGapRisk[0]).toMatchObject({ atr: null, scenarios: [] });
   });
 
   it('VaR99 ≥ VaR95, ES ≥ VaR95, and the worst day is the most negative P&L', () => {

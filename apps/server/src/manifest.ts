@@ -140,7 +140,7 @@ export function dataFingerprint(job: any, sources?: unknown, feeds?: HistoryFeed
 
 /** Identity of the actual search, independent of ledger state and request time. */
 export function searchFingerprint(job: any, sources?: unknown, feeds?: HistoryFeed[]): string {
-  const { priorTrials, dataWarnings, strategyDir, candles, universe, force, ...settings } = job;
+  const { priorTrials, priorLoadedTrials, ledgerContributorIds, excludedLedgerContributorIds, dataWarnings, strategyDir, candles, universe, force, ...settings } = job;
   const strategyHash = job.strategyPath ? sha(fs.readFileSync(job.strategyPath)) : undefined;
   return sha(canonical({ dataHash: dataFingerprint(job, sources, feeds), settings, strategyHash }));
 }

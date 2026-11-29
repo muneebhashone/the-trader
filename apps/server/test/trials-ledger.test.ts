@@ -13,6 +13,10 @@ describe('trials ledger strategy labels', () => {
     expect(priorTrials(['BTC'], '1d', 1, 20).stats.n).toBe(17);
     expect(priorTrials(['BTC'], '1d', 1, 20, 'buy-and-hold').hypothesisStats.n).toBe(4);
     expect(row.deskN).toBe(17);
+    const [explained] = await trialsSummary(true);
+    expect(explained.priorRuns).toEqual(expect.arrayContaining([
+      expect.objectContaining({ strategy: 'removed-custom', strategySource: 'not loaded', trials: 13, configurations: null }),
+    ]));
     expect(row.hypotheses).toContainEqual({ strategy: 'buy-and-hold', dataset: 'BTC@1d', trials: 4 });
   });
 });

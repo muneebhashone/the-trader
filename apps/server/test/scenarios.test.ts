@@ -36,6 +36,11 @@ describe('POST /api/risk/scenarios', () => {
     expect(body.warnings.join(' ')).toContain('source down');
     expect(body.sources).toContainEqual(expect.objectContaining({ symbol: 'SPY', source: 'mock-yahoo' }));
     expect(seen).toContain('SPY:1d:501');
+    const crypto = await app.inject({ method: 'POST', url: '/api/risk/scenarios',
+      payload: { includeBuiltins: false, add: [{ symbol: 'BTCUSDT', usd: 1000 }], shocks: [{ name: 'equities', moves: { SPY: -0.1 } }] } });
+    expect(seen).toContain('QQQ:1d:501');
+    expect(crypto.json().sources).toContainEqual(expect.objectContaining({ symbol: 'QQQ', source: 'mock-yahoo' }));
+    expect(crypto.json().scenarios[0].positions.find((p: any) => p.symbol === 'BTCUSDT')).toMatchObject({ factorMoves: { QQQ: -0.1 }, beta: { QQQ: 1 } });
     const defaults = await app.inject({ method: 'POST', url: '/api/risk/scenarios', payload: { add: [{ symbol: 'SPY', usd: 1000 }], shocks: [{ name: 'custom', moves: { SPY: -0.1 } }] } });
     expect(defaults.json().scenarios).toHaveLength(10);
     expect(defaults.json().scenarios.at(-1).positions.find((p: any) => p.symbol === 'SPY')).toMatchObject({ method: 'direct', pnl: -100 });

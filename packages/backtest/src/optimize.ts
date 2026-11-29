@@ -8,7 +8,7 @@
  *   - plateau robustness: how the neighbouring parameter sets did (a lone spike is a curve-fit)
  *   - walk-forward: optimise on one window, trade the next unseen one, stitch only unseen results
  */
-import { type TrialStats, emptyStats, mergeStats, statsOf, statsVariance } from './trials.ts';
+import { LOADED_TRIALS_NOTE, type TrialStats, emptyStats, mergeStats, statsOf, statsVariance } from './trials.ts';
 import { type Candle, deflatedSharpe, expectedMaxSharpe, moments } from '@trader/shared';
 import { defaultParams, runBacktest, type RunOptions, warmupBars } from './engine.ts';
 import { type PortfolioOptions, type PortfolioResult, type PortfolioStrategy, runPortfolioBacktest } from './portfolio.ts';
@@ -127,6 +127,7 @@ export interface OptimizeOptions extends RunOptions {
    * the 50 sets you tried yesterday are part of the search that produced today's winner.
    */
   priorTrials?: TrialStats;
+  priorLoadedTrials?: TrialStats;
 }
 
 /** One common activity rule for full samples and each walk-forward training window. */
@@ -187,6 +188,8 @@ export interface OptimizeResult<R extends Scored = BacktestResult> {
   verdict: string;
   /** per-bar Sharpe statistics of this run's trials — what the ledger records */
   trialStats: TrialStats;
+  trialConfigurations: Params[];
+  loadedStrategiesOnlyDeflatedSharpe: { value: number | null; rawTrials: number; excludedInheritedTrials: number; label: string } | null;
   /** trials from earlier runs on the same data that the deflation also counted */
   priorTrials: number;
   /** total N used by the Deflated Sharpe: prior + this run */
@@ -208,7 +211,7 @@ export function optimizePortfolio(data: Record<string, Candle[]>, strategy: Port
   return search((p, fast) => runPortfolioBacktest(data, strategy, { ...opts, onProgress: undefined, params: p, config: { ...opts.config, fast: fast || opts.config?.fast } }), { ...opts, space, strategyDefaults: Object.fromEntries(Object.entries(strategy.params).map(([k, v]) => [k, v.default])), requestedParams: { ...Object.fromEntries(Object.entries(strategy.params).map(([k, v]) => [k, v.default])), ...(opts.params as Params) }, selectionRule: selectionRuleFor(times, opts.minTrades, opts.maxDrawdown, 'orders') });
 }
 
-type SearchOptions = Pick<OptimizeOptions, 'objective' | 'minTrades' | 'maxTrials' | 'maxDrawdown' | 'onProgress' | 'seed' | 'priorTrials'> & { space: SearchSpace; selectionRule: SelectionRule; requestedParams: Params; strategyDefaults: Params };
+type SearchOptions = Pick<OptimizeOptions, 'objective' | 'minTrades' | 'maxTrials' | 'maxDrawdown' | 'onProgress' | 'seed' | 'priorTrials' | 'priorLoadedTrials'> & { space: SearchSpace; selectionRule: SelectionRule; requestedParams: Params; strategyDefaults: Params };
 
 /** The search itself, independent of what is being backtested. */
 function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: SearchOptions): OptimizeResult<R> {
@@ -273,7 +276,11 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
   const active = trials.filter((t) => t.trades > 0 && Number.isFinite(t.srBar));
   const separateRequested = requestedExtra && !sets.some(sameRequested);
   const requestedSr = requestedResult && requestedResult.metrics.barsPerYear > 0 ? requestedResult.metrics.sharpe / Math.sqrt(requestedResult.metrics.barsPerYear) : null;
-  const trialStats = best ? statsOf([...trials.filter(t => Number.isFinite(t.srBar)).map((t) => t.srBar), ...(separateRequested && requestedSr !== null ? [requestedSr] : [])]) : emptyStats();
+  const evaluated = best ? trials.filter(t => Number.isFinite(t.srBar)).map(t => ({ params: { ...opts.strategyDefaults, ...t.params }, srBar: t.srBar })) : [];
+  if (best && separateRequested && requestedSr !== null) evaluated.push({ params: opts.requestedParams, srBar: requestedSr });
+  const trialStats = statsOf(evaluated.map(t => t.srBar));
+  const trialConfigurations = evaluated.map(t => t.params);
+  let loadedStrategiesOnlyDeflatedSharpe: OptimizeResult<R>['loadedStrategiesOnlyDeflatedSharpe'] = null;
   const prior = opts.priorTrials && opts.priorTrials.n > 0 ? opts.priorTrials : undefined;
   const tested = trials.length + (separateRequested ? 1 : 0);
   const N = (best ? tested : 0) + (prior?.n ?? 0);
@@ -284,6 +291,11 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
     const eq = bestResult.equity.map((e) => e.equity);
     const rets = eq.slice(1).map((e, i) => (eq[i] > 0 ? e / eq[i] - 1 : 0));
     dsr = deflatedSharpe(rets, N, srVar);
+    if (opts.priorLoadedTrials) {
+      const filtered = mergeStats(opts.priorLoadedTrials, trialStats);
+      const excludedInheritedTrials = (prior?.n ?? 0) - opts.priorLoadedTrials.n;
+      loadedStrategiesOnlyDeflatedSharpe = { value: deflatedSharpe(rets, N - excludedInheritedTrials, statsVariance(filtered) ?? moments(active.map(t => t.srBar)).std ** 2), rawTrials: N - excludedInheritedTrials, excludedInheritedTrials, label: LOADED_TRIALS_NOTE };
+    }
     runOnlyDeflatedSharpe = { value: deflatedSharpe(rets, tested, statsVariance(trialStats) ?? moments(active.map(t => t.srBar)).std ** 2), rawTrials: tested, label: 'This-run-only DSR sensitivity; the headline DSR uses the global ledger by design.' };
     if (prior) inheritedOnlyDeflatedSharpe = { value: deflatedSharpe(rets, prior.n, statsVariance(prior) ?? srVar), rawTrials: prior.n, label: 'Inherited ledger only sensitivity; headline uses the global ledger including this run.' };
     luck = expectedMaxSharpe(N, srVar) * Math.sqrt(bestResult.metrics.barsPerYear);
@@ -291,7 +303,7 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
   }
   let verdict = best ? verdictOf(best, dsr, plateau) : `No configuration passed the ${minTrades} ${opts.selectionRule.activity} minimum${opts.maxDrawdown === undefined ? '' : ` and maximum drawdown ${(opts.maxDrawdown * 100).toFixed(1)}%`}; no trials were added to the ledger. Lower minTrades or loosen maxDrawdown, or use a longer sample.`;
   if (prior && best) verdict = `Deflated against all ${N} trials run on this data so far (${prior.n} in earlier runs, ${trials.length} now). ` + verdict;
-  return { objective, selectionRule: opts.selectionRule, requestedConfig, trials, tested, gridSize, best, bestResult, deflatedSharpe: dsr, runOnlyDeflatedSharpe, inheritedOnlyDeflatedSharpe, luckSharpe: luck, plateau, verdict, trialStats, priorTrials: prior?.n ?? 0, cumulativeTrials: N };
+  return { objective, selectionRule: opts.selectionRule, requestedConfig, trials, tested, gridSize, best, bestResult, deflatedSharpe: dsr, runOnlyDeflatedSharpe, inheritedOnlyDeflatedSharpe, luckSharpe: luck, plateau, verdict, trialStats, trialConfigurations, loadedStrategiesOnlyDeflatedSharpe, priorTrials: prior?.n ?? 0, cumulativeTrials: N };
 }
 
 /** Neighbours = sets one grid step away in exactly one parameter. */
@@ -368,8 +380,9 @@ export interface WalkForwardResult {
   oosSharpe: number;
   oosMaxDrawdown: number;
   oosTrades: number;
-  /** pooled statistics of every in-sample trial across the folds (for the multiple-testing ledger) */
+  /** pooled statistics of distinct in-sample configurations across the folds (for the multiple-testing ledger) */
   trialStats?: TrialStats;
+  trialConfigurations?: Params[];
   /** what oosTrades counts: closed trades, or rebalance orders for a portfolio */
   oosUnit?: 'trades' | 'orders';
   /** false when no fold found a parameter set that passed the filters */
@@ -382,6 +395,7 @@ export interface WalkForwardResult {
 }
 
 interface WalkAdapter<R extends Scored> {
+  strategyDefaults: Params;
   /** timeline length (bars) */
   n: number;
   warm: number;
@@ -414,7 +428,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
   const oosRets: number[] = [];
   let oosTrades = 0;
   let trialStats = emptyStats();
-  const uniqueTrials = new Map<string, number[]>();
+  const uniqueTrials = new Map<string, { params: Params; sharpes: number[] }>();
   let unit: 'trades' | 'orders' = 'trades';
   let anyValid = false;
   let isAnnSum = 0;
@@ -427,12 +441,13 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
     const opt = a.optimizeOn(isFrom, isTo, Math.min(isFrom + warm, isTo));
     if (opt.best) for (const trial of opt.trials) {
       if (!Number.isFinite(trial.srBar)) continue;
-      const key = JSON.stringify(Object.entries(trial.params).sort(([a], [b]) => a.localeCompare(b)));
-      const values = uniqueTrials.get(key) ?? [];
-      values.push(trial.srBar);
-      uniqueTrials.set(key, values);
+      const params = { ...a.strategyDefaults, ...trial.params };
+      const key = JSON.stringify(Object.entries(params).sort(([a], [b]) => a.localeCompare(b)));
+      const item = uniqueTrials.get(key) ?? { params, sharpes: [] };
+      item.sharpes.push(trial.srBar);
+      uniqueTrials.set(key, item);
     }
-    trialStats = statsOf([...uniqueTrials.values()].map(values => values.reduce((a, b) => a + b, 0) / values.length));
+    trialStats = statsOf([...uniqueTrials.values()].map(({ sharpes }) => sharpes.reduce((a, b) => a + b, 0) / sharpes.length));
     const fold: Fold = { fold: f + 1, isFrom: a.timeAt(isFrom), isTo: a.timeAt(isTo), oosFrom: a.timeAt(oosFrom), oosTo: a.timeAt(oosTo), params: opt.best?.params ?? null, isScore: opt.best?.score ?? null, isReturnAnn: null, oos: null, selectionRule: opt.selectionRule, trainBars: isTo - Math.min(isFrom + warm, isTo) + 1, testBars: O, warmupBars: Math.min(warm, isTo - isFrom), trainFrom: a.timeAt(Math.min(isFrom + warm, isTo)) };
     if (opt.best && opt.bestResult) {
       anyValid = true;
@@ -483,6 +498,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
     oosMaxDrawdown: mdd,
     oosTrades,
     trialStats,
+    trialConfigurations: [...uniqueTrials.values()].map(t => t.params),
     oosUnit: unit,
     anyValid,
     efficiency,
@@ -502,6 +518,7 @@ export function walkForward(candles: Candle[], strategy: Strategy<any>, opts: Wa
   return walk(
     {
       n: window.length,
+      strategyDefaults: defaultParams(strategy),
       warm: availableWarm || warm,
       gridSize: spaceSize(opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params)),
       searchSpace: opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params),
@@ -538,6 +555,7 @@ export function walkForwardPortfolio(data: Record<string, Candle[]>, strategy: P
   return walk(
     {
       n: times.length,
+      strategyDefaults: defaults,
       warm,
       gridSize: spaceSize(space),
       searchSpace: space,
