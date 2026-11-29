@@ -12,3 +12,4 @@ export * from './sp500.ts';
 export * from './derivatives.ts';
 export * from './crypto-derivs.ts';
 export * from './event-calendar.ts';
+export * from './public-book.ts';

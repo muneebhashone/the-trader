@@ -32,6 +32,7 @@ import * as repo from './repo.ts';
 import { loadedStrategyNames, priorTrials, recordTrials } from './trials-ledger.ts';
 import { PIT_UNIVERSES, isPitSpec, resolvePitUniverse } from './pit-universe.ts';
 import { membershipCoverage } from '@trader/backtest';
+import { ResearchCostService, type ResearchCostReport } from './research-costs.ts';
 
 export interface FinancingPayload {
   data: FinancingData;
@@ -43,6 +44,7 @@ interface Registration { hypothesis: string; config: Params; declaredAt: string 
 interface RegistrationTrial { runId: string | null; tf: string; trials: number; ranAt: string; inDeskDsr: boolean }
 
 export interface BacktestJob {
+  costs?: ResearchCostReport;
   preRegistered?: Registration;
   registrationPrior?: RegistrationTrial[];
   mode: 'backtest' | 'optimize' | 'walkforward' | 'cpcv' | 'portfolio' | 'portfolio-optimize' | 'portfolio-walkforward';
@@ -113,7 +115,7 @@ export interface BacktestRequest {
   to?: number;
   data?: { path: string };
   params?: Params;
-  config?: Omit<BacktestConfig, 'magnifier' | 'tradeFrom' | 'fast'>;
+  config?: Omit<BacktestConfig, 'magnifier' | 'tradeFrom' | 'fast' | 'publicBooks'>;
   magnify?: string;
   audit?: boolean;
   /** parameters to search (each over its min/max/step); others stay at `params` */
@@ -183,6 +185,7 @@ export class BacktestService {
   constructor(
     private hub: MarketHub,
     private onProgress: (id: string, p: { done: number; total: number }) => void = () => {},
+    readonly costs = new ResearchCostService(),
   ) {}
 
   async strategies() {
@@ -200,6 +203,10 @@ export class BacktestService {
         ...Object.fromEntries(Object.entries(PIT_UNIVERSES).map(([k, u]) => [k, { description: u.description, symbols: [] as string[], pointInTime: true }])),
       },
     };
+  }
+
+  private async researchCosts(req: BacktestRequest, instruments: Instrument[], feeds: HistoryFeed[]) {
+    return this.costs.forBacktest(instruments, feeds, { ...req.config, costMultiplier: req.costMultiplier ?? req.config?.costMultiplier }, req.calibrated);
   }
 
   private async financing(inst: Instrument, candles: Candle[]): Promise<FinancingPayload | undefined> {
@@ -287,8 +294,10 @@ export class BacktestService {
       if (!st) throw new Error(`unknown portfolio strategy ${req.strategy}`);
       space = req.preRegistered ? Object.fromEntries(Object.entries(req.preRegistered.config).map(([k, v]) => [k, [v]])) : gridFromSpecs(st, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
     }
+    const { report: costs, ...executionCosts } = await this.researchCosts(req, Object.values(instruments), candleFeeds);
     const job: BacktestJob = {
       mode,
+      costs,
       strategy: req.strategy,
       preRegistered: req.preRegistered,
       force: req.force,
@@ -297,7 +306,7 @@ export class BacktestService {
       symbol: '',
       tf,
       params: req.params ?? {},
-      config: { ...(req.config ?? {}), tradeFrom: req.from ?? 0, costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
+      config: { ...(req.config ?? {}), tradeFrom: req.from ?? 0, costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, ...executionCosts },
       candles: [],
       universe,
       instruments,
@@ -326,7 +335,7 @@ export class BacktestService {
     const out = await this.spawn(job, id);
     const trials = finishTrials(job, id, syms, range, prior, identity, out);
     const manifest = this.record(id, req, job, out, [...sources], candleFeeds);
-    return { id, manifest, sources: [...sources], candleFeeds, warnings: dataWarnings.sort(), warmup: { barsBySymbol: warmupBySymbol, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
+    return { id, manifest, sources: [...sources], candleFeeds, costs, warnings: [...dataWarnings.sort(), ...costs.warnings], warmup: { barsBySymbol: warmupBySymbol, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
   }
 
   /** Write the run manifest (never fails the run: a manifest that can't be written is reported, not thrown). */
@@ -445,8 +454,10 @@ export class BacktestService {
     const { fx } = await conversionSeries(fetch, [inst.symbol], candles[0].time, candles[candles.length - 1].time);
     const financing = req.config?.financing === false ? undefined : await this.financing(traded, candles);
     const dividends = req.config?.dividends === false ? [] : await dividendsFor(inst, candles[0].time, candles[candles.length - 1].time + 86400);
+    const { report: costs, ...executionCosts } = await this.researchCosts(req, [traded], candleFeeds);
     const job: BacktestJob = {
       mode,
+      costs,
       inst: traded,
       fx,
       financing,
@@ -459,7 +470,7 @@ export class BacktestService {
       symbol: inst.symbol,
       tf,
       params: req.params ?? {},
-      config: { ...(req.config ?? {}), tradeFrom: warmupUsed, ...(rebalance !== undefined ? { rebalance: rebalance === 'none' ? undefined : rebalance } : {}), costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
+      config: { ...(req.config ?? {}), tradeFrom: warmupUsed, ...(rebalance !== undefined ? { rebalance: rebalance === 'none' ? undefined : rebalance } : {}), costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, ...executionCosts },
       candles,
       dataWarnings: historyWarnings,
       assets,
@@ -520,10 +531,10 @@ export class BacktestService {
       label: 'Supplementary Holm step-down correction across the alpha tests reported together, applied after each test’s effective-N correction. The CPCV verdict still uses desk-ledger DSR and the existing CPCV checks.',
       tests: alphaTests.map((a, i) => ({ ...a, holmAdjustedPValue: holm[i] })),
     } : undefined;
-    const warnings = [...historyWarnings];
+    const warnings = [...historyWarnings, ...costs.warnings];
     if (fullDailyCrypto && !sources.some(s => /binance/i.test(s))) warnings.push(`Binance history unavailable; ${sources.join(', ')} answered instead.`);
     if (fullHistoryComparison?.available === false) warnings.push(String(fullHistoryComparison.reason));
-    return { id, manifest, sources, candleFeeds, source: own?.source, warnings, bars: candles.length - warmupUsed, warmup: { bars: warmupUsed, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, fullHistoryComparison, fallbackAlphaFamily, history: fullDailyCrypto ? { requestedFrom: req.from ?? null, loadedFrom: range[0], default: req.from === undefined ? 'Full available daily history requested from 2017-01-01.' : 'Requested start preserved.' } : undefined, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
+    return { id, manifest, sources, candleFeeds, source: own?.source, costs, warnings, bars: candles.length - warmupUsed, warmup: { bars: warmupUsed, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, fullHistoryComparison, fallbackAlphaFamily, history: fullDailyCrypto ? { requestedFrom: req.from ?? null, loadedFrom: range[0], default: req.from === undefined ? 'Full available daily history requested from 2017-01-01.' : 'Requested start preserved.' } : undefined, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
   }
 }
 

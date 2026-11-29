@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+vi.mock('@trader/data', async original => ({
+  ...(await original<typeof import('@trader/data')>()),
+  fetchPublicBook: async () => { throw new Error('depth unavailable in this fixture'); },
+}));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-full-history-'));
 process.env.TRADER_DB = path.join(root, 'test.db');
 process.env.TRADER_ROOT = root;
