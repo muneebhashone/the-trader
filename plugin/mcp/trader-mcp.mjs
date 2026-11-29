@@ -42478,7 +42478,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
       "Run the Strategy Lab. Every fill goes through the same broker as the paper account (spread, fees, slippage, impact, financing at the historical rate), orders fill at the next bar open, and optimise/walk-forward deflate the winner against every trial ever run on that data.",
       'mode: backtest | optimize | walkforward | cpcv | portfolio | portfolio-optimize | portfolio-walkforward. `cpcv` accepts `symbol` or a portfolio `universe`; other single-symbol modes need `symbol` and portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
       "`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5\u201395% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report fallbackAlpha when present (beta-matched hold, raw and effective-N adjusted p-values), fallbackAlphaFamily for Holm across reported tests, walkForwardBootstrap for thin CPCV, preRegistered.declaredOnly alongside the desk-ledger DSR for declared configs, and loadedStrategiesOnly DSR when requested. Report `positionSizing`, warmup bars, fundingCoverage and perpExposure when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.",
-      "Defaults to a decision summary. Set full: true for all server detail including equity curves."
+      "Quote the per-symbol execution cost source in costs. Applied route calibration takes priority, then public depth, then the static model. Defaults to a decision summary. Set full: true for all server detail including equity curves."
     ].join(" "),
     {
       mode: external_exports.enum(["backtest", "optimize", "walkforward", "cpcv", "portfolio", "portfolio-optimize", "portfolio-walkforward"]).default("backtest"),
@@ -42496,7 +42496,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
       testGroups: external_exports.number().int().min(1).optional().describe("cpcv: k test groups per split (default 2)"),
       audit: external_exports.boolean().optional().describe("lookahead audit: re-run on truncated history"),
       force: external_exports.boolean().optional().describe("allow a verdict despite the low-turnover pre-check"),
-      calibrated: external_exports.boolean().optional().describe("use slippage fitted from real broker fills"),
+      calibrated: external_exports.boolean().optional().describe("use applied route calibration when available (default true)"),
       costMultiplier: external_exports.number().min(0).optional().describe("scale fees and slippage, for example 1.5"),
       perp: external_exports.boolean().optional().describe("crypto as the perpetual swap with real funding history"),
       rebalance: external_exports.enum(["none", "daily", "weekly"]).optional().describe("Single-symbol perps: reset exposure to its entry ratio on UTC day or week boundaries. Default none."),
@@ -42519,6 +42519,18 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     },
     { readOnlyHint: false, openWorldHint: true, idempotentHint: true },
     async ({ from, to, includeTrades, full, ...a }) => text(researchEnvelope(`POST /api/backtest (${a.mode})`, await api.post("backtest", { ...a, from: toUnix(from), to: toUnix(to) }, 6e5), full, includeTrades))
+  );
+  tool(
+    "research_costs",
+    "Show cached public order-book spread and impact by USD notional for a symbol. Use refresh: true to sample free public depth. Supports crypto spot, USDT perps, and Deribit option symbols. Applied route calibration is shown separately when available.",
+    {
+      symbol: external_exports.string(),
+      perp: external_exports.boolean().optional().describe("Use the USDT perpetual book for a linear symbol."),
+      venue: external_exports.enum(["binance", "bybit", "deribit"]).optional().describe("Preferred public venue."),
+      refresh: external_exports.boolean().default(false)
+    },
+    { readOnlyHint: false, openWorldHint: true },
+    async ({ symbol: symbol2, perp, venue, refresh }) => text(envelope(`${refresh ? "POST" : "GET"} /api/research/costs`, refresh ? await api.post("research/costs", { symbol: symbol2, perp, venue }) : await api.get("research/costs", { symbol: symbol2, perp: perp === void 0 ? void 0 : perp ? "1" : "0", venue })))
   );
   tool(
     "research_runs",

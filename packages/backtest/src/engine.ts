@@ -12,7 +12,7 @@
  *   4. bar i+1 closes → equity is marked, onBar(i+1) …
  */
 import { Broker, DEFAULT_SETTINGS, OrderError, sizeForRisk } from '@trader/engine';
-import { type Dividend, statsVsHold } from '@trader/shared';
+import { type Dividend, replaySpread, statsVsHold } from '@trader/shared';
 import { seriesView } from './series.ts';
 import {
   type Account,
@@ -173,7 +173,8 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   let inst: Instrument = opts.inst ?? resolveInstrument(opts.symbol);
   if (cfg.rebalance !== 'none' && (!inst.perp || (cfg.rebalance !== 'daily' && cfg.rebalance !== 'weekly'))) throw new Error('daily and weekly exposure rebalancing require a perpetual instrument');
   if (!cfg.financing) inst = { ...inst, financing: 'none' };
-  const spread = opts.config?.spread ?? inst.defaultSpread;
+  const depth = opts.config?.publicBooks?.[inst.symbol];
+  const spreadAt = (price: number) => replaySpread(price, inst.defaultSpread, opts.config?.spread, depth);
   const tfSec = tfSeconds(opts.tf);
   const n = candles.length;
   const warnings: string[] = [];
@@ -205,6 +206,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     { account },
     {
       costMultiplier: cfg.costMultiplier,
+      replayBooks: opts.config?.publicBooks,
       instrument: () => inst,
       rng: () => 0.5,
       idGen: (p) => `${p}${++seq}`,
@@ -327,9 +329,9 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     // never ask for more than the margin allows (leave room for the fee)
     const maxQty = (broker.summary().freeMargin * leverage * 0.995) / (ref * usdPerQuote());
     qty = Math.min(qty, maxQty);
+    if (depth && (!req.type || req.type === 'market')) qty = broker.affordableReplayMarketQty(inst.symbol, side, qty, leverage);
     const step = inst.qtyStep;
     qty = Math.floor(qty / step + 1e-9) * step;
-    void side;
     return Number(qty.toFixed(12));
   };
 
@@ -473,14 +475,14 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   const tape: TickTape | undefined = opts.config?.ticks?.length ? opts.config.ticks : undefined;
   let tickBars = 0;
   let tickMismatch = 0;
-  let depth: number | undefined;
+  let queueDepth: number | undefined;
   let prevRange: [number, number] | null = null;
   const tickPath = (c: Candle): Step[] | null => {
     if (!tape) return null;
     const a = tapeIndex(tape, c.time);
     const b = tapeIndex(tape, c.time + tfSec);
     // depth for this bar comes from the previous bar's prints only (causal)
-    depth = prevRange ? levelDepthFromTape(tape, prevRange[0], prevRange[1]) ?? depth : depth;
+    queueDepth = prevRange ? levelDepthFromTape(tape, prevRange[0], prevRange[1]) ?? queueDepth : queueDepth;
     prevRange = b > a ? [a, b] : prevRange;
     if (b <= a) return null;
     tickBars++;
@@ -518,11 +520,12 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     return barPath(c).map((st) => ({ price: st.price, time: c.time + st.frac * tfSec, kind: st.kind }));
   };
   const tick = (price: number, time: number, kind: 'open' | 'path', st?: Step) => {
+    const spread = spreadAt(price);
     const qt: Quote = { symbol: inst.symbol, bid: price - spread / 2, ask: price + spread / 2, last: price, time, kind, synthSpread: true };
     if (st?.qty !== undefined) {
       qt.tradeQty = st.qty;
       qt.aggressor = st.aggressor;
-      qt.levelDepth = depth;
+      qt.levelDepth = queueDepth;
     }
     broker.onQuote(qt);
   };
@@ -577,7 +580,8 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     const diff = desired - current;
     // Leave margin for fees and round toward the existing position.
     const allowed = diff > 0 ? Math.min(diff, Math.max(0, freeMargin) * p.leverage * 0.995 / unitUsd) : -diff;
-    const qty = +(Math.floor(allowed / inst.qtyStep + 1e-9) * inst.qtyStep).toFixed(12);
+    const rounded = +(Math.floor(allowed / inst.qtyStep + 1e-9) * inst.qtyStep).toFixed(12);
+    const qty = depth && diff > 0 ? broker.affordableReplayMarketQty(inst.symbol, p.qty > 0 ? 'buy' : 'sell', rounded, p.leverage) : rounded;
     if (Math.abs(diff) < Math.max(inst.minQty, inst.qtyStep)) return;
     if (qty < inst.minQty) { missedRebalances++; return; }
     try {
@@ -707,7 +711,9 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   if (inst.perp && inst.financing === 'funding' && cfg.financing && (!opts.financing || missingHoldFunding)) warnings.push(`Perpetual hold funding history unavailable for ${missingHoldFunding} settlement(s); the benchmark uses the instrument's fallback rate (zero if absent).`);
   if (divs.length) warnings.push(`Total return: ${divCount} dividend payment(s) ${divCash >= 0 ? 'credited' : 'charged'} (${divCash >= 0 ? '+' : ''}$${divCash.toFixed(2)}, before tax); the buy-and-hold benchmark reinvests them.`);
   else if (inst.market === 'stock' && opts.config?.dividends !== false) warnings.push('Price-only data: dividends are not included, which understates holding stocks (≈1–2%/yr for broad US indices).');
-  if (cfg.impact && IMPACT.has(inst.market) && !liquidity(candles[n - 1].time)) warnings.push('No volume in this data: market impact could not be modelled (fills assume unlimited liquidity).');
+  if (cfg.impact && IMPACT.has(inst.market) && !liquidity(candles[n - 1].time)) warnings.push(depth
+    ? 'No volume in this data: sizes outside the measured public depth ladder use the last measured impact as a floor.'
+    : 'No volume in this data: market impact could not be modelled (fills assume unlimited liquidity).');
 
   const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast);
   metrics.positionSizing = {
@@ -733,7 +739,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     tf: opts.tf,
     from: candles[startBar].time,
     to: candles[n - 1].time,
-    config: { ...cfg, leverage, spread, magnifier: !!magnifier, financingSource: opts.financing?.source, calibration: opts.config?.calibration, calibrationEvidence: opts.config?.calibrationEvidence, ticks: tape ? { bars: tickBars, prints: tape.length, source: tape.source, queueFactor: opts.config?.queueFactor ?? 1 } : undefined },
+    config: { ...cfg, leverage, spread: spreadAt(candles[startBar].open), magnifier: !!magnifier, financingSource: opts.financing?.source, calibration: opts.config?.calibration, calibrationEvidence: opts.config?.calibrationEvidence, ticks: tape ? { bars: tickBars, prints: tape.length, source: tape.source, queueFactor: opts.config?.queueFactor ?? 1 } : undefined },
     metrics,
     trades: closed,
     equity,

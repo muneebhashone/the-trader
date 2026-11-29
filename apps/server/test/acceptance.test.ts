@@ -45,6 +45,9 @@ let alpacaOrderPosts = 0;
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init?: any) => {
   const url = String(input?.url ?? input);
+  if (url.includes('/api/v3/depth') && url.includes('ETHUSDT')) {
+    return Response.json({ lastUpdateId: 123, bids: [['1999', '100']], asks: [['2001', '100']] });
+  }
   if (url.includes('/api/v3/klines')) {
     const u = new URL(url);
     const step = TF[u.searchParams.get('interval') ?? '1d'] ?? DAY;
@@ -81,6 +84,20 @@ afterAll(async () => {
 describe('Pro Day acceptance (mocked feeds)', () => {
   let accountId = '';
   let runId = '';
+
+  it('shows and refreshes the public cost ladder through the research API', async () => {
+    const empty = await call('GET', '/api/research/costs?symbol=ETHUSDT');
+    expect(empty.json.snapshot).toBeNull();
+    const fresh = await call('POST', '/api/research/costs', { symbol: 'ETHUSDT' });
+    expect(fresh.status).toBe(200);
+    expect(fresh.json).toMatchObject({
+      source: 'public-book snapshot', product: 'spot',
+      snapshot: { venue: 'binance', halfSpreadBps: 5, asOf: expect.any(Number), sampleCount: 1 },
+    });
+    const cached = await call('GET', '/api/research/costs?symbol=ETHUSDT');
+    expect(cached.json.snapshot).toEqual(fresh.json.snapshot);
+    expect((await call('GET', '/api/research/costs?symbol=ETHUSDT&venue=unknown')).status).toBe(400);
+  });
 
   it('opens an account; a trade without a stop is refused, one with a stop fills', async () => {
     const a = await call('POST', '/api/accounts', { name: 'Acceptance', mode: 'live', balance: 100_000 });

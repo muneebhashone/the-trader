@@ -618,6 +618,16 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   // backtesting (runs in a worker thread; progress is pushed over the websocket as { t: 'backtest_progress' })
   const backtests = new BacktestService(hub, (id, p) => bus.broadcast({ t: 'backtest_progress', id, ...p }));
   app.get('/api/strategies', async () => backtests.strategies());
+  const inspectResearchCosts = async (input: { symbol?: unknown; perp?: unknown; venue?: unknown }, refresh: boolean) => {
+    if (typeof input.symbol !== 'string' || !/^[A-Z0-9./_-]{1,50}$/i.test(input.symbol.trim())) throw new HttpError(400, 'a valid symbol is required');
+    const venue = input.venue;
+    if (venue !== undefined && venue !== 'binance' && venue !== 'bybit' && venue !== 'deribit') throw new HttpError(400, 'venue must be binance, bybit or deribit');
+    const perp = input.perp;
+    if (perp !== undefined && typeof perp !== 'boolean' && perp !== '1' && perp !== '0') throw new HttpError(400, 'perp must be true/false or 1/0');
+    return backtests.costs.inspect(input.symbol.trim(), perp === true || perp === '1', venue, refresh);
+  };
+  app.get('/api/research/costs', async (req: any) => inspectResearchCosts(req.query ?? {}, false));
+  app.post('/api/research/costs', async (req: any) => inspectResearchCosts(req.body ?? {}, true));
   app.post('/api/backtest', async (req: any) => {
     try {
       return await backtests.run(req.body ?? {}, req.body?.id);
