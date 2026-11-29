@@ -21547,9 +21547,22 @@ function findTraderRepo(start) {
   }
   return null;
 }
+function envRoot(name) {
+  const raw = process.env[name];
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return path.resolve(trimmed);
+}
+function sameFolder(a, b) {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
 function resolveDataRoot(cwd = process.cwd()) {
-  if (process.env.TRADER_ROOT) return { root: process.env.TRADER_ROOT, source: "TRADER_ROOT" };
-  if (process.env.CLAUDE_PLUGIN_DATA) return { root: process.env.CLAUDE_PLUGIN_DATA, source: "CLAUDE_PLUGIN_DATA" };
+  const trader = envRoot("TRADER_ROOT");
+  const plugin = envRoot("CLAUDE_PLUGIN_DATA");
+  if (trader && plugin && sameFolder(trader, plugin)) return { root: trader, source: "TRADER_ROOT" };
+  if (trader) return { root: trader, source: "TRADER_ROOT" };
+  if (plugin) return { root: plugin, source: "CLAUDE_PLUGIN_DATA" };
   const repo = findTraderRepo(cwd);
   if (repo) return { root: repo, source: "repo" };
   return { root: path.join(os.homedir(), ".the-trader"), source: "home" };
@@ -42157,7 +42170,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   tool("alerts_list", "List persistent price alerts and their status.", {}, RO, async () => text(envelope("GET /api/price-alerts", await api.get("price-alerts"))));
   tool("alerts_set", "Set a one-shot price crossing alert.", { symbol: external_exports.string(), price: external_exports.number().positive(), direction: external_exports.enum(["up", "down"]) }, { readOnlyHint: false }, async (a) => text(envelope("POST /api/price-alerts", await api.post("price-alerts", a))));
   tool("alerts_delete", "Delete a price alert.", { id: external_exports.string() }, { readOnlyHint: false }, async ({ id }) => text(envelope("DELETE /api/price-alerts", await api.del(`price-alerts/${encodeURIComponent(id)}`))));
-  tool("market_events", "Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends, Deribit crypto expiries, Deribit public announcements (listing, delisting, maintenance, settlement), NinjaTools token unlocks (a DefiLlama subset; no key) and dated index rebalances (MSCI, FTSE Russell GEIS 2026, and the one verified S&P date). Defaults to the active book and next 14 days. Each event has iso (UTC), local (wall clock in its own timezone, e.g. 2026-12-09 14:00 America/New_York) and inDays. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Index rebalances are stamped 16:00 America/New_York as a cash-close convention. Check coverage, asOf, estimated and warnings.", { from: external_exports.string().optional().describe("YYYY-MM-DD or unix seconds"), to: external_exports.string().optional(), symbols: external_exports.array(external_exports.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
+  tool("market_events", "Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends, Deribit crypto expiries, Deribit public announcements (listing, delisting, maintenance, settlement), NinjaTools token unlocks (a DefiLlama subset; no key) and dated index rebalances (MSCI, FTSE Russell GEIS 2026, and the one verified S&P date). Defaults to the active book and next 14 days. Each event has iso (UTC), local (wall clock in its own timezone, e.g. 2026-12-09 14:00 America/New_York) and inDays. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Index rebalances are stamped 16:00 America/New_York as a cash-close convention. FOMC, ECB, BoJ and BoE come from the live official page when coverage is answered and from the dated constants when it is fallback. A FRED last-good release is answered and carries its age. A Deribit announcement is timed at the effective date in the title or body when one is given (publishedAt stays the publication); otherwise time is the publication. Check coverage, asOf, estimated and warnings.", { from: external_exports.string().optional().describe("YYYY-MM-DD or unix seconds"), to: external_exports.string().optional(), symbols: external_exports.array(external_exports.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
     const result = await api.get("events", { from, to, symbols: symbols ? symbols.join(",") || "," : void 0, accountId });
     return text(envelope("GET /api/events", result));
   });
@@ -42793,7 +42806,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     async ({ reason }) => text(envelope("POST /api/route/kill", await api.post("route/kill", { reason })))
   );
-  tool("desk_snapshot", "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. This process resolves the desk as TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo's coach desk only when the working directory is this repo, else ~/.the-trader, and asks the shared server to score that folder. deskDir is the folder those calls were read from and deskSource says which of those roots it was. Write calls and views there. Do not use this repo's coach desk from any other folder. Each call's feeds names the feed that scored it and the board's feed for the same instrument, and mismatch is true when the venues differ (they can differ by spread or basis). contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).", { fresh: external_exports.boolean().default(false) }, RO, async ({ fresh }) => {
+  tool("desk_snapshot", "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. This process resolves the desk as TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo's coach desk only when the working directory is this repo, else ~/.the-trader, and asks the shared server to score that folder. deskDir is the folder those calls were read from and deskSource is the env var that selected it (TRADER_ROOT when that and CLAUDE_PLUGIN_DATA are the same folder). Write calls and views there. Do not use this repo's coach desk from any other folder. Each call's feeds names the feed that scored it and the board's feed for the same instrument, and mismatch is true when the venues differ (they can differ by spread or basis). contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).", { fresh: external_exports.boolean().default(false) }, RO, async ({ fresh }) => {
     const { root, source } = resolveDataRoot();
     const deskDir = coachDeskDir(root);
     return text(envelope("GET /api/desk", await api.get("desk", { fresh: fresh ? 1 : void 0, deskDir, deskSource: source }, 12e4)));
