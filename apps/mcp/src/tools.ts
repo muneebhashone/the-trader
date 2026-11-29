@@ -310,9 +310,27 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   tool(
     'deriv_payoff',
     'Payoff and greeks of a multi-leg structure at expiry and on a chosen date (`greeks` are as of now; with `days`, the curve and `greeksAtHorizon` are at that date). greeks.value is the structure\'s current mark in USD. greeks.pnl is that mark minus the entry premium, in USD. greeks.valuePerUnit is each leg\'s model price per share or coin, before the contract multiplier. Legs like "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C, long 0.5 BTCUSDT".',
-    { legs: z.string(), iv: z.number().optional().describe('override IV (fraction)'), days: z.number().optional().describe('evaluate N days from now'), range: z.number().optional().describe('price range ± fraction'), spot: z.number().optional() },
+    { legs: z.string(), iv: z.number().optional().describe('override IV (fraction)'), days: z.number().optional().describe('evaluate N days from now'), range: z.number().optional().describe('price range ± fraction'), spot: z.number().optional(), full: z.boolean().optional().describe('return all 160 curve points instead of ~25') },
     RO,
-    async (a) => text(envelope('POST /api/options/payoff', await api.post('options/payoff', a), { max: 150 })),
+    async ({ full, ...a }) => {
+      const r = await api.post('options/payoff', a);
+      // ~25 curve points by default, always keeping the ends, the strikes and the breakevens (the kinks a reader needs)
+      if (!full && Array.isArray(r.points) && r.points.length > 30) {
+        const keep = new Set<number>([0, r.points.length - 1]);
+        const step = Math.ceil(r.points.length / 24);
+        for (let i = 0; i < r.points.length; i += step) keep.add(i);
+        const marks = [...(r.breakevens ?? []), ...(r.legs ?? []).map((l: any) => l.contract?.strike).filter((x: any) => Number.isFinite(x))];
+        for (const m of marks) {
+          let best = 0;
+          for (let i = 1; i < r.points.length; i++) if (Math.abs(r.points[i].price - m) < Math.abs(r.points[best].price - m)) best = i;
+          keep.add(best);
+        }
+        const n = r.points.length;
+        r.points = [...keep].sort((x, y) => x - y).map((i) => r.points[i]);
+        r.pointsNote = `${r.points.length} of ${n} curve points (ends, strikes, breakevens and an even grid); pass full: true for all`;
+      }
+      return text(envelope('POST /api/options/payoff', r, { max: 150 }));
+    },
   );
   tool(
     'risk_hedge',
