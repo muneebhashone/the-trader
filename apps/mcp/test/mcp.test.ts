@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -253,6 +256,35 @@ describe('trader-mcp tools', () => {
     expect(seen[2].searchParams.get('relevantTo')).toBe('BTCUSDT,ETHUSDT');
     expect(seen[2].searchParams.get('refresh')).toBeNull();
     await client.close();
+  });
+  it('asks the shared server to score this process desk, not whatever desk the server was started in', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-mcp-desk-'));
+    const legacy = path.join(dir, '.claude', 'skills', 'trading-coach', 'desk');
+    fs.mkdirSync(legacy, { recursive: true });
+    fs.writeFileSync(path.join(legacy, 'calls.json'), '[]\n');
+    const prev = process.env.TRADER_ROOT;
+    process.env.TRADER_ROOT = dir;
+    const seen: URL[] = [];
+    try {
+      const { f } = fakeServer({
+        'GET /api/desk': (_body, url) => {
+          seen.push(url);
+          return { deskDir: url.searchParams.get('deskDir'), deskSource: url.searchParams.get('deskSource'), calls: [{ id: 7, claim: 'plugin desk' }] };
+        },
+      });
+      const { client, call } = await connect(new TraderApi('http://t', f));
+      const result = await call('desk_snapshot', { fresh: true });
+      expect(result.error).toBe(false);
+      expect(seen[0].searchParams.get('deskDir')).toBe(legacy);
+      expect(seen[0].searchParams.get('deskSource')).toBe('TRADER_ROOT');
+      expect(seen[0].searchParams.get('fresh')).toBe('1');
+      expect(result.json.data.calls).toEqual([{ id: 7, claim: 'plugin desk' }]);
+      expect(result.json.data.deskDir).toBe(legacy);
+      await client.close();
+    } finally {
+      if (prev === undefined) delete process.env.TRADER_ROOT;
+      else process.env.TRADER_ROOT = prev;
+    }
   });
   it('labels a stored live account as paper on live prices and keeps the stored mode', async () => {
     const { f } = fakeServer({

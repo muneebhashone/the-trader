@@ -11,7 +11,7 @@ Say both paths in the first lines of the reply.
 
 - The server scores calls from `desk_snapshot.deskDir`. Write `calls.json`, `views.json`, `lessons.md`, `macro.md` and dossiers there.
 - Reports stay in the project folder `bridge/desk/reports/`.
-- When the snapshot has no `deskDir`, resolve the folder the same way the server does: `TRADER_ROOT` if it is set, otherwise this repo when `.claude/skills/trading-coach/desk` already contains `lessons.md` or `calls.json`, otherwise `CLAUDE_PLUGIN_DATA`, otherwise `~/.the-trader`. Use that legacy desk when those files exist; otherwise use `<root>/bridge/desk`.
+- When the snapshot has no `deskDir`, resolve the folder in this order: `TRADER_ROOT`, otherwise `CLAUDE_PLUGIN_DATA`, otherwise this repo's coach desk only when the current working directory is this repo, otherwise `~/.the-trader`. Under that root, use `.claude/skills/trading-coach/desk` when it already contains `lessons.md` or `calls.json`; otherwise `<root>/bridge/desk`. Do not use this repo's coach desk from any other folder. `desk_snapshot.deskSource` names the root that was scored.
 - If that path and `deskDir` differ, write calls and views to `deskDir` and say so.
 
 Output: `bridge/desk/reports/<YYYY-MM-DD>-postmortem-<day|week>.md` and a 5-line summary in chat. Desk tone: direct, specific, no consolation.
@@ -24,7 +24,7 @@ Output: `bridge/desk/reports/<YYYY-MM-DD>-postmortem-<day|week>.md` and a 5-line
 4. **Was it skill or beta:** for a week or longer, `journal_benchmark` (alpha with its t-stat, beta) and `journal_attribution` (FF5 + momentum). A t-stat under 2 is "not distinguishable from zero"; say it.
 5. **Luck check:** the bootstrap CI of expectancy in `journal_stats.readiness`. If it straddles zero, the period proves nothing either way.
 6. **Execution quality vs plan:** for each loser, did it hit the planned stop, or gap through it? MAE/MFE: winners cut early (MFE ≫ exit) or losers held past the stop.
-7. **The desk's calls:** `desk_snapshot`: calls resolved this period, hit rate vs stated probabilities, Brier. Append one line per miss that teaches something to `lessons.md` in `deskDir`. When the snapshot did not answer, that folder is `$TRADER_ROOT/.claude/skills/trading-coach/desk` if `lessons.md` or `calls.json` is already there (this repository); else `$TRADER_ROOT/bridge/desk`; else `$CLAUDE_PLUGIN_DATA/bridge/desk`; else `~/.the-trader/bridge/desk`. If `lessons.md` is missing, create it there and continue. Never fail the review because the file was absent. Note a `feeds.mismatch` on any call you cite.
+7. **The desk's calls:** `desk_snapshot`: calls resolved this period, hit rate vs stated probabilities, Brier. Append one line per miss that teaches something to `lessons.md` in `deskDir`. When the snapshot did not answer, resolve the data root in this order: `TRADER_ROOT`, otherwise `CLAUDE_PLUGIN_DATA`, otherwise this repo's coach desk only when the current working directory is this repo, otherwise `~/.the-trader`. Under that root, use `.claude/skills/trading-coach/desk` when it already contains `lessons.md` or `calls.json`; otherwise `<root>/bridge/desk`. Do not use this repo's coach desk from any other folder. `desk_snapshot.deskSource` names the root that was scored. If `lessons.md` is missing, create it there and continue. Never fail the review because the file was absent. Note a `feeds.mismatch` on any call you cite.
 
 ## Review layout
 ```

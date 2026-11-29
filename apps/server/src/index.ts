@@ -27,7 +27,7 @@ import {
 } from '@trader/shared';
 import { openDb } from './db.ts';
 import { tradingViewCredentials } from './secrets.ts';
-import { BRIDGE_DIR, SNAPSHOT_DIR, WEB_DIST, ensureDirs } from './paths.ts';
+import { BRIDGE_DIR, DESK_DIR, SNAPSHOT_DIR, WEB_DIST, ensureDirs, resolveRequestedDesk } from './paths.ts';
 import * as repo from './repo.ts';
 import { trialsSummary } from './trials-ledger.ts';
 import { Router, type ShadowRecord, type VenueOrder } from './routing.ts';
@@ -615,33 +615,41 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     return { ok: true };
   });
   app.get('/api/state', async () => bridge.buildState());
-  // the coach's Desk: views + calls scored live against candles (cached 5 min; ?fresh=1 to rescore)
-  let deskCache: { at: number; data: unknown } | null = null;
-  let deskBuilding: Promise<unknown> | null = null;
-  const buildDesk = () =>
-    (deskBuilding ??= (async () => {
+  // the coach's Desk: views + calls scored live against candles (cached 5 min per folder; ?fresh=1 to rescore).
+  // No deskDir and no root: this process's own desk. A caller names the folder so a shared server does not score the developer repo.
+  const deskCache = new Map<string, { at: number; data: unknown }>();
+  const deskBuilding = new Map<string, Promise<unknown>>();
+  const buildDesk = (dir: string, source: string) => {
+    const pending = deskBuilding.get(dir);
+    if (pending) return pending;
+    const job = (async () => {
       try {
-        const data = await deskSnapshot(hub);
-        // a call that the candles resolved (hit or miss) is a fact: write it back so the desk file never shows it open
+        const data = await deskSnapshot(hub, { dir, source });
+        // a call that the candles resolved (hit or miss) is a fact: write it back into the desk that was scored
         try {
-          saveResolutions(data.calls);
+          saveResolutions(data.calls, dir);
         } catch {
           /* read-only checkout: keep serving the scored view */
         }
-        deskCache = { at: Date.now(), data };
+        deskCache.set(dir, { at: Date.now(), data });
         return data;
       } finally {
-        deskBuilding = null;
+        deskBuilding.delete(dir);
       }
-    })());
+    })();
+    deskBuilding.set(dir, job);
+    return job;
+  };
   app.get('/api/desk', async (req: any) => {
-    if (!deskCache || req.query?.fresh || Date.now() - deskCache.at > 300_000) await buildDesk();
-    return deskCache!.data;
+    const { dir, source } = resolveRequestedDesk(req.query ?? {});
+    const cached = deskCache.get(dir);
+    if (!cached || req.query?.fresh || Date.now() - cached.at > 300_000) await buildDesk(dir, source);
+    return deskCache.get(dir)!.data;
   });
-  // warm it at start and keep it warm, so the session brief (2.5 s budget) never misses the desk's contradictions
+  // warm this process's desk at start and keep it warm, so the session brief (2.5 s budget) never misses its contradictions
   if (!opts.noStreams) {
-    setTimeout(() => void buildDesk().catch(() => {}), 3_000).unref?.();
-    setInterval(() => void buildDesk().catch(() => {}), 240_000).unref?.();
+    setTimeout(() => void buildDesk(DESK_DIR, 'server').catch(() => {}), 3_000).unref?.();
+    setInterval(() => void buildDesk(DESK_DIR, 'server').catch(() => {}), 240_000).unref?.();
   }
   app.post('/api/snapshots', async (req: any) => {
     const { reqId, tradeId, kind = 'manual', symbol = '', png, unavailable } = req.body ?? {};

@@ -35,6 +35,31 @@ export function ensureCoachDesk(dir: string): void {
   } catch { /* a missing desk is created when it can be; it is never a failure */ }
 }
 
-export function dataRoot(repoRoot: string, inRepo: boolean): string {
-  return process.env.TRADER_ROOT || process.env.CLAUDE_PLUGIN_DATA || (inRepo ? repoRoot : path.join(os.homedir(), '.the-trader'));
+export type DeskSource = 'TRADER_ROOT' | 'CLAUDE_PLUGIN_DATA' | 'repo' | 'home';
+
+/** Walk parents for this repository. A bundled plugin must not treat its install path as the repo. */
+export function findTraderRepo(start: string): string | null {
+  let dir = path.resolve(start);
+  for (let i = 0; i < 8; i++) {
+    try {
+      if (JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).name === 'the-trader') return dir;
+    } catch { /* keep walking */ }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+/**
+ * Where this process keeps its own desk files.
+ * TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo when `cwd` is inside it, else ~/.the-trader.
+ * File location is not a signal: a plugin checked out next to this repo must not score the developer desk.
+ */
+export function resolveDataRoot(cwd = process.cwd()): { root: string; source: DeskSource } {
+  if (process.env.TRADER_ROOT) return { root: process.env.TRADER_ROOT, source: 'TRADER_ROOT' };
+  if (process.env.CLAUDE_PLUGIN_DATA) return { root: process.env.CLAUDE_PLUGIN_DATA, source: 'CLAUDE_PLUGIN_DATA' };
+  const repo = findTraderRepo(cwd);
+  if (repo) return { root: repo, source: 'repo' };
+  return { root: path.join(os.homedir(), '.the-trader'), source: 'home' };
 }
