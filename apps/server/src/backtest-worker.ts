@@ -2,6 +2,7 @@
  * Runs one backtest / optimisation / walk-forward off the main thread, so a 2 000-set grid search
  * never stalls live quotes, the paper broker or the websocket.
  */
+import { applyResearchCoverage } from './research-coverage.ts';
 import { parentPort, workerData } from 'node:worker_threads';
 import {
   backtestVerdict,
@@ -114,7 +115,7 @@ async function portfolio() {
     addWalkForwardHeadline(result, w, walkError);
     if (result.walkForward) result.headline.reasons.push(result.walkForward.comparisonToDefault.differs ? `Embedded walk-forward differs from default: ${result.walkForward.comparisonToDefault.differences.join('; ')}.` : 'Embedded walk-forward uses the default fold setup for this grid and filters.');
     if (!w) result.warnings.push(`Default walk-forward unavailable: ${walkError ?? (job.skipEmbeddedWalkForward ? 'omitted for the full-history comparison' : 'estimated work exceeds the cheap-run limit')}; run research_walkforward separately.`);
-    if (turnoverPrecheck?.warning) { result.headline.verdict = 'inconclusive'; result.headline.reasons.unshift(turnoverPrecheck.warning); result.warnings.unshift(turnoverPrecheck.warning); }
+    if (turnoverPrecheck?.warning) { if (result.headline.verdict !== 'no-edge') result.headline.verdict = 'inconclusive'; result.headline.reasons.unshift(turnoverPrecheck.warning); result.warnings.unshift(turnoverPrecheck.warning); }
     return { kind: 'cpcv', result: { ...result, ...(baseline ? registration(baseline, result) : {}), turnoverPrecheck } };
   }
   if (job.mode === 'portfolio-optimize') {
@@ -162,7 +163,7 @@ async function main() {
     addWalkForwardHeadline(r, w, walkError);
     if (r.walkForward) r.headline.reasons.push(r.walkForward.comparisonToDefault.differs ? `Embedded walk-forward differs from default: ${r.walkForward.comparisonToDefault.differences.join('; ')}.` : 'Embedded walk-forward uses the default fold setup for this grid and filters.');
     if (!w) r.warnings.push(`Default walk-forward unavailable: ${walkError ?? (job.skipEmbeddedWalkForward ? 'omitted for the full-history comparison' : 'estimated work exceeds the cheap-run limit')}; run research_walkforward separately.`);
-    if (turnoverPrecheck?.warning) { r.headline.verdict = 'inconclusive'; r.headline.reasons.unshift(turnoverPrecheck.warning); r.warnings.unshift(turnoverPrecheck.warning); }
+    if (turnoverPrecheck?.warning) { if (r.headline.verdict !== 'no-edge') r.headline.verdict = 'inconclusive'; r.headline.reasons.unshift(turnoverPrecheck.warning); r.warnings.unshift(turnoverPrecheck.warning); }
     return { kind: 'cpcv', result: { ...r, ...(baseline ? registration(baseline, r) : {}), turnoverPrecheck } };
   }
   const w = walkForward(job.candles, strategy, { ...opt, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored });
@@ -188,6 +189,7 @@ main().then(
       warnings.push(warning);
     }
     if (Object.keys(coverage).length) (r.result as any).fundingCoverage = job.universe ? coverage : coverage[job.symbol];
+    applyResearchCoverage(r, job.historyCoverage);
     parentPort?.postMessage({ done: r });
   },
   (e) => parentPort?.postMessage({ error: (e as Error).message }),
