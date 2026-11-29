@@ -667,6 +667,7 @@ export interface MacroRow {
   last: number | null;
   prevClose: number | null;
   changePct: number | null;
+  changeBps?: number | null;
   /** feed delay when TradingView only has a delayed source */
   delayedSec?: number;
   ageSec: number | null;
@@ -678,8 +679,9 @@ export async function macroSnapshot(tv: TradingViewProvider): Promise<{ time: nu
   const now = Date.now() / 1000;
   const rows = MACRO_SYMBOLS.map((m): MacroRow => {
     const d = data[m.tv];
-    const last = d && Number.isFinite(Number(d.lp)) ? Number(d.lp) : null;
-    const prev = d && Number(d.prev_close_price) ? Number(d.prev_close_price) : null;
+    const last = d?.lp != null && String(d.lp) !== '' && Number.isFinite(Number(d.lp)) ? Number(d.lp) : null;
+    const prev = d?.prev_close_price != null && String(d.prev_close_price) !== '' && Number.isFinite(Number(d.prev_close_price)) ? Number(d.prev_close_price) : null;
+    const yieldRow = m.key === 'US10Y' || m.key === 'US02Y';
     return {
       key: m.key,
       name: m.name,
@@ -689,7 +691,8 @@ export async function macroSnapshot(tv: TradingViewProvider): Promise<{ time: nu
       source: 'tradingview',
       last,
       prevClose: prev,
-      changePct: last !== null && prev ? (last - prev) / prev : null,
+      changePct: !yieldRow && last !== null && prev ? (last - prev) / prev : null,
+      ...(yieldRow ? { changeBps: last !== null && prev !== null ? clean((last - prev) * 100) : null } : {}),
       ...(parseDelay(d?.update_mode) ? { delayedSec: parseDelay(d?.update_mode) } : {}),
       ageSec: d?.lp_time ? Math.round(now - Number(d.lp_time)) : null,
       ...(m.unit ? { unit: m.unit } : {}),
