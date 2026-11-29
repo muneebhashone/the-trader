@@ -26,7 +26,7 @@ describe('GET /api/desk source label', () => {
       expect(first.json().deskSource).toBe('CLAUDE_PLUGIN_DATA');
       expect(first.json().deskNote).toContain('CLAUDE_PLUGIN_DATA');
       expect(second.json().deskSource).toBe('TRADER_ROOT');
-      expect(second.json().deskNote).toBe('Scored the coach desk under TRADER_ROOT.');
+      expect(second.json().deskNote).toMatch(/^Scored the coach desk under TRADER_ROOT. The plugin sets TRADER_ROOT/);
       expect(second.json().deskDir).toBe(path.resolve(dir));
       expect(second.json().calls).toEqual([]);
       if (process.platform === 'win32') {
