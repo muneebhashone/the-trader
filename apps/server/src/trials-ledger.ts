@@ -5,28 +5,35 @@
  */
 import { type TrialStats, datasetKey, priorFromLedger } from '@trader/backtest';
 import * as repo from './repo.ts';
+import { allStrategies, allPortfolioStrategies } from '@trader/backtest';
+import { STRATEGY_DIRS } from './paths.ts';
 
-export function priorTrials(symbols: string[], tf: string, from: number, to: number): { stats: TrialStats; runs: number; strategies: string[]; key: string } {
+export function priorTrials(symbols: string[], tf: string, from: number, to: number, strategy?: string): { hypothesisStats: TrialStats; stats: TrialStats; runs: number; strategies: string[]; key: string } {
   const key = datasetKey(symbols, tf);
   try {
-    return { ...priorFromLedger(repo.trialsFor(key), key, from, to), key };
+    const rows = repo.trialsFor(key);
+    return { ...priorFromLedger(rows, key, from, to), hypothesisStats: priorFromLedger(strategy ? rows.filter(r => r.strategy === strategy) : [], key, from, to).stats, key };
   } catch {
     // no DB (e.g. a read-only checkout): deflate against this run only, never fail the run
-    return { stats: { n: 0, sum: 0, sumSq: 0 }, runs: 0, strategies: [], key };
+    return { hypothesisStats: { n: 0, sum: 0, sumSq: 0 }, stats: { n: 0, sum: 0, sumSq: 0 }, runs: 0, strategies: [], key };
   }
 }
 
-export function recordTrials(symbols: string[], tf: string, strategy: string, kind: string, from: number, to: number, stats: TrialStats | undefined) {
+export function recordTrials(symbols: string[], tf: string, strategy: string, kind: string, from: number, to: number, stats: TrialStats | undefined, identity?: { fingerprint: string; runId: string }) {
   if (!stats || stats.n <= 0) return;
   try {
-    repo.addTrials({ key: datasetKey(symbols, tf), strategy, kind, from, to, n: stats.n, sum: stats.sum, sumSq: stats.sumSq, time: Date.now() / 1000 });
+    const row = { key: datasetKey(symbols, tf), strategy, kind, from, to, n: stats.n, sum: stats.sum, sumSq: stats.sumSq, time: Date.now() / 1000 };
+    if (identity) return repo.addUniqueTrials(row, identity.fingerprint, identity.runId);
+    repo.addTrials(row);
   } catch {
     /* ledger is best effort */
   }
 }
 
 /** The whole ledger grouped by dataset, for `trader trials` and /api/trials. */
-export function trialsSummary() {
+export async function trialsSummary() {
+  const [single, portfolio] = await Promise.all([allStrategies(STRATEGY_DIRS), allPortfolioStrategies(STRATEGY_DIRS)]);
+  const loaded = new Set([...single.strategies, ...portfolio.strategies].map(s => s.name));
   const rows = repo.trialsFor();
   const by = new Map<string, { key: string; runs: number; trials: number; strategies: Map<string, number>; from: number; to: number; last: number }>();
   for (const r of rows) {
@@ -41,5 +48,5 @@ export function trialsSummary() {
   }
   return [...by.values()]
     .sort((a, b) => b.last - a.last)
-    .map((g) => ({ ...g, strategies: Object.fromEntries(g.strategies) }));
+    .map((g) => ({ ...g, deskN: g.trials, hypotheses: [...g.strategies].map(([strategy, trials]) => ({ strategy, dataset: g.key, trials })), strategies: Object.fromEntries(g.strategies), strategySources: Object.fromEntries([...g.strategies.keys()].map(name => [name, loaded.has(name) ? 'loaded' : 'not loaded'])) }));
 }

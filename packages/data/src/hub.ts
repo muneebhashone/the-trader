@@ -71,6 +71,8 @@ export class MarketHub {
   private tvDownSince = 0;
   private cryptoStreamProvider: string | null = null;
   private log: (m: string) => void;
+  /** Instrument details already written to the log, so a missing pair is reported once per process. */
+  private announcedUnavailable = new Set<string>();
 
   constructor(private opts: HubOptions = {}) {
     this.log = opts.log ?? (() => {});
@@ -501,6 +503,37 @@ export class MarketHub {
       }
       void market;
     }
-    return { providers: out, cryptoStream: this.cryptoStreamProvider, binanceWs: this.binance.wsConnected, tradingview: this.tv?.status() };
+    const unavailable = this.unavailableInstruments();
+    return {
+      providers: out,
+      cryptoStream: this.cryptoStreamProvider,
+      binanceWs: this.binance.wsConnected,
+      tradingview: this.tv?.status(),
+      ...(unavailable.length ? { unavailable } : {}),
+    };
+  }
+
+  /**
+   * Forex the book wants that a keyed venue does not list. Objects, not strings: provenance then
+   * says "unavailable (detail)" and does not append "no data" while another feed can still quote it.
+   * Each detail is logged once. The provider is not marked down.
+   */
+  private unavailableInstruments(): { source: string; status: 'unavailable'; detail: string }[] {
+    const out: { source: string; status: 'unavailable'; detail: string }[] = [];
+    const seen = new Set<string>();
+    for (const inst of this.wantedInsts('forex')) {
+      for (const p of this.providers.forex) {
+        if (!(p instanceof OandaProvider)) continue;
+        const reason = p.unavailableReason(inst);
+        if (!reason || seen.has(reason.detail)) continue;
+        seen.add(reason.detail);
+        out.push(reason);
+        if (!this.announcedUnavailable.has(reason.detail)) {
+          this.announcedUnavailable.add(reason.detail);
+          this.log(`[data] ${reason.source} unavailable: ${reason.detail}`);
+        }
+      }
+    }
+    return out;
   }
 }

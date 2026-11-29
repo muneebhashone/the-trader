@@ -4,6 +4,8 @@ import {
   blackScholes,
   bsm,
   buildSmile,
+  termSummary,
+  volSurface,
   futuresCarry,
   impliedVol,
   nakedMargin,
@@ -11,6 +13,7 @@ import {
   optionSymbol,
   parseDeribit,
   parseLegs,
+  realizedVol,
   parseOcc,
   payoff,
   type OptionQuote,
@@ -152,6 +155,18 @@ describe('payoff builder', () => {
     expect(r.maxLoss).toBeCloseTo(-97, 9);
   });
 
+  it('marks a 100-multiplier option in USD and names the per-share price', () => {
+    const contract = { type: 'call' as const, strike: 100, expiry: exp, multiplier: 100 };
+    const probe = payoff([{ kind: 'option', contract, qty: 1, price: 0 }], { spot: 100, now, r: 0.01, b: 0.01, iv: 0.2 });
+    const per = probe.greeks.valuePerUnit[0];
+    const r = payoff([{ kind: 'option', contract, qty: 1, price: per }], { spot: 100, now, r: 0.01, b: 0.01, iv: 0.2 });
+    expect(per).toBeGreaterThan(1);
+    expect(r.netPremium).toBeCloseTo(r.greeks.value, 6);
+    expect(r.greeks.value).toBeGreaterThan(100);
+    expect(Math.abs(r.greeks.pnl)).toBeLessThan(1);
+    expect(r.greeks.value).toBeCloseTo(r.greeks.valuePerUnit[0] * 100, 6);
+  });
+
   it('parses a leg string, converting BTC-quoted premiums', () => {
     const legs = parseLegs('long 1 BTC-27DEC26-100000-C @0.02, short 2 BTC-27DEC26-110000-C, long 0.5 BTC @60000', (c) => (c.strike === 110000 ? 300 : undefined), 60000);
     expect(legs).toHaveLength(3);
@@ -177,6 +192,135 @@ describe('smile, term structure, carry, margin', () => {
     expect(s.atmIv).toBeCloseTo(0.5, 6);
     expect(s.rr25!).toBeLessThan(0); // puts richer
     expect(s.bf25!).toBeGreaterThan(0); // a smile, not a frown
+    expect(s.expectedMove).toBeCloseTo(s.atmIv! * Math.sqrt(s.days / 365), 12);
+    expect(s.excluded).toBe(0);
+    expect(s.points.every((p) => p.suspect === undefined)).toBe(true);
+  });
+
+  it('drops a broken ATM print from ATM, 25Δ and the expected move and keeps it on the smile', () => {
+    const q = [row('put', 90, 0.74), row('call', 100, 0.30), row('call', 110, 0.62), row('put', 80, 0.74), row('call', 120, 0.62)];
+    const s = buildSmile(q, exp, now)!;
+    const broken = s.points.find((p) => p.strike === 100)!;
+    expect(broken.suspect).toBe(true);
+    expect(broken.reason).toMatch(/30\.0%/);
+    expect(s.excluded).toBe(1);
+    expect(s.atmIv).toBeGreaterThan(0.6);
+    expect(s.atmIv).toBeLessThan(0.74);
+    expect(s.expectedMove).toBeCloseTo(s.atmIv! * Math.sqrt(s.days / 365), 12);
+    const surface = volSurface(q, now, [0], 0);
+    expect(surface.rows[0].excluded).toBe(1);
+    expect(surface.rows[0].iv[0]).toBeCloseTo(s.atmIv!, 8);
+    expect(surface.rows[0].iv[0]).not.toBeCloseTo(0.3, 2);
+  });
+
+  it('leaves a one-point bump and a convex wing, and flags a rich middle and two adjacent bad prints', () => {
+    const flat = [80, 90, 100, 110, 120].flatMap((K) => [row('call', K, K === 100 ? 0.51 : 0.5), row('put', K, K === 100 ? 0.51 : 0.5)]);
+    const bump = buildSmile(flat, exp, now)!;
+    expect(bump.excluded).toBe(0);
+    expect(bump.points.every((p) => !p.suspect)).toBe(true);
+
+    const wing = buildSmile([row('put', 70, 0.8), row('call', 100, 0.55), row('call', 140, 0.5)], exp, now)!;
+    expect(wing.excluded).toBe(0);
+    expect(wing.points[0].suspect).toBeUndefined();
+
+    const rich = buildSmile([row('put', 90, 0.2), row('call', 100, 0.9), row('call', 110, 0.2)], exp, now)!;
+    expect(rich.points.find((p) => p.strike === 100)?.suspect).toBe(true);
+    expect(rich.points.find((p) => p.strike === 100)?.reason).toMatch(/butterfly|local fit/);
+    expect(rich.atmIv).toBeLessThan(0.4);
+    expect(rich.excluded).toBe(1);
+
+    const adjacent = buildSmile([row('put', 80, 0.7), row('put', 90, 0.3), row('call', 100, 0.31), row('call', 110, 0.72)], exp, now)!;
+    expect(adjacent.points.filter((p) => p.suspect).map((p) => p.strike).sort((a, b) => a - b)).toEqual([90, 100]);
+    expect(adjacent.excluded).toBe(2);
+    expect(adjacent.points[0].suspect).toBeUndefined();
+    expect(adjacent.points[3].suspect).toBeUndefined();
+  });
+
+  it('flags a 0.33-day ATM hole in total variance, takes ATM from the fit, and notes thin 0DTE quotes', () => {
+    const exp0 = now + 0.33 * 86400;
+    const ks = [-0.2, -0.1, -0.05, -0.02, 0, 0.02, 0.05, 0.1, 0.2];
+    // w = 0.49 + 56.8 k² is 70% at the money and 79.5% at 5% moneyness. Huge wings, smooth in total variance.
+    const smoothIv = (k: number) => Math.sqrt(0.49 + 56.8 * k * k);
+    const quote = (k: number, iv: number): OptionQuote => {
+      const strike = 100 * Math.exp(k);
+      const type = k < 0 ? 'put' : 'call';
+      return {
+        ...row(type, strike, iv),
+        contract: { ...row(type, strike, iv).contract, expiry: exp0 },
+      };
+    };
+    const cleanQ = ks.map((k) => quote(k, smoothIv(k)));
+    const clean = buildSmile(cleanQ, exp0, now)!;
+    expect(clean.days).toBeCloseTo(0.33, 8);
+    expect(clean.excluded).toBe(0);
+    expect(clean.atmSource).toBeUndefined();
+    expect(clean.atmIv).toBeCloseTo(0.7, 2);
+    expect(clean.points.find((p) => Math.abs(p.logMoneyness + 0.05) < 1e-9)!.iv).toBeCloseTo(0.795, 3);
+    expect(clean.note).toBe('0DTE quotes are thin');
+
+    // The bottom is a hole: 31.5% at the money, with the ±2% quotes pulled down so the neighbour-band test stays quiet.
+    // The −5% wing stays on the smooth curve at 79.5%.
+    const hole = new Set([-0.02, 0, 0.02]);
+    const holedQ = ks.map((k) => quote(k, hole.has(k) ? (k === 0 ? 0.315 : 0.4) : smoothIv(k)));
+    const s = buildSmile(holedQ, exp0, now)!;
+    const atm = s.points.find((p) => Math.abs(p.logMoneyness) < 1e-9)!;
+    const wing = s.points.find((p) => Math.abs(p.logMoneyness + 0.05) < 1e-9)!;
+    expect(atm.iv).toBeCloseTo(0.315, 6);
+    expect(wing.iv).toBeCloseTo(0.795, 3);
+    expect(wing.suspect).toBeUndefined();
+    expect(atm.suspect).toBe(true);
+    expect(atm.reason).toMatch(/31\.5%/);
+    expect(atm.reason).toMatch(/local fit/);
+    expect(s.excluded).toBeGreaterThan(0);
+    expect(s.atmSource).toBe('atmFromFit');
+    expect(s.atmIv).toBeGreaterThan(0.55);
+    expect(s.atmIv).toBeLessThan(0.9);
+    expect(s.atmIv).not.toBeCloseTo(0.315, 2);
+    expect(s.note).toBe('0DTE quotes are thin');
+    expect(s.expectedMove).toBeCloseTo(s.atmIv! * Math.sqrt(s.days / 365), 12);
+    const surface = volSurface(holedQ, now, [0, -0.05], 0);
+    expect(surface.rows[0].atmSource).toBe('atmFromFit');
+    expect(surface.rows[0].iv[0]).toBeCloseTo(s.atmIv!, 8);
+    expect(surface.rows[0].note).toBe('0DTE quotes are thin');
+  });
+
+  it('gives the surface the same ATM, 25Δ and expected move as the chain term, per expiry', () => {
+    const later = now + 120 * 86400;
+    const wing = (expiry: number, atm: number) => [70, 80, 90, 95, 100, 105, 110, 120, 140].flatMap((K) => [
+      { ...row('call', K, atm + 0.0005 * Math.abs(K - 100)), contract: { ...row('call', K, atm).contract, expiry } },
+      { ...row('put', K, atm + 0.004 * Math.abs(K - 100)), contract: { ...row('put', K, atm).contract, expiry } },
+    ]);
+    const quotes = [...wing(exp, 0.5), ...wing(later, 0.4)];
+    const term = termSummary(quotes, now, 0);
+    const surface = volSurface(quotes, now, undefined, 0);
+    expect(term).toHaveLength(2);
+    expect(surface.rows.map(({ iv, ...s }) => s)).toEqual(term);
+    for (const s of term) expect(s.rr25).not.toBeNull();
+  });
+
+  it('annualises close-to-close and Parkinson realised vol and subtracts RV20 from 30-day ATM', () => {
+    const closes = [100];
+    for (let i = 0; i < 60; i++) closes.push(closes[i] * 1.01);
+    const candles = closes.map((close, i) => ({ time: 1_700_000_000 + i * 86400, open: close, high: close * 1.02, low: close / 1.02, close, volume: 1 }));
+    const rv = Math.abs(Math.log(1.01)) * Math.sqrt(252);
+    const park = Math.abs(2 * Math.log(1.02)) * Math.sqrt(252 / (4 * Math.LN2));
+    const out = realizedVol({ candles, smiles: [{ days: 20, atmIv: 0.4 }, { days: 40, atmIv: 0.6 }], annualization: 252, source: 'yahoo' });
+    expect(out.rv10).toBeCloseTo(rv, 10);
+    expect(out.rv20).toBeCloseTo(rv, 10);
+    expect(out.rv60).toBeCloseTo(rv, 10);
+    expect(out.parkinson20).toBeCloseTo(park, 10);
+    const variance = 0.4 ** 2 * 20 * 0.5 + 0.6 ** 2 * 40 * 0.5;
+    const atm30 = Math.sqrt(variance / 30);
+    expect(out.atm30).toBeCloseTo(atm30, 10);
+    expect(out.ivRv).toBeCloseTo(atm30 - rv, 10);
+    expect(out.annualization).toBe(252);
+    expect(out.source).toBe('yahoo');
+    expect(out.asOf).toBe(new Date(candles[candles.length - 1].time * 1000).toISOString());
+    expect(out.bars).toBe(61);
+    expect(realizedVol({ candles: candles.slice(0, 15), smiles: [{ days: 10, atmIv: 0.5 }], annualization: 365 }).rv20).toBeNull();
+    expect(realizedVol({ candles: [], smiles: [{ days: 40, atmIv: 0.5 }], unavailable: 'down' }).unavailable).toBe('down');
+    expect(realizedVol({ candles, smiles: [{ days: 40, atmIv: 0.5 }], annualization: 365 }).atm30).toBeNull();
+    expect(realizedVol({ candles, smiles: [{ days: 25, atmIv: 0.42 }], annualization: 365 }).atm30).toBeCloseTo(0.42, 10);
   });
 
   it('futures carry annualises the basis', () => {

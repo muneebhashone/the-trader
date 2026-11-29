@@ -5,19 +5,29 @@
     "subtitle": "Still the most profitable crime in markets, and still mostly undetected",
     "category": "illegal",
     "tier": 2,
-    "markets": ["stocks", "commodity"],
+    "markets": [
+      "stocks",
+      "commodity"
+    ],
     "who": "Anyone with material non-public information — and, structurally, their friends and family.",
     "gist": "Trading on information you owe a duty to keep confidential. Enforcement is robust at the marquee level and probabilistic everywhere else.",
-    "mechanism": "The legal core is **materiality plus a duty breached** (the classic tipper/tippee framework). Where it gets subtle is the 'mosaic theory': an analyst who assembles public fragments plus industry channel checks is not trading on inside information, even if the conclusion feels like a secret. The line is the duty, not the accuracy.\n\nThe economics are simple: information has value and is unevenly distributed. The deterrence mechanism is not the fine but the detection probability, and detection relies heavily on surveillance of *anomalous trading before announcements* — which is why the sophisticated operators trade slowly, in options, through multiple accounts, and around unrelated liquidity.",
+    "mechanism": "The legal core is **materiality plus a duty breached** (the classic tipper/tippee framework). Where it gets subtle is the 'mosaic theory': an analyst who assembles public fragments plus industry channel checks is not trading on inside information, even if the conclusion feels like a secret. The line is the duty, not the accuracy.\n\nThe economics are simple: information has value and is unevenly distributed. The deterrence is not the fine but the detection probability. Regulators run automated surveillance of *anomalous trading before announcements*, across options as well as stock, and link accounts by relationship, device and timing. Cases are routinely built years after the trade, which is why the people prosecuted are so often the ones who thought they had been careful.",
     "exploit": "You will rarely have inside information, so exploit the **shadow it casts**:\n\n- unusual options volume or unusual price strength in the days before a deal announcement is the public footprint of insider activity\n- the honest version of the same edge is doing the channel checks yourself: supplier calls, competitor commentary, hiring data, patent filings — legally assembling the mosaic\n- after a leak-driven move, the reversal when the deal is announced is often the cleaner trade than the deal itself\n\nThe discipline: separate *what you know* from *why the price moved*. If you cannot explain the move with public reasoning, someone else can probably explain it with private reasoning.",
     "decay": "Permanent. The methods of detection improve continuously (communications surveillance, messaging-app data), which pushes the practice further into subtlety rather than eliminating it.",
     "risk": "For the practitioner: the crime is easy, the *prosecution* is the risk, and it arrives years later with a communications trail. For the outsider: mistaking a genuinely informed move for an overreaction is the standard mistake.",
     "difficulty": "low",
     "capital": "none",
     "halfLife": "permanent",
-    "tags": ["enforcement", "information", "options"],
+    "tags": [
+      "enforcement",
+      "information",
+      "options"
+    ],
     "sources": [
-      { "label": "SEC enforcement", "url": "https://www.sec.gov/enforcement-litigation" }
+      {
+        "label": "SEC enforcement",
+        "url": "https://www.sec.gov/enforcement-litigation"
+      }
     ]
   },
   {
@@ -26,7 +36,12 @@
     "subtitle": "Fake size to move the price, then cancel before it trades",
     "category": "illegal",
     "tier": 3,
-    "markets": ["stocks", "commodity", "forex", "crypto"],
+    "markets": [
+      "stocks",
+      "commodity",
+      "forex",
+      "crypto"
+    ],
     "who": "Historically HFT firms and futures traders; now anyone with an algo and no discipline.",
     "gist": "Placing orders you intend to cancel in order to create a false impression of supply or demand — explicitly illegal under Dodd-Frank in the US.",
     "mechanism": "Layering is the specific pattern: stack several orders on one side of the book to push the apparent imbalance, execute on the other side, then pull the stack. The trades are real; the displayed liquidity was theatre.\n\nThe prohibition is on **bidding or offering with the intent to cancel before execution**. Intent is the hard part, which is why enforcement leans on patterns: order-to-trade ratios, the timing of cancels relative to fills, and whether the cancelled size systematically preceded profitable fills.\n\nFines have been large and career-ending for firms that treated it as an unavoidable byproduct of market making.",
@@ -36,7 +51,11 @@
     "difficulty": "medium",
     "capital": "none",
     "halfLife": "permanent",
-    "tags": ["manipulation", "microstructure", "enforcement"]
+    "tags": [
+      "manipulation",
+      "microstructure",
+      "enforcement"
+    ]
   },
   {
     "id": "front-running",
@@ -44,7 +63,11 @@
     "subtitle": "Trading ahead of an order you know is coming",
     "category": "illegal",
     "tier": 3,
-    "markets": ["stocks", "forex", "commodity"],
+    "markets": [
+      "stocks",
+      "forex",
+      "commodity"
+    ],
     "who": "Brokers, block desks, and anyone who sees client flow before the market does.",
     "gist": "Using knowledge of a pending client order to trade ahead of it — the purest breach of the duty that makes intermediation work.",
     "mechanism": "A block desk knows a client is about to sell two million shares. If the desk buys for its own account first, it profits from the price impact its client is about to cause. That is front-running, and it is why best-execution and agency obligations exist.\n\nThe grey version is far more common: **trading on the information embedded in your own flow** — noticing that clients are consistently buying a name and positioning accordingly. That is generally permitted, and it is the economics of being a market maker.",
@@ -54,7 +77,11 @@
     "difficulty": "low",
     "capital": "none",
     "halfLife": "permanent",
-    "tags": ["conflict", "execution", "enforcement"]
+    "tags": [
+      "conflict",
+      "execution",
+      "enforcement"
+    ]
   },
   {
     "id": "painting-the-tape",
@@ -62,7 +89,10 @@
     "subtitle": "Manufacturing a print that never reflected real supply and demand",
     "category": "illegal",
     "tier": 3,
-    "markets": ["stocks", "crypto"],
+    "markets": [
+      "stocks",
+      "crypto"
+    ],
     "who": "Window-dressing funds, market-makers gaming rebates, and crypto venues with no surveillance.",
     "gist": "Trading with yourself or at the close to create a price or volume print that misrepresents the market.",
     "mechanism": "Two related practices:\n\n- **wash trading** — simultaneous buy and sell by the same beneficial owner, creating volume with no change in ownership. Inflates apparent interest.\n- **marking the close** — aggressive buying in the closing auction to lift the official print, which matters because the close is the benchmark for fund NAVs, margin calculations and index levels.\n\nThe close is the vulnerable point precisely because so much is priced off it. Moving the closing print by a fraction reprices every position marked against it.",
@@ -72,7 +102,11 @@
     "difficulty": "medium",
     "capital": "none",
     "halfLife": "permanent",
-    "tags": ["manipulation", "auction", "crypto"]
+    "tags": [
+      "manipulation",
+      "auction",
+      "crypto"
+    ]
   },
   {
     "id": "naked-short-selling",
@@ -80,7 +114,9 @@
     "subtitle": "Selling shares you never borrowed — and the paper trail it leaves",
     "category": "illegal",
     "tier": 1,
-    "markets": ["stocks"],
+    "markets": [
+      "stocks"
+    ],
     "who": "Market makers (with a bona fide exception), and anyone who sells without a locate.",
     "gist": "Selling short without arranging borrow creates a fail-to-deliver, and persistent fails in one name are the public evidence.",
     "mechanism": "US rules require a locate before a short sale, with a narrow exception for bona fide market making. When the shares are never delivered, the trade fails. Persistent fails — five consecutive settlement days above 0.5% of shares outstanding — put a security on the threshold list.\n\nThere is a legitimate reason for most fails: options market-making and ETF creation create transient short positions, and settlement timing produces operational fails. The interesting case is a name where fails persist for weeks while the price rises — that is supply being manufactured.",
@@ -90,10 +126,20 @@
     "difficulty": "low",
     "capital": "none",
     "halfLife": "permanent",
-    "tags": ["short-selling", "settlement", "squeeze"],
-    "live": ["ftd", "threshold"],
+    "tags": [
+      "short-selling",
+      "settlement",
+      "squeeze"
+    ],
+    "live": [
+      "ftd",
+      "threshold"
+    ],
     "sources": [
-      { "label": "SEC fails data", "url": "https://www.sec.gov/data-research/sec-markets-data/fails-deliver-data" }
+      {
+        "label": "SEC fails data",
+        "url": "https://www.sec.gov/data-research/sec-markets-data/fails-deliver-data"
+      }
     ]
   },
   {
@@ -102,7 +148,10 @@
     "subtitle": "The oldest manipulation, now distributed through group chats",
     "category": "illegal",
     "tier": 1,
-    "markets": ["stocks", "crypto"],
+    "markets": [
+      "stocks",
+      "crypto"
+    ],
     "who": "Promoters, coordinated chat groups, and — in the modern version — anyone with a following.",
     "gist": "Accumulate quietly, promote loudly, distribute into the demand you created.",
     "mechanism": "The structure is always the same: a promoter builds a position in a low-float name, creates attention (newsletter, chat group, influencer post, paid research), and sells into the buying that attention generates. The 'information' is not false, it is just *shaped*.\n\nThe necessary conditions are thin liquidity and an unsophisticated marginal buyer. That is why it thrives in microcaps and in crypto tokens, and why it is nearly impossible in large caps.\n\nA subset — the **pump-and-dump with a real business underneath** — is the interesting one: the promotion is loud, but the company is real, and the post-pump collapse overshoots. That overshoot is tradeable.",
@@ -112,7 +161,11 @@
     "difficulty": "low",
     "capital": "none",
     "halfLife": "permanent",
-    "tags": ["manipulation", "microcap", "crypto"]
+    "tags": [
+      "manipulation",
+      "microcap",
+      "crypto"
+    ]
   },
   {
     "id": "window-dressing",
@@ -120,7 +173,9 @@
     "subtitle": "Legal, universal, and it distorts every quarter-end signal you read",
     "category": "illegal",
     "tier": 2,
-    "markets": ["stocks"],
+    "markets": [
+      "stocks"
+    ],
     "who": "Fund managers whose holdings are disclosed, and everyone who reads those disclosures.",
     "gist": "Selling losers and buying winners just before a reporting date so the disclosed portfolio looks better than the one that was actually run.",
     "mechanism": "Funds disclose holdings periodically. Managers have an incentive to hold winners and dump losers at the reporting date. Two distortions follow:\n\n1. **the disclosure is not the portfolio** — the holdings you analyse are a quarter-end snapshot that has been optimised for appearance\n2. **the flow is predictable** — the buying of recent winners and selling of recent losers around quarter-end is mechanical and repeated\n\nThis is generally legal, because the manager really did hold the position on the reporting date. It is misleading without being fraudulent.",
@@ -130,7 +185,11 @@
     "difficulty": "low",
     "capital": "none",
     "halfLife": "permanent",
-    "tags": ["disclosure", "funds", "flows"]
+    "tags": [
+      "disclosure",
+      "funds",
+      "flows"
+    ]
   },
   {
     "id": "expert-networks-and-mosaic",
@@ -138,7 +197,9 @@
     "subtitle": "Where legal research ends and insider trading begins",
     "category": "illegal",
     "tier": 4,
-    "markets": ["stocks"],
+    "markets": [
+      "stocks"
+    ],
     "who": "Hedge funds with research budgets; the networks that broker the calls.",
     "gist": "Paying former executives for industry insight is legal; paying them for a specific undisclosed number is not — and the boundary is thinner than it looks.",
     "mechanism": "Expert networks connect investors with former employees of companies and their suppliers. The legal basis is the mosaic theory: an investor who assembles non-material fragments into a conclusion is not trading on inside information, even if the conclusion happens to match it.\n\nThe line is crossed when a consultant discloses **specific, material, non-public** information in breach of a duty. The SAC Capital case turned on exactly this: the difference between 'business is good' and 'this quarter's numbers are X'.\n\nThe practical consequence: earnings-relevant precision from a single source is risky; the same conclusion triangulated from five sources is defensible.",
@@ -148,6 +209,10 @@
     "difficulty": "medium",
     "capital": "large",
     "halfLife": "permanent",
-    "tags": ["research", "information", "enforcement"]
+    "tags": [
+      "research",
+      "information",
+      "enforcement"
+    ]
   }
 ]

@@ -3,7 +3,9 @@ import type { Candle, Instrument, Trade, TickTape } from '@trader/shared';
 import type { MonteCarloResult } from '@trader/shared';
 
 export interface ParamSpec {
-  default: number;
+  default: number | string | boolean;
+  type?: 'number' | 'enum' | 'bool';
+  options?: (string | number)[];
   min?: number;
   max?: number;
   step?: number;
@@ -11,14 +13,28 @@ export interface ParamSpec {
   label?: string;
 }
 
-export type Params = Record<string, number>;
+export type Params = Record<string, number | string | boolean>;
+
+/** A read-only series of closed bars for another symbol. */
+export interface AssetView {
+  readonly bars: number;
+  open(back?: number): number;
+  high(back?: number): number;
+  low(back?: number): number;
+  close(back?: number): number;
+  volume(back?: number): number;
+  candle(back?: number): Readonly<Candle>;
+  highest(n: number, back?: number): number;
+  lowest(n: number, back?: number): number;
+  readonly ind: Indicators;
+}
 
 export interface EntryRequest {
   /** units to trade; if omitted, size comes from `risk` (needs `stop`) or from `notional` */
   qty?: number;
   /** fraction of equity to lose if the stop is hit, e.g. 0.01. Default: the run's `risk` setting */
   risk?: number;
-  /** fraction of equity to deploy as notional when there is no stop, e.g. 1 = 100% (default) */
+  /** Entry notional as a fraction of current equity when there is no stop. Quantity is fixed thereafter; exposure can drift. */
   notional?: number;
   /** 'market' fills at the next bar's open. 'limit' / 'stop' rest at `price` until filled or cancelled */
   type?: 'market' | 'limit' | 'stop';
@@ -59,6 +75,7 @@ export interface BarContext<P extends Params = Params> {
   lowest(n: number, back?: number): number;
   /** causal indicator values at bar `i - back` (null during warm-up) */
   ind: Indicators;
+  asset(symbol: string): AssetView;
   readonly position: PositionView | null;
   readonly equity: number;
   readonly balance: number;
@@ -102,7 +119,10 @@ export interface Indicators {
 export interface Strategy<P extends Params = Params> {
   name: string;
   description: string;
+  source?: string;
   params: { [K in keyof P]: ParamSpec };
+  /** Additional symbols to load at the same timeframe. */
+  assets?: string[];
   /** bars needed before the first signal (default: the largest period-like parameter + 1) */
   warmup?: (p: P) => number;
   onBar: (ctx: BarContext<P>) => void;
@@ -116,6 +136,8 @@ export interface BacktestConfig {
   /** absolute spread override; default the instrument's typical spread */
   spread?: number;
   slippage?: 'off' | 'realistic' | 'harsh';
+  /** Scale execution fees and adverse slippage in replay. */
+  costMultiplier?: number;
   /** resting limits (entries and targets): 'through' (default) needs price to trade beyond them; 'touch' fills at a touch */
   limitFill?: 'touch' | 'through';
   /** 'next_open' (default, no lookahead) or 'close' (fill on the signal bar's close; optimistic) */
@@ -145,6 +167,7 @@ export interface BacktestConfig {
   dividends?: boolean;
   /** extra adverse slippage per market, bp, fitted from real broker fills (see `trader calibrate`) */
   calibration?: Partial<Record<import('@trader/shared').Market, number>>;
+  calibrationEvidence?: Partial<Record<import('@trader/shared').Market, { env: 'paper' | 'practice' | 'live'; evidence: 'consistency-check' | 'validated: live-execution' }>>;
   /** close any open position at the last bar (default true) */
   closeAtEnd?: boolean;
   /** skip the per-trade Monte Carlo and bootstrap (faster, used inside the optimiser) */
@@ -177,6 +200,8 @@ export interface BacktestMetrics {
   maxDrawdownBars: number;
   ulcer: number;
   exposure: number; // fraction of bars in the market
+  /** Peak absolute position notional / equity at bar closes; not an intrabar maximum. */
+  maxExposure: number;
   trades: number;
   winRate: number;
   profitFactor: number | null;
@@ -216,7 +241,7 @@ export interface BacktestResult {
   tf: string;
   from: number;
   to: number;
-  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread' | 'ticks' | 'queueFactor' | 'calibration'>> & { spread: number; magnifier: boolean; financingSource?: string; calibration?: BacktestConfig['calibration']; ticks?: { bars: number; prints: number; source: string; queueFactor: number | false } };
+  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread' | 'ticks' | 'queueFactor' | 'calibration' | 'calibrationEvidence'>> & { spread: number; magnifier: boolean; financingSource?: string; calibration?: BacktestConfig['calibration']; calibrationEvidence?: BacktestConfig['calibrationEvidence']; ticks?: { bars: number; prints: number; source: string; queueFactor: number | false } };
   metrics: BacktestMetrics;
   trades: BacktestTrade[];
   equity: EquityPoint[];

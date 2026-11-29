@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { black76, buildSmile } from '@trader/shared';
-import { _resetYahooSession, deribitFutureExpiry, deribitFutures, deribitOptions, isDeribitRoot, yahooFuturesCurve, yahooOptionChain } from '../src/derivatives.ts';
+import { americanPrice, black76, buildSmile, parseOcc, yearsTo } from '@trader/shared';
+import { _resetYahooSession, deribitSettlement, estimatedNextDividend, deribitFutureExpiry, deribitFutures, deribitOptions, isDeribitRoot, yahooFuturesCurve, yahooOptionChain } from '../src/derivatives.ts';
 
 /** Route table → fake fetch. No network. */
 function fake(routes: Record<string, (url: string) => { status?: number; body: unknown; headers?: Record<string, string> }>) {
@@ -175,5 +175,42 @@ describe('Yahoo futures curve', () => {
     });
     const c = await yahooFuturesCurve('CL', { fetch: f, now });
     expect(c.filter((x) => x.suspect).map((x) => x.mark)).toEqual([89.5]);
+  });
+});
+
+
+describe('settlement and projected dividends', () => {
+  it('uses the published delivery for the expiry and caches it', async () => {
+    const expiry = Date.UTC(2026, 0, 30, 8) / 1000;
+    const { f, calls } = fake({ get_delivery_prices: () => ({ body: { result: { data: [{ date: new Date(expiry * 1000).toISOString().slice(0, 10), delivery_price: 42000 }] } } }) });
+    expect(await deribitSettlement('BTC', expiry, f)).toBe(42000);
+    expect(await deribitSettlement('BTC', expiry, f)).toBe(42000);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain('index_name=btc_usd');
+  });
+  it('uses a complete index history and refuses incomplete history', async () => {
+    const expiry = Date.UTC(2026, 1, 27, 8) / 1000;
+    const { f } = fake({ get_delivery_prices: () => ({ body: { result: { data: [] } } }), get_index_chart_data: () => ({ body: { result: Array.from({ length: 30 }, (_, i) => [(expiry - 1800 + i * 60) * 1000, 100 + i]) } }) });
+    expect(await deribitSettlement('SOL', expiry, f)).toBe(114.5);
+    const empty = fake({ get_delivery_prices: () => ({ body: { result: { data: [] } } }), get_index_chart_data: () => ({ body: { result: [] } }) });
+    expect(await deribitSettlement('XRP', expiry, empty.f)).toBeUndefined();
+  });
+  it('projects and caches a regular quarterly dividend', async () => {
+    const dates = ['2025-03-01', '2025-05-31', '2025-08-30', '2025-11-29'].map((x) => Date.parse(x + 'T14:30:00Z') / 1000);
+    const { f, calls } = fake({ 'finance/chart/TEST': () => ({ body: { chart: { result: [{ events: { dividends: Object.fromEntries(dates.map((date) => [date, { date, amount: 1.25 }])) } }] } } }) });
+    const now = Date.parse('2025-12-01T00:00:00Z') / 1000;
+    expect(await estimatedNextDividend('TEST', f, now)).toEqual({ time: dates[3] + 91 * 86400, amount: 1.25, gapDays: 91, estimated: true });
+    await estimatedNextDividend('TEST', f, now);
+    expect(calls).toHaveLength(1);
+  });
+  it('recovers American volatility from an early-exercise put premium', async () => {
+    const now = Date.UTC(2026, 10, 28) / 1000;
+    const c = parseOcc('SPY261218P00650000')!;
+    const price = americanPrice(c, { S: 600, T: yearsTo(c.expiry, now), r: 0.04, b: 0.04, sigma: 0.4 }).price;
+    const { f } = fake({ 'fc.yahoo.com': () => ({ body: '' }), getcrumb: () => ({ body: 'crumb' }), 'finance/options/SPY': () => ({ body: { optionChain: { result: [{ expirationDates: [c.expiry], quote: { regularMarketPrice: 600 }, options: [{ calls: [], puts: [{ contractSymbol: c.symbol, bid: price, ask: price }] }] }] } } }) });
+    _resetYahooSession();
+    const chain = await yahooOptionChain('SPY', { fetch: f, now, expiries: 1 });
+    expect(chain.quotes[0].markIv).toBeCloseTo(0.4, 4);
+    _resetYahooSession();
   });
 });

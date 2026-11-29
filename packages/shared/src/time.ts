@@ -206,6 +206,33 @@ export function isMarketOpen(session: SessionKind, tSec: number): boolean {
   return marketPhase(session, tSec) === 'open';
 }
 
+const closeCache = new Map<string, number | null>();
+const CLOSE_CACHE_MAX = 256;
+
+/**
+ * Unix seconds of the last regular-session close at or before `tSec`.
+ * Null when the session is open, or for crypto (no close).
+ * The close is the first minute that is not open after a minute that is.
+ */
+export function lastSessionClose(session: SessionKind, tSec: number): number | null {
+  if (session === 'crypto' || isMarketOpen(session, tSec)) return null;
+  const minute = Math.floor(tSec / 60) * 60;
+  const key = `${session}:${minute}`;
+  const cached = closeCache.get(key);
+  if (cached !== undefined) return cached;
+  const cap = minute - 12 * 86400;
+  let t = minute;
+  while (t - 15 * 60 > cap && !isMarketOpen(session, t - 15 * 60)) t -= 15 * 60;
+  while (t > cap && !isMarketOpen(session, t - 60)) t -= 60;
+  const close = t > cap && isMarketOpen(session, t - 60) ? t : null;
+  if (closeCache.size >= CLOSE_CACHE_MAX) {
+    const oldest = closeCache.keys().next().value;
+    if (oldest !== undefined) closeCache.delete(oldest);
+  }
+  closeCache.set(key, close);
+  return close;
+}
+
 function nextDaily(tSec: number, hour: number, minute: number, tz: string, allowedWeekdays?: number[]): number {
   const p = zonedParts(tSec, tz);
   for (let i = 0; i < 10; i++) {

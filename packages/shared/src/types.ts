@@ -286,7 +286,7 @@ export interface Trade {
   mae: number; // max adverse excursion (USD, <=0)
   mfe: number; // max favorable excursion (USD, >=0)
   flags: TradeFlag[];
-  exitReason?: 'manual' | 'signal' | 'sl' | 'tp' | 'liquidation' | 'reversal' | 'order' | 'replay_end' | 'reset';
+  exitReason?: 'manual' | 'signal' | 'sl' | 'tp' | 'liquidation' | 'reversal' | 'order' | 'replay_end' | 'reset' | 'delisting';
 }
 
 /**
@@ -405,7 +405,9 @@ export type DrawingType =
   | 'short'
   | 'text'
   | 'measure'
-  | 'marker';
+  | 'marker'
+  | 'volumeProfile'
+  | 'anchoredVwap';
 
 export interface Drawing {
   id: string;
@@ -417,6 +419,7 @@ export interface Drawing {
   author?: 'user' | 'coach';
   createdAt: number;
   locked?: boolean;
+  bands?: 0 | 1 | 2;
 }
 
 export type IndicatorType =

@@ -75,7 +75,7 @@ export function AccountTab() {
                     {a.accountId === effId && <span className="chip chip-up ml-1">in use</span>}
                   </td>
                   <td>
-                    <span className={`chip ${a.account.mode === 'replay' ? 'chip-coach' : ''}`}>{a.account.mode}</span>
+                    <span className={`chip ${a.account.mode === 'replay' ? 'chip-coach' : ''}`}>{a.account.mode === 'live' ? 'paper · live data' : a.account.mode}</span>
                   </td>
                   <td className="num" style={{ textAlign: 'right' }}>{usd(a.summary.balance)}</td>
                   <td className={`num ${pnlClass(a.summary.equity - a.summary.startingBalance)}`} style={{ textAlign: 'right' }}>
@@ -271,7 +271,7 @@ function Summary({ a }: { a: AccountView }) {
     <div className="card flex flex-col gap-0.5" style={{ padding: 8 }}>
       <div className="mb-1 flex items-center gap-2">
         <span style={{ fontWeight: 600 }}>{a.account.name}</span>
-        <span className={`chip ${a.account.mode === 'replay' ? 'chip-coach' : ''}`}>{a.account.mode}</span>
+        <span className={`chip ${a.account.mode === 'replay' ? 'chip-coach' : ''}`}>{a.account.mode === 'live' ? 'paper · live data' : a.account.mode}</span>
         <span className="chip">run #{a.account.run}</span>
         <div className="flex-1" />
         {pkrRate && <span className="label num">USD/PKR {pkrRate.toFixed(2)}</span>}

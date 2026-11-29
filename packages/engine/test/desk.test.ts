@@ -43,11 +43,15 @@ describe('desk scoring', () => {
       { ...base, kind: 'hold', prob: 0.7, status: 'hit' },
       { ...base, id: 2, kind: 'hold', prob: 0.55, status: 'miss' },
       { ...base, id: 3, kind: 'hold', prob: 0.8, status: 'open' },
+      { ...base, id: 4, kind: 'hold', prob: 0.35, status: 'miss' },
+      { ...base, id: 5, kind: 'hold', prob: 1, status: 'hit' },
     ];
     const s = scorecard(calls);
-    expect(s.resolved).toBe(2);
+    expect(s.resolved).toBe(4);
     expect(s.open).toBe(1);
-    expect(s.brier).toBeCloseTo((0.3 ** 2 + 0.55 ** 2) / 2);
-    expect(s.buckets.find((b) => b.label === '60-75%')!.hits).toBe(1);
+    expect(s.brier).toBeCloseTo((0.3 ** 2 + 0.55 ** 2 + 0.35 ** 2) / 4);
+    expect(s.buckets.find((b) => b.label === '70-80%')!.hits).toBe(1);
+    expect(s.buckets.find((b) => b.label === '30-40%')!.n).toBe(1);
+    expect(s.buckets.find((b) => b.label === '90-100%')!.hits).toBe(1);
   });
 });

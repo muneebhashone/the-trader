@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Candle } from '@trader/shared';
-import { crossSectionalMomentum, equalWeight, optimizePortfolio, riskParity, runPortfolioBacktest, type PortfolioStrategy } from '../src/index.ts';
+import { crossSectionalMomentum, equalWeight, optimizePortfolio, riskParity, runPortfolioBacktest, pairsSpread, portfolioLookaheadAudit, walkForwardPortfolio, type PortfolioStrategy } from '../src/index.ts';
 
 const DAY = 86400;
 const T0 = Date.UTC(2022, 0, 3) / 1000; // a Monday
@@ -21,6 +21,37 @@ function series(n: number, drift: number, opts: { start?: number; weekdaysOnly?:
 }
 
 describe('portfolio backtest', () => {
+  it('pairs spread trades both legs and supports portfolio research modes', () => {
+    const b = series(500, 0.0001, { seed: 47 });
+    const a = b.map((c, i) => {
+      const factor = Math.exp(0.025 * Math.sin(i * 1.37));
+      return { ...c, open: c.open * factor, high: c.high * factor, low: c.low * factor, close: c.close * factor };
+    });
+    const data = { ETHUSDT: a, BTCUSDT: b };
+    const params = { lookback: 30, entryZ: 1, exitZ: 0.3, gate: true, maxHoldBars: 10 };
+    const opts = { tf: '1d', params, config: { slippage: 'off' as const, spread: 0 } };
+    const r = runPortfolioBacktest(data, pairsSpread, opts);
+    expect(r.weights.some(({ w }) => w.ETHUSDT * w.BTCUSDT < 0)).toBe(true);
+    expect(r.plots.gateOpenShare.at(-1)!.value).toBeGreaterThan(0);
+    expect(portfolioLookaheadAudit(data, pairsSpread, opts).ok).toBe(true);
+    const search = { ...opts, space: { entryZ: [1, 1.5] }, minTrades: 0 };
+    expect(optimizePortfolio(data, pairsSpread, search).trials.length).toBeGreaterThan(0);
+    expect(walkForwardPortfolio(data, pairsSpread, { ...search, folds: 2 }).folds.length).toBeGreaterThan(0);
+  });
+
+  it('excludes the gap from the formation fit', () => {
+    const b = series(100, 0, { seed: 47 });
+    const a = b.map((c, i) => {
+      const factor = Math.exp(0.025 * Math.sin(i * 1.37));
+      return { ...c, open: c.open * factor, high: c.high * factor, low: c.low * factor, close: c.close * factor };
+    });
+    const changed = a.map((c, i) => i >= 95 && i < 99 ? { ...c, close: c.close * 1.2 } : c);
+    const opts = { tf: '1d', params: { lookback: 30, formationGap: 5, refit: 1, gate: false } };
+    const one = runPortfolioBacktest({ ETHUSDT: a, BTCUSDT: b }, pairsSpread, opts);
+    const two = runPortfolioBacktest({ ETHUSDT: changed, BTCUSDT: b }, pairsSpread, opts);
+    for (const plot of ['spreadZ', 'beta', 'adf']) expect(two.plots[plot].at(-1)!.value).toBeCloseTo(one.plots[plot].at(-1)!.value!, 10);
+  });
+
   it('orders on a closed market wait for its next open (crypto 24/7 vs a weekday stock)', () => {
     const fills: { sym: string; wd: number }[] = [];
     const s: PortfolioStrategy = {

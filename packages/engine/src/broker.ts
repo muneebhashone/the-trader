@@ -31,6 +31,8 @@ import {
 } from '@trader/shared';
 
 export interface BrokerOptions {
+  /** Replay execution cost stress; defaults to 1. */
+  costMultiplier?: number;
   instrument: (symbol: string) => Instrument;
   /** external USD conversion fallback: USD value of 1 unit of `ccy` */
   usdRate?: (ccy: string) => number | undefined;
@@ -44,7 +46,7 @@ export interface BrokerOptions {
    * Historical financing: the rate that applied at settlement time `t` (backtests). Overrides the
    * instrument's fundingRate / swapLong / swapShort for that one event.
    */
-  financing?: (inst: Instrument, t: number) => { fundingRate?: number; swapLong?: number; swapShort?: number } | undefined;
+  financing?: (inst: Instrument, t: number) => { fundingRate?: number; fundingBeforeFirst?: boolean; swapLong?: number; swapShort?: number } | undefined;
   /** average daily volume (in instrument units) and daily volatility (fraction), known before time `t` */
   liquidity?: (symbol: string, t: number) => { adv: number; dailyVol: number } | undefined;
 }
@@ -76,6 +78,35 @@ const USD_LIKE = new Set(['USD', 'USDT', 'USDC', 'FDUSD', 'BUSD']);
 const EPS = 1e-12;
 
 export class OrderError extends Error {}
+
+/** The broker's answer to "what would this order do?" (see Broker.previewOrder). Amounts are USD estimates. */
+export interface OrderPreview {
+  ok: boolean;
+  /** the first reason the broker would refuse it */
+  error?: string;
+  symbol: string;
+  side: OrderRequest['side'];
+  type: OrderRequest['type'];
+  qty?: number;
+  leverage?: number;
+  /** the price the checks used: the touch for a market order, else the limit / trigger */
+  refPrice?: number;
+  quoteTime?: number;
+  quoteSource?: string;
+  syntheticSpread?: boolean;
+  marketOpen: boolean;
+  rulesEnabled: boolean;
+  equity: number;
+  freeMargin: number;
+  notionalUsd?: number;
+  marginUsd?: number;
+  riskUsd?: number;
+  riskPct?: number;
+  rr?: number;
+  estCostUsd?: number;
+  estSpreadUsd?: number;
+  estFeeUsd?: number;
+}
 
 export class Broker {
   account: Account;
@@ -215,7 +246,12 @@ export class Broker {
 
   // ---------------------------------------------------------------- orders
 
-  placeOrder(req: OrderRequest): Order {
+  /**
+   * Every check placeOrder runs (size, prices, brackets, margin, PSX, trading rules, participation cap), without
+   * placing anything. Throws OrderError on the first failure. placeOrder and previewOrder share it, so a preview
+   * can never pass an order the broker would refuse.
+   */
+  private validate(req: OrderRequest) {
     const inst = this.inst(req.symbol);
     const t = this.now();
     const qty = roundQty(req.qty, inst.qtyStep);
@@ -260,6 +296,53 @@ export class Broker {
         throw new OrderError(`${qty} is ${((qty / liq.adv) * 100).toFixed(1)}% of ${inst.display}'s average daily volume (${Math.round(liq.adv)}); orders above ${(imp!.maxParticipation * 100).toFixed(0)}% cannot be filled at a sane price. Work it over time with a TWAP/VWAP algo or trade smaller.`);
       }
     }
+    return { inst, t, qty, leverage, q, ref };
+  }
+
+  /**
+   * What an order would do, checked by the same code as placeOrder but with nothing placed: the size, margin,
+   * the risk at the stop, the estimated entry cost, and the first reason the broker would refuse it.
+   */
+  previewOrder(req: OrderRequest): OrderPreview {
+    const inst = this.inst(req.symbol);
+    const sum = this.summary();
+    const base = { symbol: inst.symbol, side: req.side, type: req.type, equity: sum.equity, freeMargin: sum.freeMargin, marketOpen: isMarketOpen(inst.session, this.now()), rulesEnabled: !!this.account.settings.rules?.enabled };
+    const discipline = { ...this.discipline };
+    try {
+      const { qty, leverage, q, ref } = this.validate(req);
+      const notionalUsd = ref !== undefined ? this.notionalUsd(inst, qty, ref) : undefined;
+      const riskUsd = req.stopLoss !== undefined && ref !== undefined ? Math.abs(ref - req.stopLoss) * qty * this.usdPerQuote(inst) : undefined;
+      const rewardUsd = req.takeProfit !== undefined && ref !== undefined ? Math.abs(req.takeProfit - ref) * qty * this.usdPerQuote(inst) : undefined;
+      const spreadUsd = q && q.ask > q.bid ? ((q.ask - q.bid) / 2) * qty * this.usdPerQuote(inst) : undefined;
+      const feeUsd = ref !== undefined ? this.fee(inst, req.side, qty, ref, req.type === 'limit' && !(q && (req.side === 'buy' ? q.ask <= ref : q.bid >= ref)) ? 'maker' : 'taker') : undefined;
+      return {
+        ...base,
+        ok: true,
+        qty,
+        leverage,
+        refPrice: ref,
+        quoteTime: q?.time,
+        quoteSource: q?.source,
+        syntheticSpread: !!q?.synthSpread,
+        notionalUsd,
+        marginUsd: notionalUsd !== undefined ? notionalUsd / leverage : undefined,
+        riskUsd,
+        riskPct: riskUsd !== undefined && sum.equity > 0 ? riskUsd / sum.equity : undefined,
+        rr: riskUsd && rewardUsd !== undefined ? rewardUsd / riskUsd : undefined,
+        estCostUsd: spreadUsd !== undefined || feeUsd !== undefined ? (spreadUsd ?? 0) + (feeUsd ?? 0) : undefined,
+        estSpreadUsd: spreadUsd,
+        estFeeUsd: feeUsd,
+      };
+    } catch (e) {
+      if (!(e instanceof OrderError)) throw e;
+      return { ...base, ok: false, error: e.message };
+    } finally {
+      this.discipline = discipline; // a preview never moves the rules' day counters
+    }
+  }
+
+  placeOrder(req: OrderRequest): Order {
+    const { inst, t, qty, leverage, q } = this.validate(req);
 
     const order: Order = {
       ...req,
@@ -419,6 +502,21 @@ export class Broker {
     if (!pos) throw new OrderError('No open position');
     const closeQty = Math.min(qty ?? Math.abs(pos.qty), Math.abs(pos.qty));
     return this.placeOrder({ symbol, side: pos.qty > 0 ? 'sell' : 'buy', type: 'market', qty: closeQty, reduceOnly: true, kind: 'close' });
+  }
+
+  /** Replay-only settlement at an assumed exact price, including zero; normal trade fees still apply. */
+  settleReplayPosition(symbol: string, price: number, time: number): Order {
+    if (this.account.mode !== 'replay') throw new OrderError('Assumed settlement is available only in replay');
+    if (!Number.isFinite(price) || price < 0 || !Number.isFinite(time) || time < this.time) throw new OrderError('Invalid replay settlement price or time');
+    const pos = this.positions.get(symbol);
+    if (!pos) throw new OrderError('No open position');
+    for (const order of [...this.orders.values()]) if (order.symbol === symbol) this.cancelOrder(order.id, 'Replay settlement');
+    this.time = time;
+    const order: Order = { id: this.opts.idGen('o_'), accountId: this.account.id, symbol, side: pos.qty > 0 ? 'sell' : 'buy', type: 'market', qty: Math.abs(pos.qty), reduceOnly: true, kind: 'close', tif: 'GTC', status: 'open', filledQty: 0, createdAt: time, updatedAt: time, note: 'Assumed delisting settlement' };
+    this.orders.set(order.id, order);
+    this.emit({ type: 'order', order });
+    this.fill(order, price, 'taker');
+    return order;
   }
 
   closeAll() {
@@ -670,6 +768,8 @@ export class Broker {
     }
     const cal = this.account.settings.calibration?.[inst.market];
     if (cal && cal > 0) px = o.side === 'buy' ? px * (1 + cal / 1e4) : px * (1 - cal / 1e4);
+    const mid = (q.bid + q.ask) / 2;
+    px = mid + (px - mid) * (this.opts.costMultiplier ?? 1);
     const f = 10 ** inst.pricePrecision;
     return o.side === 'buy' ? Math.ceil(px * f - 1e-9) / f : Math.floor(px * f + 1e-9) / f;
   }
@@ -683,14 +783,15 @@ export class Broker {
 
   fee(inst: Instrument, side: 'buy' | 'sell', qty: number, price: number, liquidity: 'maker' | 'taker'): number {
     const notional = this.notionalUsd(inst, qty, price);
-    if (inst.session === 'psx') return psxFeePkr(qty, price) * this.usdPerQuote(inst);
-    if (inst.market === 'crypto') return notional * (liquidity === 'maker' ? inst.makerFee : inst.takerFee);
+    const mult = this.opts.costMultiplier ?? 1;
+    if (inst.session === 'psx') return mult * psxFeePkr(qty, price) * this.usdPerQuote(inst);
+    if (inst.market === 'crypto') return mult * notional * (liquidity === 'maker' ? inst.makerFee : inst.takerFee);
     if (inst.market === 'stock') {
       let f = Math.max(inst.minCommission ?? 0, (inst.commissionPerShare ?? 0) * qty);
       if (this.account.settings.secFees && side === 'sell') f += notional * 0.0000278 + Math.min(qty * 0.000166, 8.3);
-      return f;
+      return mult * f;
     }
-    return notional * inst.takerFee;
+    return mult * notional * inst.takerFee;
   }
 
   private fill(o: Order, price: number, liquidity: 'maker' | 'taker') {
@@ -979,7 +1080,9 @@ export class Broker {
           label = 'swap';
           next = nextForexRollover(next);
         } else if (model === 'funding') {
-          amount = -Math.sign(pos.qty) * notional * (this.opts.financing?.(inst, next)?.fundingRate ?? inst.fundingRate ?? 0);
+          const funding = this.opts.financing?.(inst, next);
+          const signedRate = Math.sign(pos.qty) * (funding?.fundingRate ?? inst.fundingRate ?? 0);
+          amount = -notional * (funding?.fundingBeforeFirst ? Math.max(0, signedRate) : signedRate);
           label = 'funding';
           next = this.nextFundingAfter(inst, next);
         } else {

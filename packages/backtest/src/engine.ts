@@ -31,6 +31,7 @@ import {
   maxDrawdownPct,
   moments,
   monteCarloTrades,
+  nextFunding,
   probabilisticSharpe,
   resolveInstrument,
   rsi as rsiSeries,
@@ -57,6 +58,7 @@ import type {
   Params,
   PositionView,
   Strategy,
+  AssetView,
 } from './types.ts';
 
 export interface RunOptions {
@@ -65,11 +67,14 @@ export interface RunOptions {
   /** instrument override (e.g. with live financing applied); default the catalog instrument */
   inst?: Instrument;
   params?: Partial<Params>;
+  /** Additional symbols, with timestamps representing bar opens at `tf`. */
+  assets?: Record<string, Candle[]>;
+  pythonTimeoutMs?: number;
   config?: BacktestConfig;
   /** conversion series (e.g. USDJPY daily) so non-USD quotes convert at the rate of the day, not 1:1 */
   fx?: Record<string, Candle[]>;
   /** historical financing at settlement time t (from @trader/data historicalFinancing); default: catalog rate */
-  financing?: { at: (t: number) => { fundingRate?: number; swapLong?: number; swapShort?: number } | undefined; source: string; note?: string };
+  financing?: { at: (t: number) => { fundingRate?: number; fundingBeforeFirst?: boolean; swapLong?: number; swapShort?: number } | undefined; source: string; note?: string };
   /** called once per custom indicator the strategy uses (the lookahead audit checks them for repainting) */
   onCustom?: (name: string, compute: (candles: readonly Candle[]) => (number | null)[]) => void;
   /** cash dividends (per share, quote currency) with ex-dates: credited on the ex-date for total return */
@@ -134,18 +139,26 @@ export function defaultParams(s: Strategy<any>): Params {
 
 export function warmupBars(s: Strategy<any>, p: Params): number {
   if (s.warmup) return Math.max(1, Math.ceil(s.warmup(p)));
-  const ints = Object.values(p).filter((v) => Number.isInteger(v) && v > 1);
+  const ints = Object.values(p).filter((v): v is number => typeof v === 'number' && Number.isInteger(v) && v > 1);
   return (ints.length ? Math.max(...ints) : 1) + 1;
 }
 
 type Action = () => void;
 
 export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: RunOptions): BacktestResult {
+  const lifecycle = strategy as Strategy<any> & { beginRun?: (opts: RunOptions) => void; endRun?: () => void };
+  lifecycle.beginRun?.(opts);
+  try { return runBacktestInner(candles, strategy, opts); }
+  finally { lifecycle.endRun?.(); }
+}
+
+function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunOptions): BacktestResult {
   const cfg = {
     balance: opts.config?.balance ?? 10000,
     risk: opts.config?.risk ?? 0.01,
     leverage: opts.config?.leverage ?? 0,
     slippage: opts.config?.slippage ?? 'realistic',
+    costMultiplier: opts.config?.costMultiplier ?? 1,
     limitFill: opts.config?.limitFill ?? 'through',
     fill: opts.config?.fill ?? 'next_open',
     financing: opts.config?.financing ?? true,
@@ -189,6 +202,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   const broker = new Broker(
     { account },
     {
+      costMultiplier: cfg.costMultiplier,
       instrument: () => inst,
       rng: () => 0.5,
       idGen: (p) => `${p}${++seq}`,
@@ -217,6 +231,40 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
 
   // ---- data accessors
   const { ind, idx } = seriesView(candles, () => bar, opts.onCustom);
+  const assetViews = new Map<string, AssetView>();
+  for (const [symbol, cs] of Object.entries(opts.assets ?? {})) {
+    for (let i = 1; i < cs.length; i++) if (cs[i].time <= cs[i - 1].time) throw new Error(`${symbol}: asset timestamps must be strictly increasing`);
+    // Binary search the latest asset bar whose close is no later than the main close.
+    const barOf = () => {
+      const cutoff = candles[bar].time + tfSec;
+      let lo = 0, hi = cs.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (cs[mid].time + tfSec <= cutoff) lo = mid + 1; else hi = mid; }
+      return lo - 1;
+    };
+    const get = (back = 0) => {
+      if (!Number.isInteger(back) || back < 0) throw new Error('lookahead: back must be a non-negative integer');
+      const k = barOf() - back;
+      if (k < 0) throw new Error(`${symbol}: no closed bar ${back} back yet`);
+      return cs[k];
+    };
+    const sv = seriesView(cs, barOf);
+    // Unlike the main series, an asset has a different clock; custom functions receive
+    // only its closed prefix so they cannot inspect later asset bars.
+    sv.ind.custom = (_name, compute, back = 0) => {
+      if (!Number.isInteger(back) || back < 0) throw new Error('lookahead: back must be a non-negative integer');
+      const end = barOf() + 1;
+      return end - back > 0 ? compute(cs.slice(0, end).map(c => ({ ...c })))[end - back - 1] ?? null : null;
+    };
+    assetViews.set(symbol, {
+      get bars() { return barOf() + 1; },
+      open: b => get(b).open, high: b => get(b).high, low: b => get(b).low,
+      close: b => get(b).close, volume: b => get(b).volume,
+      candle: b => ({ ...get(b) }),
+      highest: (n, b = 0) => { if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer'); return Math.max(...Array.from({ length: Math.min(n, Math.max(0, barOf() - b + 1)) }, (_, j) => get(b + j).high)); },
+      lowest: (n, b = 0) => { if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer'); return Math.min(...Array.from({ length: Math.min(n, Math.max(0, barOf() - b + 1)) }, (_, j) => get(b + j).low)); },
+      ind: sv.ind,
+    });
+  }
 
   // ---- orders
   let queue: Action[] = [];
@@ -323,16 +371,23 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     volume: (b) => candles[idx(b)].volume,
     candle: (b) => candles[idx(b)],
     highest: (len, b = 0) => {
+      if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer');
       let h = -Infinity;
       for (let j = Math.max(0, bar - b - len + 1); j <= bar - b; j++) h = Math.max(h, candles[j].high);
       return h;
     },
     lowest: (len, b = 0) => {
+      if (!Number.isInteger(b) || b < 0) throw new Error('lookahead: back must be a non-negative integer');
       let l = Infinity;
       for (let j = Math.max(0, bar - b - len + 1); j <= bar - b; j++) l = Math.min(l, candles[j].low);
       return l;
     },
     ind,
+    asset: (symbol) => {
+      const view = assetViews.get(symbol);
+      if (!view) throw new Error(`asset ${symbol} was not supplied`);
+      return view;
+    },
     get position() {
       return positionView();
     },
@@ -441,6 +496,16 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
   let divPtr = 0;
   while (divPtr < divs.length && divs[divPtr].exTime <= candles[0].time) divPtr++;
   let holdFactor = 1;
+  let holdFundingFactor = 1;
+  let holdWipedOut = false;
+  let holdNextFunding: number | undefined;
+  let missingHoldFunding = 0;
+  const fundingAfter = (t: number) => {
+    const interval = inst.fundingIntervalSec ?? 28800;
+    const anchor = inst.nextFundingTime;
+    if (anchor === undefined) return nextFunding(t);
+    return anchor > t ? anchor - Math.floor((anchor - t - 1) / interval) * interval : anchor + (Math.floor((t - anchor) / interval) + 1) * interval;
+  };
   let divCash = 0;
   let divCount = 0;
   let ambiguous = 0;
@@ -460,6 +525,17 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     // ambiguity: both the stop and the target sit inside this bar, so the intrabar path decides the outcome
     const pv = broker.positions.size ? positionView() : null;
     const path = pathOf(c);
+    if (inst.perp && inst.financing === 'funding' && cfg.financing && bar > startBar && holdNextFunding !== undefined) {
+      for (const step of path) while (holdNextFunding <= step.time) {
+        const observed = opts.financing?.at(holdNextFunding);
+        const rate = observed?.fundingRate;
+        if (rate === undefined) missingHoldFunding++;
+        const applied = observed?.fundingBeforeFirst ? Math.max(0, rate ?? 0) : rate ?? inst.fundingRate ?? 0;
+        holdFundingFactor *= Math.max(0, 1 - applied);
+        if (holdFundingFactor === 0) holdWipedOut = true;
+        holdNextFunding = fundingAfter(holdNextFunding);
+      }
+    }
     const fromTicks = path.length > 1 && path[1].qty !== undefined;
     if (!magnifier && !fromTicks && pv && pv.stop !== undefined && pv.target !== undefined) {
       const hitStop = pv.side === 'long' ? c.low <= pv.stop : c.high >= pv.stop;
@@ -487,6 +563,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
       }
       tick(path[k].price, path[k].time, path[k].kind, path[k]);
     }
+    if (inst.perp && inst.financing === 'funding' && cfg.financing && bar === startBar) holdNextFunding = fundingAfter(path[path.length - 1].time);
     // the bar has closed
     if (bar >= warm - 1) strategy.onBar(ctx as BarContext<any>);
     for (const [id, exp] of entryExpiry) {
@@ -499,7 +576,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
       const s = broker.summary();
       const p = broker.positions.get(inst.symbol);
       const expo = p && s.equity > 0 ? (Math.sign(p.qty) * broker.notionalUsd(inst, p.qty, c.close)) / s.equity : 0;
-      equity.push({ time: c.time, equity: s.equity, hold: cfg.balance * (c.close / holdBase) * holdFactor, exposure: expo });
+      equity.push({ time: c.time, equity: s.equity, hold: cfg.balance * (c.close / holdBase) * holdFactor * holdFundingFactor, exposure: expo });
     }
   }
   bar = n - 1;
@@ -536,16 +613,20 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     if (tickMismatch > 0) warnings.push(`${tickMismatch} bar(s) disagree with their prints (open/high/low off by more than a tick) — the bars and the ticks may come from different venues.`);
   }
   if (cfg.fill === 'close') warnings.push("fill=close executes on the signal bar's close — optimistic; next_open is the honest default.");
-  if (inst.financing === 'none' && cfg.financing && inst.market !== 'stock')
+  if (inst.financing === 'none' && cfg.financing && inst.market !== 'stock' && (inst.market !== 'crypto' || inst.perp || leverage > 1))
     warnings.push('No historical financing for this instrument: overnight swap/funding is not charged. Real carry can be material for multi-day holds.');
   else if (cfg.financing && inst.financing !== 'none' && !opts.financing)
     warnings.push("Financing uses today's rate for every past day (no free history for this instrument). Carry in other rate regimes may have been very different.");
   if (opts.financing?.note) warnings.push(`Financing: ${opts.financing.note}.`);
+  if (inst.perp && inst.financing === 'funding' && cfg.financing) warnings.push('Perpetual benchmark models a 1x long; funding compounds on current equity.');
+  if (holdWipedOut) warnings.push('Perpetual benchmark equity hit zero after funding and remains at zero.');
+  if (inst.perp && inst.financing === 'funding' && cfg.financing && (!opts.financing || missingHoldFunding)) warnings.push(`Perpetual hold funding history unavailable for ${missingHoldFunding} settlement(s); the benchmark uses the instrument's fallback rate (zero if absent).`);
   if (divs.length) warnings.push(`Total return: ${divCount} dividend payment(s) ${divCash >= 0 ? 'credited' : 'charged'} (${divCash >= 0 ? '+' : ''}$${divCash.toFixed(2)}, before tax); the buy-and-hold benchmark reinvests them.`);
   else if (inst.market === 'stock' && opts.config?.dividends !== false) warnings.push('Price-only data: dividends are not included, which understates holding stocks (≈1–2%/yr for broad US indices).');
   if (cfg.impact && IMPACT.has(inst.market) && !liquidity(candles[n - 1].time)) warnings.push('No volume in this data: market impact could not be modelled (fills assume unlimited liquidity).');
 
   const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast);
+  if (inst.perp && metrics.maxExposure > 0) warnings.push(`Perpetual positions use fixed quantity after entry, not a continuously rebalanced exposure target; price moves, P&L and funding can change notional/equity. Maximum absolute exposure at bar closes: ${metrics.maxExposure.toFixed(2)}x (intrabar peaks may be higher).`);
   if (metrics.trades < 30) warnings.unshift(`Only ${metrics.trades} trades — far too few to separate skill from luck (aim for 100+).`);
 
   return {
@@ -555,7 +636,7 @@ export function runBacktest(candles: Candle[], strategy: Strategy<any>, opts: Ru
     tf: opts.tf,
     from: candles[startBar].time,
     to: candles[n - 1].time,
-    config: { ...cfg, leverage, spread, magnifier: !!magnifier, financingSource: opts.financing?.source, calibration: opts.config?.calibration, ticks: tape ? { bars: tickBars, prints: tape.length, source: tape.source, queueFactor: opts.config?.queueFactor ?? 1 } : undefined },
+    config: { ...cfg, leverage, spread, magnifier: !!magnifier, financingSource: opts.financing?.source, calibration: opts.config?.calibration, calibrationEvidence: opts.config?.calibrationEvidence, ticks: tape ? { bars: tickBars, prints: tape.length, source: tape.source, queueFactor: opts.config?.queueFactor ?? 1 } : undefined },
     metrics,
     trades: closed,
     equity,
@@ -626,6 +707,7 @@ export function computeMetrics(equity: EquityPoint[], trades: BacktestTrade[], b
     maxDrawdownBars: longest,
     ulcer: ulcerIndex(eq),
     exposure: equity.length ? equity.filter((e) => e.exposure !== 0).length / equity.length : 0,
+    maxExposure: equity.reduce((max, e) => Math.max(max, Math.abs(e.exposure)), 0),
     trades: trades.length,
     winRate: trades.length ? wins.length / trades.length : 0,
     profitFactor: gl < 0 ? gp / -gl : null,

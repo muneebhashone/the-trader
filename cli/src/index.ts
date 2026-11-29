@@ -2,6 +2,7 @@
  * the-trader CLI — the coach's window into the app.
  *   npm run trader -- help
  */
+import { MICRO_LIVE_LIMITS } from '@trader/shared';
 import fs from 'node:fs';
 import path from 'node:path';
 import { MarketHub, type MoverKind, macroSnapshot, movers, ratingLabel } from '@trader/data';
@@ -24,6 +25,7 @@ import {
   marketStructure,
   resolveInstrument,
   tfSeconds,
+  DEFAULT_WATCHLIST,
 } from '@trader/shared';
 import { type RenderLevel, renderChart } from './render.ts';
 import { liquidityPools, volumeProfile } from './analysis.ts';
@@ -32,7 +34,7 @@ import * as repo from '@trader/server/repo';
 import { loadInfisicalSecrets, tradingViewCredentials } from '../../apps/server/src/secrets.ts';
 import { CONTENT_DIR, INBOX_DIR, ROOT, SNAPSHOT_DIR, STATE_FILE } from '../../apps/server/src/paths.ts';
 import { loadEdges } from '../../apps/server/src/content.ts';
-import { edgeData } from '../../apps/server/src/edgedata.ts';
+import { edgeData, presentEdge } from '../../apps/server/src/edgedata.ts';
 import { deskSnapshot, saveResolutions } from '../../apps/server/src/desk.ts';
 import { BACKTEST_HELP, backtestCommand } from './backtest.ts';
 import { PORTFOLIO_HELP, portfolioCommand } from './portfolio.ts';
@@ -98,8 +100,8 @@ function resolveAccount(): repo.AccountRow {
 
 const num = (v: unknown, d: number) => (v === undefined || v === true ? d : Number(v));
 
-async function http<T>(method: string, p: string, body?: unknown): Promise<T> {
-  const r = await fetch(API + p, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
+async function http<T>(method: string, p: string, body?: unknown, timeoutMs = 15000): Promise<T> {
+  const r = await fetch(API + p, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs) });
   const j = (await r.json()) as any;
   if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
   return j as T;
@@ -172,6 +174,8 @@ const HELP = `the-trader CLI (coach tools)
   alerts [test]                 Alert channels (webhook / ntfy / Telegram) and the recent alert log.
   resets [--account A]          Reset log (blow-ups are never hidden)
   quote <SYMBOL>                Latest bid/ask (needs the app server running)
+  events [--from DATE] [--to DATE] [--symbols AAPL,SPY,BTCUSDT] [--account ID]
+                                Scheduled event risk (default: active holdings, next 14 days).
   candles <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--csv]
   indicators <SYMBOL> <tf> <list> [--limit N]   e.g. rsi,ema:50,sma:200,macd,atr,bb
   structure <SYMBOL> <tf> [--limit N]           Swing highs/lows, trend, ATR, key levels
@@ -199,9 +203,9 @@ const HELP = `the-trader CLI (coach tools)
                                 The unfair-advantage library. No query lists everything (id, tier, category,
                                 title). A query that matches one entry prints it in full. Categories: data,
                                 structure, access, flows, playbooks, china, russia, illegal.
-  edge-live [--refresh]         The live datasets the edge entries point at: CFTC positioning
-                                (gold, silver, WTI, BTC, ES) with crowding percentiles, and today's
-                                Reg SHO threshold list (plus anything on your watchlist). Cached 6h.
+  edge-live [--refresh]         CFTC COT and TFF with freshness (current, delayed-by-holiday, or
+                                stale), spot crypto ETF flows, Reg SHO, fails-to-deliver, PSX.
+                                Ranked to the watchlist. Cached 6h.
   lessons                       Lesson & mission progress
   inbox                         Validate coach-inbox files and show errors
   paths                         Where everything lives
@@ -219,6 +223,17 @@ async function main() {
   try { (process as any).loadEnvFile?.(path.join(ROOT, '.env')); } catch { /* no .env */ }
   if (cmd !== 'help' && cmd !== '--help' && cmd !== 'paths') await loadInfisicalSecrets((m) => process.stderr.write(m + '\n'));
   switch (cmd) {
+    case 'events': {
+      const query = new URLSearchParams();
+      for (const [flag, key] of [['from', 'from'], ['to', 'to'], ['symbols', 'symbols'], ['account', 'accountId']]) if (typeof flags[flag] === 'string') query.set(key, flags[flag] as string);
+      const result = await http<any>('GET', `/events?${query}`, undefined, 60000);
+      out(result, () => {
+        table(result.events.map((e: any) => ({ time: new Date(e.time * 1000).toISOString(), kind: e.kind, symbol: e.symbol ?? '', title: e.title, source: e.source, estimated: e.estimated })));
+        for (const warning of result.warnings) console.log(`Warning: ${warning}`);
+        console.log(`Coverage: ${result.coverage.map((c: any) => `${c.source}: ${c.status}${c.detail ? ` (${c.detail})` : ''}`).join('; ')}`);
+      });
+      break;
+    }
     case 'help':
     case '--help':
       console.log(HELP);
@@ -333,7 +348,7 @@ PSX after capital gains tax: P&L ${fmtUsd(psxTax.pnl, true)} − CGT ${fmtUsd(ps
       const trades = repo.queryTrades({ accountId: a.id, run: flags['all-runs'] ? undefined : a.run, mode: flags.mode as any, limit: 100000 });
       const r = computeReadiness(trades, a.startingBalance, { minTrades: flags['min-trades'] ? Number(flags['min-trades']) : undefined });
       return out(r, () => {
-        console.log(`Live-money readiness — ${a.name} run ${a.run}: ${r.passed}/${r.total} checks pass${r.ready ? ' — READY' : ''}
+        console.log(`Live-money readiness — ${a.name} run ${a.run}: ${r.passed}/${r.total} checks pass${r.ready ? ' — every check passed. This is evidence from past trades, not a forecast; start live at a fraction of paper size.' : ''}
 `);
         for (const c of r.checks) console.log(`  ${c.pass ? 'PASS' : 'fail'}  ${c.label.padEnd(36)} ${c.value}  (target ${c.target})`);
         console.log(`
@@ -373,6 +388,14 @@ ${r.next}`);
     case 'route': {
       // trader route status | shadow | positions [alpaca|oanda] | order SYMBOL buy|sell QTY [--limit P] --confirm
       const sub = pos[0] ?? 'status';
+      if (sub === 'micro-live') {
+        const limits = MICRO_LIVE_LIMITS;
+        const r = flags.apply ? await http<any>('PUT', '/route/limits', limits) : limits;
+        return out(r, () => {
+          console.log(`${flags.apply ? 'Applied' : 'Proposed'} OMS limits: ${JSON.stringify(r)}`);
+          console.log('1. Configure a live broker account and market data. 2. Set TRADER_ROUTE_LIVE=1 and the venue live environment yourself. 3. Apply these limits with trader route micro-live --apply. 4. Route small orders and record live execution measurements. Real money is at risk; fees and spread typically cost a few dollars.');
+        });
+      }
       if (sub === 'status') {
         const r = await http<any>('GET', '/route/status');
         return out(r, () => {
@@ -467,7 +490,7 @@ ${r.next}`);
       const rep = flags.apply ? r.report : r;
       return out(r, () => {
         if (!rep.markets.length) return console.log('No matched real fills yet. Turn on shadow mode (Account → Broker bridge) or run a forward test, then come back.');
-        for (const m of rep.markets) console.log(`${m.market.padEnd(10)} n=${String(m.n).padStart(4)}  mean ${m.meanBps.toFixed(1).padStart(6)} bp  95% CI ${m.lo95.toFixed(1)}…${m.hi95.toFixed(1)}  → ${m.verdict}`);
+        for (const m of rep.markets) console.log(`${m.market.padEnd(10)} ${m.env} ${m.evidence} n=${String(m.n).padStart(4)}  mean ${m.meanBps.toFixed(1).padStart(6)} bp  95% CI ${m.lo95.toFixed(1)}…${m.hi95.toFixed(1)}  → ${m.verdict}`);
         console.log(flags.apply ? `\nApplied to every paper account and to backtests run with --calibrated: ${JSON.stringify(r.applied)}` : `\nCurrently applied: ${JSON.stringify(r.applied)}. Apply the fit with --apply.`);
       });
     }
@@ -811,6 +834,7 @@ ${r.next}`);
       const snap = await deskSnapshot(hub());
       const changed = flags.save ? saveResolutions(snap.calls) : [];
       return out({ ...snap, saved: changed }, () => {
+        console.log(`Desk folder: ${snap.deskDir}`);
         table(
           snap.calls.map((c) => ({
             '#': c.id,
@@ -830,6 +854,8 @@ ${r.next}`);
         console.log(`Brier ${s.brier !== null ? s.brier.toFixed(3) : 'n/a'} (coin flip 0.250, lower is better) · ${s.buckets.map((b) => `${b.label}: ${b.hits}/${b.n}`).join(' · ')}`);
         if (changed.length) console.log(`Saved new results for calls ${changed.join(', ')} — write the lessons in desk/lessons.md.`);
         else if (snap.calls.some((c) => c.score.status !== 'open' && (!c.status || c.status === 'open'))) console.log('Some calls resolved. Run with --save to record them.');
+        const mismatched = snap.calls.filter((c) => c.feeds?.mismatch);
+        if (mismatched.length) console.log(mismatched.map((c) => `${c.symbol}: scored on ${c.feeds.scoring}; board ${c.feeds.board}. Different venues can differ by spread or basis.`).join('\n'));
       });
     }
 
@@ -872,14 +898,16 @@ ${r.next}`);
 
     case 'edge-live': {
       openDb();
-      const d = await edgeData.get(!!flags.refresh);
+      const watch = repo.kvGet<string[]>('watchlist', DEFAULT_WATCHLIST) ?? [];
+      const d = presentEdge(await edgeData.get(!!flags.refresh), watch);
       return out(d, () => {
         console.log(`Edge live data — fetched ${formatTime(d.fetchedAt)} (PKT), cached 6h\n`);
+        if (d.cot.freshness) console.log(d.cot.freshness.note);
         if (d.cot.error) console.log(`CFTC: ${d.cot.error}`);
         else {
-          console.log(`CFTC positioning, report ${d.cot.asOf} (3-day lag is structural). Net = non-commercial long - short.`);
+          console.log(`CFTC positioning, report ${d.cot.asOf}. Net = non-commercial long - short.`);
           table(
-            d.cot.rows.map((r) => ({
+            d.relevant.cot.map((r) => ({
               contract: r.label,
               net: r.net,
               pctOi: r.netPctOi.toFixed(1),
@@ -888,6 +916,33 @@ ${r.next}`);
               crowding: r.crowded ?? '',
             })),
           );
+          if (d.other.cot.length) console.log(`Other contracts: ${d.other.cot.map((r) => r.label).join(', ')}.`);
+        }
+        if (d.tff.error) console.log(`TFF: ${d.tff.error}`);
+        else if (d.tff.rows.length) {
+          const shown = d.relevant.tff.length ? d.relevant.tff : d.tff.rows;
+          console.log(`\nCFTC Traders in Financial Futures, report ${d.tff.asOf}${d.relevant.tff.length ? '' : ' (not in this book)'}. Net = long - short.`);
+          table(
+            shown.flatMap((r) =>
+              (['assetManagers', 'leveragedFunds', 'dealers'] as const).map((side) => ({
+                contract: r.label,
+                side,
+                net: r[side].net,
+                pctOi: r[side].netPctOi.toFixed(1),
+                percentile: r[side].percentile === null ? 'n/a' : `${Math.round(r[side].percentile * 100)}%`,
+                crowding: r[side].crowded ?? '',
+              })),
+            ),
+          );
+        }
+        const flows = d.etfFlows;
+        if (flows?.error) console.log(`ETF flows: ${flows.error}`);
+        else if (flows?.tables.length) {
+          console.log(`\nSpot crypto ETF net flows (${flows.unit}), source ${flows.source}, as of ${flows.asOf}.`);
+          for (const t of flows.tables) {
+            if (t.error) console.log(`${t.asset}: ${t.error}`);
+            else if (t.latest) console.log(`${t.asset} ${t.latest.date}: total ${t.latest.total ?? 'n/a'} (${t.source})`);
+          }
         }
         console.log('');
         if (d.threshold.error) console.log(`Threshold list: ${d.threshold.error}`);

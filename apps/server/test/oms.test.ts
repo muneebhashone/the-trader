@@ -9,6 +9,7 @@ process.env.TRADER_DB = path.join(dir, 'test.db');
 const { Router, alpacaEvent, oandaEvent } = await import('../src/routing.ts');
 const { Oms } = await import('../src/oms.ts');
 const { Alerts } = await import('../src/alerts.ts');
+const { MICRO_LIVE_LIMITS, calibrate } = await import('@trader/shared');
 const { openDb } = await import('../src/db.ts');
 const repo = await import('../src/repo.ts');
 
@@ -62,6 +63,31 @@ describe('OMS', () => {
     now += 86400 * 2; // a fresh UTC day for the daily limit
   });
 
+  it('installs the micro-live preset through OMS and enforces its order cap', async () => {
+    const { router, oms } = setup();
+    const limits = oms.setLimits({ ...MICRO_LIVE_LIMITS, allow: [...MICRO_LIVE_LIMITS.allow] });
+    expect(limits).toEqual(MICRO_LIVE_LIMITS);
+    await expect(router.submit({ symbol: 'AAPL', side: 'buy', qty: 1, type: 'market' })).rejects.toThrow(/order notional/);
+    await expect(router.submit({ symbol: 'BTCUSDT', side: 'buy', qty: 0.0001, type: 'market' })).rejects.toThrow(/allow-list/);
+  });
+
+  it('records a live adapter execution against its pre-order executable quote', async () => {
+    const { router, v, oms } = setup();
+    repo.kvSet('route:live-reference', {});
+    repo.kvSet('route:live-calibration', []);
+    v.env = 'live';
+    v.quote = async () => ({ bid: 199.9, ask: 200.1 });
+    await router.submit({ symbol: 'AAPL', side: 'buy', qty: 1, type: 'market' });
+    const event = { venue: 'alpaca' as const, env: 'live' as const, kind: 'fill' as const, orderId: 'o1', clientId: v.sent[0].clientId, symbol: 'AAPL', side: 'buy' as const, qty: 1, price: 200.2, time: now, raw: { execution_id: 'live-1' } };
+    oms.onEvent(event);
+    oms.onEvent(event);
+    const samples = repo.kvGet<any[]>('route:live-calibration', []);
+    expect(samples).toHaveLength(1);
+    expect(samples[0].env).toBe('live');
+    expect(samples[0].diffBps).toBeCloseTo(5);
+    expect(calibrate(samples).markets[0].evidence).toBe('validated: live-execution');
+  });
+
   it('routes an order inside the limits and audits it with a client id', async () => {
     const { router, v, oms } = setup();
     await router.submit({ symbol: 'AAPL', side: 'buy', qty: 5, type: 'market' });
@@ -70,6 +96,21 @@ describe('OMS', () => {
     const row = oms.auditLog({ action: 'submit', limit: 1 })[0];
     expect(row.ok).toBe(1);
     expect(JSON.parse(row.request!).usd).toBeCloseTo(1000, 0);
+  });
+
+  it('audits direct and shadow requests and responses at full precision', async () => {
+    const { router, v, oms } = setup();
+    oms.now = () => now + 0.123;
+    v.submit = async (o: any) => ({ id: 'broker-order', status: 'filled', symbol: o.symbol, side: o.side, qty: o.qty, filledQty: o.qty, avgPrice: 200 });
+    await router.submit({ symbol: 'AAPL', side: 'buy', qty: 1, type: 'market' });
+    await router.shadow('paper', { symbol: 'AAPL', side: 'buy', qty: 1, price: 200, time: now });
+    const rows = oms.auditLog({ action: 'submit', limit: 2 });
+    expect(rows.map(r => JSON.parse(r.request!).source)).toEqual(['shadow', 'direct']);
+    for (const row of rows) {
+      expect(row.time).toBe(now + 0.123);
+      expect(JSON.parse(row.response!).id).toBe('broker-order');
+      expect(row.client_id).toMatch(/^trader-/);
+    }
   });
 
   it('refuses orders outside each limit, with the reason', async () => {
@@ -150,7 +191,10 @@ describe('OMS', () => {
     v.pos = [{ symbol: 'BTCUSDT', qty: 0.0009975, avgPrice: 60000, unrealized: 0 }];
     const r = await oms.reconcile();
     expect(r.ok).toBe(true);
-    expect(r.dust).toHaveLength(1);
+    expect(r.dust).toHaveLength(0);
+    expect(oms.ledger().alpaca.BTCUSDT).toBe(0.0009975);
+    v.pos = [{ symbol: 'BTCUSDT', qty: 0.0009925, avgPrice: 60000, unrealized: 0 }];
+    expect((await oms.reconcile()).dust[0].reason).toContain('dust threshold');
     v.pos = [{ symbol: 'BTCUSDT', qty: 0.0009, avgPrice: 60000, unrealized: 0 }];
     expect((await oms.reconcile()).breaks).toHaveLength(1);
   });

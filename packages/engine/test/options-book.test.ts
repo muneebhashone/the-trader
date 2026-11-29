@@ -15,13 +15,15 @@ function setup(balance = 100_000, opts: { equityFee?: number } = {}) {
   const quotes = new Map<string, OptionQuote>();
   const spot = new Map<string, number>();
   let settle: number | undefined;
-  const market: OptionsMarket = { quote: (s) => quotes.get(s), spot: (u) => spot.get(u), settlement: () => settle };
+  let twap: number | undefined;
+  let dividend: { time: number; amount: number } | undefined;
+  const market: OptionsMarket = { quote: (s) => quotes.get(s), spot: (u) => spot.get(u), settlement: () => settle, settlementTwap: () => twap, nextExDividend: () => dividend };
   const book = new OptionsBook(broker, market, {}, { equityFeePerContract: opts.equityFee ?? 0.65, idGen: (p) => `${p}${++n}` });
   const set = (symbol: string, bid: number | null, ask: number | null, mark?: number, iv = 0.5) => {
     const c = parseOption(symbol)!;
     quotes.set(symbol, { contract: c, bid, ask, mark: mark ?? (bid !== null && ask !== null ? (bid + ask) / 2 : null), markIv: iv, bidIv: null, askIv: null, underlyingPrice: spot.get(c.underlying) ?? c.strike, indexPrice: spot.get(c.underlying) ?? c.strike, openInterest: 0, volume: 0, source: c.style === 'crypto' ? 'deribit' : 'yahoo', time: T0 });
   };
-  return { broker, book, set, spot, settleAt: (x: number) => (settle = x) };
+  return { broker, book, set, spot, settleAt: (x: number) => (settle = x), twapAt: (x: number) => (twap = x), exDiv: (time: number, amount: number) => (dividend = { time, amount }) };
 }
 
 const SPY_C600 = 'SPY261218C00600000';
@@ -114,6 +116,35 @@ describe('options book: accounting and margin', () => {
 });
 
 describe('options book: expiry', () => {
+  it('settles crypto at the supplied delivery TWAP', () => {
+    const { broker, book, set, spot, twapAt } = setup();
+    spot.set('BTCUSDT', 60000);
+    set(BTC_C, 3000, 3000);
+    book.placeOrder({ symbol: BTC_C, side: 'buy', qty: 1 });
+    twapAt(67000);
+    broker.setTime(parseOption(BTC_C)!.expiry);
+    book.update();
+    expect(book.fills.at(-1)).toMatchObject({ kind: 'expiry', price: 7000, settlementMethod: 'twap' });
+  });
+
+  it('assigns an ITM short call before ex-dividend, but not an OTM call', () => {
+    const { broker, book, set, spot, exDiv } = setup();
+    spot.set('SPY', 700);
+    set(SPY_C600, 100, 100);
+    set('SPY261218C00800000', 1, 1);
+    book.placeOrder({ symbol: SPY_C600, side: 'sell', qty: 1 });
+    book.placeOrder({ symbol: 'SPY261218C00800000', side: 'sell', qty: 1 });
+    exDiv(Date.UTC(2026, 11, 2, 14, 30) / 1000, 20);
+    broker.setTime(Date.UTC(2026, 11, 1, 20, 59) / 1000);
+    book.update();
+    expect(book.positions.has(SPY_C600)).toBe(true);
+    broker.setTime(Date.UTC(2026, 11, 1, 21) / 1000);
+    book.update();
+    expect(book.fills.find((f) => f.reason === 'early: ex-div')).toMatchObject({ kind: 'assignment', symbol: SPY_C600 });
+    expect(book.positions.has('SPY261218C00800000')).toBe(true);
+    expect(broker.positions.get('SPY')?.qty).toBe(-100);
+  });
+
   it('crypto options cash-settle at the settlement price', () => {
     const { broker, book, set, spot, settleAt } = setup();
     spot.set('BTCUSDT', 60000);
@@ -125,7 +156,7 @@ describe('options book: expiry', () => {
     book.update();
     expect(book.positions.size).toBe(0);
     expect(broker.account.balance).toBeCloseTo(afterFee + (5000 - 3000), 9);
-    expect(book.fills.at(-1)).toMatchObject({ kind: 'expiry', price: 5000 });
+    expect(book.fills.at(-1)).toMatchObject({ kind: 'expiry', price: 5000, settlementMethod: 'spot-fallback' });
   });
 
   it('an in-the-money equity call is exercised into 100 shares at the strike', () => {
@@ -202,5 +233,206 @@ describe('options book: risk', () => {
     expect(broker.summary().usedMargin).toBeGreaterThan(0); // marked by the model without quotes
     expect(again.greeks()[0]).toMatchObject({ underlying: 'SPY' });
     expect(again.greeks()[0].delta).toBeGreaterThan(100); // 3 contracts ≈ 0.5 delta × 300
+  });
+});
+
+describe('options book: risk legs', () => {
+  it('can require observed option IV instead of using the fallback', () => {
+    const { book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_C600, 10, 10);
+    book.placeOrder({ symbol: SPY_C600, side: 'buy', qty: 1 });
+    const q = (book as any).market.quote(SPY_C600) as OptionQuote;
+    expect(book.riskLegs(true)).toHaveLength(1);
+    q.markIv = null;
+    expect(book.riskLegs()).toHaveLength(1);
+    expect(book.riskLegs(true)).toHaveLength(0);
+  });
+  it('equity legs start from spot (not the forward) and carry the quote dividend schedule', () => {
+    const { book, set, spot } = setup();
+    spot.set('SPY', 600);
+    set(SPY_P580, 4.9, 5.1);
+    book.placeOrder({ symbol: SPY_P580, side: 'buy', qty: 1 });
+    // a chain quote: underlyingPrice is the forward, two dividends inside the life
+    const q = (book as any).market.quote(SPY_P580) as OptionQuote;
+    q.underlyingPrice = 598.2;
+    q.indexPrice = 600;
+    q.dividends = [{ time: T0 + 5 * 86400, amount: 1.9 }, { time: T0 + 12 * 86400, amount: 1.9 }];
+    const [leg] = book.riskLegs();
+    expect(leg.S).toBe(600);
+    expect(leg.dividends).toHaveLength(2);
+  });
+});
+
+describe('options book: preview', () => {
+  it('previews without trading: touch price, real fee, margin, and max loss of the resulting structure', () => {
+    const { broker, book, set, spot } = setup();
+    spot.set('BTCUSDT', 60000);
+    set('BTC-25DEC26-54000-P', 900, 950);
+    set('BTC-25DEC26-50000-P', 600, 650);
+    book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    const cash = broker.account.balance;
+    const naked = book.previewOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    expect(naked.ok).toBe(true);
+    expect(naked.after!.definedRisk).toBe(true); // a short put's loss is bounded (at S = 0)
+    expect(naked.after!.maxLossUsd).toBeCloseTo(-(2 * 54000 - 2 * 900), 6);
+    const p = book.previewOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
+    expect(p.fillPrice).toBe(650);
+    expect(p.feeUsd).toBeCloseTo(book.fee(parseOption('BTC-25DEC26-50000-P')!, 1, 650), 9);
+    // a put spread: the loss is capped at the strike gap minus the net credit
+    expect(p.after!.maxLossUsd).toBeCloseTo(-(4000 - (900 - 650)), 6);
+    expect(p.marketHours).toMatch(/24\/7/);
+    expect(broker.account.balance).toBe(cash); // nothing happened
+    expect(book.positions.get('BTC-25DEC26-50000-P')).toBeUndefined();
+  });
+  it('a net short call is undefined risk, and too little margin is refused in the preview', () => {
+    const { book, set, spot } = setup(2_000);
+    spot.set('BTCUSDT', 60000);
+    set('BTC-25DEC26-80000-C', 300, 320);
+    const p = book.previewOrder({ symbol: 'BTC-25DEC26-80000-C', side: 'sell', qty: 1 });
+    expect(p.after?.definedRisk ?? false).toBe(false);
+    expect(p.ok).toBe(false);
+    expect(p.error).toMatch(/Insufficient margin/);
+  });
+});
+
+describe('options book: proposed legs for what-ifs', () => {
+  it('builds a proposed leg exactly like a held one, and reports what it cannot price', () => {
+    const { book, set, spot } = setup();
+    spot.set('BTCUSDT', 60000);
+    set('BTC-25DEC26-50000-P', 600, 650);
+    book.placeOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
+    const held = book.riskLegs()[0];
+    book.closePosition('BTC-25DEC26-50000-P');
+    const { legs, unpriced } = book.proposedLegs([{ symbol: 'BTC-25DEC26-50000-P', qty: 1 }, { symbol: 'NOT-AN-OPTION', qty: 1 }, { symbol: 'BTC-25DEC26-50000-P', qty: 0 }]);
+    expect(legs).toHaveLength(1);
+    expect({ ...legs[0], symbol: held.symbol }).toEqual(held);
+    expect(legs[0].symbol).toMatch(/proposed/);
+    expect(unpriced).toEqual(['NOT-AN-OPTION', 'BTC-25DEC26-50000-P']);
+    expect(book.positions.size).toBe(0);
+  });
+});
+
+describe('options book: TCA and greeks attribution', () => {
+  it('records the mid, spot and IV at each fill; TCA charges the half-spread paid plus fees', () => {
+    const { book, set, spot } = setup();
+    spot.set('BTCUSDT', 60000);
+    set(BTC_C, 2900, 3000, undefined, 0.5);
+    book.placeOrder({ symbol: BTC_C, side: 'buy', qty: 1 });
+    const f = book.fills.at(-1)!;
+    expect(f).toMatchObject({ mid: 2950, spot: 60000, iv: 0.5 });
+    const t = book.tca();
+    expect(t.fills).toBe(1);
+    expect(t.spreadPaidUsd).toBeCloseTo(50, 9); // bought at 3000 vs 2950 mid
+    expect(t.totalCostUsd).toBeCloseTo(50 + f.fee, 9);
+    expect(t.costPctOfPremium).toBeCloseTo((50 + f.fee) / 3000, 9);
+  });
+  it('splits an open leg’s P&L into delta, gamma, vega, theta and a residual that adds back up', () => {
+    const { book, set, spot } = setup();
+    spot.set('BTCUSDT', 60000);
+    set(BTC_C, 2900, 3000, undefined, 0.5);
+    book.placeOrder({ symbol: BTC_C, side: 'buy', qty: 1 });
+    spot.set('BTCUSDT', 62000);
+    set(BTC_C, 4000, 4100, undefined, 0.55);
+    const a = book.attribution();
+    expect(a.missing).toEqual([]);
+    const leg = a.legs[0];
+    expect(leg.delta).toBeGreaterThan(0); // long call, spot up
+    expect(leg.vega).toBeGreaterThan(0); // long vol, IV up
+    expect(leg.gamma).toBeGreaterThan(0);
+    expect(leg.delta + leg.gamma + leg.vega + leg.theta + leg.residual).toBeCloseTo(leg.pnl, 6);
+    expect(leg.pnl).toBeCloseTo(4050 - 3000, 6);
+  });
+});
+
+describe('options book: account rules', () => {
+  const ruled = (maxRiskPct: number, requireStop = true) => {
+    const s = setup(100_000);
+    s.broker.account.settings = { ...s.broker.account.settings, rules: { enabled: true, requireStop, maxRiskPct, maxDailyLossPct: 0, maxTradesPerDay: 0, cooldownAfterLosses: 0, cooldownMinutes: 0 } };
+    s.spot.set('BTCUSDT', 60000);
+    s.set('BTC-25DEC26-54000-P', 900, 950);
+    s.set('BTC-25DEC26-50000-P', 600, 650);
+    s.set('BTC-25DEC26-80000-C', 300, 320);
+    return s;
+  };
+  it('a naked short put whose max loss is above the per-trade limit is refused, in preview and on placement', () => {
+    const { book } = ruled(0.05);
+    const p = book.previewOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    expect(p.ok).toBe(false);
+    expect(p.error).toMatch(/per-trade limit/);
+    expect(() => book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 })).toThrow(/per-trade limit/);
+  });
+  it('a short call (unlimited loss) is refused when stops are required; a defined-risk spread within the limit passes', () => {
+    const { book } = ruled(0.05);
+    expect(book.previewOrder({ symbol: 'BTC-25DEC26-80000-C', side: 'sell', qty: 1 }).error).toMatch(/unlimited loss/);
+    // put spread: buy the wing first (risk falls), then sell the 54k: max loss 4000 - 250 credit = 3750 (3.75%)
+    book.placeOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
+    expect(book.previewOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 }).ok).toBe(true);
+  });
+  it('hedgeToRule finds the cheapest leg that brings a breached book inside the limit, and preview says where the rules leave it', () => {
+    const { book, broker, set } = ruled(1);
+    set('BTC-25DEC26-52000-P', 750, 800);
+    book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    broker.account.settings.rules!.maxRiskPct = 0.05;
+    const contracts = ['BTC-25DEC26-54000-P', 'BTC-25DEC26-52000-P', 'BTC-25DEC26-50000-P', 'BTC-25DEC26-80000-C'].map((s) => parseOption(s)!);
+    const h = book.hedgeToRule('BTCUSDT', contracts);
+    expect(h.status!.within).toBe(false);
+    expect(h.fixes.length).toBeGreaterThan(0);
+    for (const f of h.fixes) expect(f.pctEquityAfter!).toBeLessThanOrEqual(0.05 + 1e-9);
+    // ranked by cash out
+    for (let i = 1; i < h.fixes.length; i++) expect(h.fixes[i].cashOutUsd).toBeGreaterThanOrEqual(h.fixes[i - 1].cashOutUsd);
+    const p = book.previewOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 0.1 });
+    expect(p.ruleAfter).toMatch(/STILL IN BREACH/);
+    const q = book.previewOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
+    expect(q.ruleAfter).toMatch(/within the rules/);
+  });
+  it('a package is judged on the final structure: a put spread typed short-leg-first passes, the naked short alone does not', () => {
+    const { book } = ruled(0.05);
+    // leg by leg the short is refused first
+    expect(book.previewOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 }).ok).toBe(false);
+    const legs = [
+      { symbol: 'BTC-25DEC26-54000-P', side: 'sell' as const, qty: 1 },
+      { symbol: 'BTC-25DEC26-50000-P', side: 'buy' as const, qty: 1 },
+    ];
+    const p = book.previewCombo(legs);
+    expect(p.ok).toBe(true);
+    expect(p.netPerPackageUsd).toBeCloseTo(650 - 900, 6);
+    expect(p.structures![0].maxLossUsd).toBeCloseTo(-(4000 - 250), 6);
+    expect(book.previewCombo([legs[0]]).error).toMatch(/per-trade limit/);
+    // a net limit worse than the touch refuses (packages do not rest)
+    expect(book.previewCombo(legs, -300).error).toMatch(/worse than your limit/);
+    const r = book.placeCombo(legs);
+    expect(r.orders.map((o) => o.side)).toEqual(['buy', 'sell']);
+    expect(book.positions.size).toBe(2);
+  });
+  it('risk_hedge, the package preview and the rule use one max-loss basis (entry), and each also reports from marks', () => {
+    const { book, broker, set } = ruled(1);
+    set('BTC-25DEC26-52000-P', 750, 800);
+    book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    broker.account.settings.rules!.maxRiskPct = 0.03;
+    const contracts = ['BTC-25DEC26-52000-P', 'BTC-25DEC26-50000-P'].map((x) => parseOption(x)!);
+    const h = book.hedgeToRule('BTCUSDT', contracts, 10);
+    const fix = [...h.fixes, ...((h as any).wings ?? [])].find((f: any) => f.legs.length === 1 && f.legs[0].symbol === 'BTC-25DEC26-52000-P' && f.legs[0].qty === 1);
+    expect(fix).toBeTruthy();
+    const p = book.previewCombo([{ symbol: 'BTC-25DEC26-52000-P', side: 'buy', qty: 1 }]);
+    expect(p.structures![0].maxLossUsd).toBeCloseTo(fix.maxLossAfterUsd, 6);
+    expect(p.structures![0].maxLossFromMarkUsd).not.toBeUndefined();
+  });
+  it('a held structure that breaches the current rules is reported (not closed)', () => {
+    const { book, broker } = ruled(1);
+    book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    expect(book.ruleBreaches()).toEqual([]);
+    broker.account.settings.rules!.maxRiskPct = 0.01;
+    const b = book.ruleBreaches();
+    expect(b).toHaveLength(1);
+    expect(b[0].pctEquity).toBeGreaterThan(0.4);
+    expect(book.positions.size).toBe(1);
+  });
+  it('closing a leg is always allowed, even a hedge', () => {
+    const { book, broker } = ruled(0.05);
+    book.placeOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
+    book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    broker.account.settings.rules!.maxRiskPct = 0.01; // tightened after the spread was on
+    expect(() => book.closePosition('BTC-25DEC26-50000-P')).not.toThrow();
   });
 });
