@@ -113,6 +113,27 @@ export interface OptionsBookOptions {
 
 const EPS = 1e-9;
 
+/**
+ * Proposed option legs netted against the held ones, contract by contract, so a fix that buys back a held short
+ * shows as that leg gone (not as the short plus a long), and legs that net to zero drop out. Risk is linear in units,
+ * so the numbers do not change; only the book a reader sees does.
+ */
+export function netOptionLegs(held: OptionRiskLeg[], proposed: OptionRiskLeg[]) {
+  const base = (s: string) => s.replace(/ \(proposed\)$/, '');
+  const by = new Map<string, OptionRiskLeg & { heldUnits: number; proposedUnits: number }>();
+  for (const [l, kind] of [...held.map((l) => [l, 'held'] as const), ...proposed.map((l) => [l, 'proposed'] as const)]) {
+    const k = base(l.symbol);
+    const x = by.get(k) ?? { ...l, symbol: k, units: 0, heldUnits: 0, proposedUnits: 0 };
+    x.units += l.units;
+    if (kind === 'held') x.heldUnits += l.units;
+    else x.proposedUnits += l.units;
+    by.set(k, x);
+  }
+  const legs = [...by.values()].filter((l) => Math.abs(l.units) > 1e-9);
+  const changes = [...by.values()].filter((l) => Math.abs(l.proposedUnits) > 1e-9).map((l) => ({ symbol: l.symbol, held: l.heldUnits, proposed: l.proposedUnits, after: l.units, ...(Math.abs(l.units) < 1e-9 ? { closed: true } : {}) }));
+  return { legs: legs.map(({ heldUnits, proposedUnits, ...l }) => l as OptionRiskLeg), changes };
+}
+
 export interface ComboPreview {
   ok: boolean;
   error?: string;

@@ -456,3 +456,13 @@ describe('options book: account rules', () => {
     expect(() => book.closePosition('BTC-25DEC26-50000-P')).not.toThrow();
   });
 });
+
+describe('netOptionLegs', () => {
+  it('nets a proposed buy-back against the held short so the leg drops out', async () => {
+    const { netOptionLegs } = await import('../src/options-book.ts');
+    const leg = (symbol: string, units: number) => ({ symbol, underlying: 'BTCUSDT', type: 'put', strike: 54000, T: 0.1, units, S: 60000, sigma: 0.5, r: 0, style: 'crypto' }) as any;
+    const n = netOptionLegs([leg('BTC-25DEC26-54000-P', -1), leg('BTC-25DEC26-60000-C', 1)], [leg('BTC-25DEC26-54000-P (proposed)', 1), leg('BTC-25DEC26-64000-C (proposed)', -1)]);
+    expect(n.legs.map((l) => l.symbol).sort()).toEqual(['BTC-25DEC26-60000-C', 'BTC-25DEC26-64000-C']);
+    expect(n.changes.find((c) => c.symbol === 'BTC-25DEC26-54000-P')).toMatchObject({ held: -1, proposed: 1, after: 0, closed: true });
+  });
+});

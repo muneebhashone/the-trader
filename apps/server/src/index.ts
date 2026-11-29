@@ -6,7 +6,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import { MarketHub, type MoverKind, deribitDvolHistory, eventCalendar, macroSnapshot, movers } from '@trader/data';
-import { OrderError } from '@trader/engine';
+import { OrderError, netOptionLegs } from '@trader/engine';
 import {
   type AccountMode,
   type Drawing,
@@ -505,7 +505,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       .filter((x) => x.symbol && Number.isFinite(x.exposureUsd));
     const positions = [...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty }));
     const proposed = await derivatives.proposedOptionLegs(b.account.id, parseOptionAdds(req.query.addOptions));
-    const legs = [...(b.account.mode === 'live' ? derivatives.optionLegs(b.account.id) : []), ...proposed.legs];
+    // proposed legs netted against the held ones: a buy-back shows as the leg gone, not as two offsetting legs
+    const netted = netOptionLegs(b.account.mode === 'live' ? derivatives.optionLegs(b.account.id) : [], proposed.legs);
+    const legs = netted.legs;
     const volIndex: Record<string, Map<number, number>> = {};
     const riskWarnings: string[] = [];
     if (b.account.mode === 'live') {
@@ -552,7 +554,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
         annualization: 'Daily P&L standard deviation × √252',
       },
     };
-    return proposed.unpriced.length || proposed.legs.length ? { ...out, proposedOptions: { priced: proposed.legs.map((l) => l.symbol), unpriced: proposed.unpriced } } : out;
+    return proposed.unpriced.length || proposed.legs.length ? { ...out, proposedOptions: { priced: proposed.legs.map((l) => l.symbol), unpriced: proposed.unpriced, changes: netted.changes, note: 'options are shown as the book after the proposed legs, netted contract by contract; units are coins or shares (contracts × multiplier)' } } : out;
   });
 
   // drawings
