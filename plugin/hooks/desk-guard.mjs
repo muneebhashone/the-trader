@@ -27,9 +27,23 @@ function findTraderRepo(start) {
   }
   return null;
 }
+function envRoot(name) {
+  const raw = process.env[name];
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return path.resolve(trimmed);
+}
+function sameFolder(a, b) {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
 function traderDataRoot(cwd = process.cwd()) {
-  if (process.env.TRADER_ROOT) return process.env.TRADER_ROOT;
-  if (process.env.CLAUDE_PLUGIN_DATA) return process.env.CLAUDE_PLUGIN_DATA;
+  // Same rule as apps/mcp/src/desk-files.ts. Blank is unset. The same folder under both names is TRADER_ROOT.
+  const trader = envRoot('TRADER_ROOT');
+  const plugin = envRoot('CLAUDE_PLUGIN_DATA');
+  if (trader && plugin && sameFolder(trader, plugin)) return trader;
+  if (trader) return trader;
+  if (plugin) return plugin;
   return findTraderRepo(cwd) ?? path.join(os.homedir(), '.the-trader');
 }
 const ROOT = traderDataRoot();

@@ -51,14 +51,30 @@ export function findTraderRepo(start: string): string | null {
   return null;
 }
 
+function envRoot(name: 'TRADER_ROOT' | 'CLAUDE_PLUGIN_DATA'): string | null {
+  const raw = process.env[name];
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return path.resolve(trimmed);
+}
+
+function sameFolder(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 /**
  * Where this process keeps its own desk files.
  * TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo when `cwd` is inside it, else ~/.the-trader.
+ * Blank or whitespace is unset. When both env vars name the same folder, the source is TRADER_ROOT.
  * File location is not a signal: a plugin checked out next to this repo must not score the developer desk.
  */
 export function resolveDataRoot(cwd = process.cwd()): { root: string; source: DeskSource } {
-  if (process.env.TRADER_ROOT) return { root: process.env.TRADER_ROOT, source: 'TRADER_ROOT' };
-  if (process.env.CLAUDE_PLUGIN_DATA) return { root: process.env.CLAUDE_PLUGIN_DATA, source: 'CLAUDE_PLUGIN_DATA' };
+  const trader = envRoot('TRADER_ROOT');
+  const plugin = envRoot('CLAUDE_PLUGIN_DATA');
+  if (trader && plugin && sameFolder(trader, plugin)) return { root: trader, source: 'TRADER_ROOT' };
+  if (trader) return { root: trader, source: 'TRADER_ROOT' };
+  if (plugin) return { root: plugin, source: 'CLAUDE_PLUGIN_DATA' };
   const repo = findTraderRepo(cwd);
   if (repo) return { root: repo, source: 'repo' };
   return { root: path.join(os.homedir(), '.the-trader'), source: 'home' };

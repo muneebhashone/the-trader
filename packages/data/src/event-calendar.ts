@@ -69,6 +69,46 @@ const FRED_SERIES = [
 ] as const;
 type MacroKind = (typeof FRED_SERIES)[number]['kind'];
 const MONTHS: Record<string, string> = { january: '01', february: '02', march: '03', april: '04', may: '05', june: '06', july: '07', august: '08', september: '09', october: '10', november: '11', december: '12' };
+const MONTH_INDEX: Record<string, number> = { january: 1, jan: 1, february: 2, feb: 2, march: 3, mar: 3, april: 4, apr: 4, may: 5, june: 6, jun: 6, july: 7, jul: 7, august: 8, aug: 8, september: 9, sep: 9, sept: 9, october: 10, oct: 10, november: 11, nov: 11, december: 12, dec: 12 };
+const MONTH_ALT = 'January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec';
+const CACHE_MS = 24 * 60 * 60 * 1000;
+type CacheHit<T> = { at: number; value: T };
+const bankCache = new Map<string, CacheHit<unknown>>();
+type FredGood = { at: number; via: 'api' | 'page'; endpoint: string; rows: { date: string; hhmm?: string }[] };
+const fredGood = new Map<MacroKind, FredGood>();
+let fredRetryMs = 400;
+let fredSleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Tests: drop the 24h central-bank and FRED last-good caches. */
+export function _resetEventCaches(): void {
+  bankCache.clear();
+  fredGood.clear();
+}
+
+/** Tests: the pause between the two FRED attempts. Production waits 400ms. */
+export function _setFredRetryMs(ms: number): void {
+  fredRetryMs = ms;
+}
+
+/** Tests: replace the backoff sleep so a fake clock does not have to advance. */
+export function _setFredSleep(fn: (ms: number) => Promise<void>): void {
+  fredSleep = fn;
+}
+
+function ageLabel(ms: number): string {
+  const hours = ms / 3_600_000;
+  if (hours >= 10) return `${Math.round(hours)}h`;
+  if (hours >= 1) return `${(Math.round(hours * 10) / 10).toFixed(1)}h`;
+  return `${Math.max(0, Math.round(ms / 60_000))}m`;
+}
+
+function freshCache<T>(key: string, nowMs: number): { value: T; ageMs: number } | null {
+  const hit = bankCache.get(key) as CacheHit<T> | undefined;
+  if (!hit) return null;
+  const ageMs = nowMs - hit.at;
+  if (ageMs < 0 || ageMs > CACHE_MS) return null;
+  return { value: hit.value, ageMs };
+}
 const TENOR_RANK = { daily: 1, weekly: 2, monthly: 3, quarterly: 4 } as const;
 export type DeribitTenor = keyof typeof TENOR_RANK;
 
@@ -89,6 +129,10 @@ export interface CalendarEvent {
   local?: string;
   /** signed days from the calendar's `now` to `time`, two decimals */
   inDays?: number;
+  /** Unix seconds the notice was published. Deribit announcements set this even when `time` is the effective instant. */
+  publishedAt?: number;
+  /** `effective` when `time` was read from the title or body. `publication` when no effective date was found and `time` is `publishedAt`. */
+  timeIs?: 'effective' | 'publication';
 }
 export interface EventCalendar { from: number; to: number; events: CalendarEvent[]; sources: string[]; coverage: { source: string; status: 'answered' | 'fallback' | 'unavailable'; detail?: string }[]; warnings: string[] }
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -279,7 +323,70 @@ function eventTimeFields(e: CalendarEvent, now: number): { tz: string; iso: stri
   };
 }
 
-/** `public/get_announcements`. Keeps listing, delisting, maintenance and settlement notices. The time is the publication timestamp. */
+const DMY = new RegExp(`(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTH_ALT})\\s+(20\\d{2})`, 'gi');
+const MDY = new RegExp(`\\b(${MONTH_ALT})\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(20\\d{2})`, 'gi');
+
+function isoDate(year: number, month: number, day: number): string {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function monthNum(name: string): number | undefined {
+  const key = name.toLowerCase();
+  return MONTH_INDEX[key] ?? MONTH_INDEX[key.slice(0, 3)];
+}
+
+/** Calendar dates named in a Deribit title or body, earliest in the text first. */
+function namedDates(text: string): { date: string; index: number }[] {
+  const out: { date: string; index: number }[] = [];
+  for (const m of text.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g)) {
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+    out.push({ date: `${m[1]}-${m[2]}-${m[3]}`, index: m.index ?? 0 });
+  }
+  for (const m of text.matchAll(DMY)) {
+    const month = monthNum(m[2]);
+    const day = Number(m[1]);
+    if (!month || day < 1 || day > 31) continue;
+    out.push({ date: isoDate(Number(m[3]), month, day), index: m.index ?? 0 });
+  }
+  for (const m of text.matchAll(MDY)) {
+    const month = monthNum(m[1]);
+    const day = Number(m[2]);
+    if (!month || day < 1 || day > 31) continue;
+    out.push({ date: isoDate(Number(m[3]), month, day), index: m.index ?? 0 });
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
+
+/** `09:00 AM UTC` or `21:00 UTC`. A clock with no timezone is ignored. */
+function namedClock(text: string): string | null {
+  const m = /\b(\d{1,2}):(\d{2})\s*(am|pm)?\s*(?:UTC|GMT)\b/i.exec(text);
+  if (!m) return null;
+  let hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (minute > 59) return null;
+  const ap = m[3]?.toLowerCase();
+  if (ap) {
+    if (hour < 1 || hour > 12) return null;
+    hour = (hour % 12) + (ap === 'pm' ? 12 : 0);
+  } else if (hour > 23) return null;
+  return `${String(hour).padStart(2, '0')}${String(minute).padStart(2, '0')}`;
+}
+
+/**
+ * Effective instant from a Deribit title, then the body. The date in the title wins.
+ * A clock is applied only when the text names UTC or GMT. Date-only is 00:00 UTC.
+ */
+export function deribitEffectiveSeconds(title: string, body: string): number | null {
+  const dated = namedDates(title)[0] ?? namedDates(body)[0];
+  if (!dated) return null;
+  const hhmm = namedClock(title) ?? namedClock(body);
+  if (!hhmm) return day(dated.date);
+  return Date.parse(`${dated.date}T${hhmm.slice(0, 2)}:${hhmm.slice(2)}:00Z`) / 1000;
+}
+
+/** `public/get_announcements`. Keeps listing, delisting, maintenance and settlement notices. */
 export function parseDeribitAnnouncements(body: unknown): CalendarEvent[] {
   const result = Array.isArray(body) ? body : (body as { result?: unknown } | null)?.result;
   if (!Array.isArray(result)) throw new Error('invalid Deribit announcements payload');
@@ -288,17 +395,21 @@ export function parseDeribitAnnouncements(body: unknown): CalendarEvent[] {
     if (!row || typeof row !== 'object') continue;
     const rec = row as { title?: unknown; body?: unknown; important?: unknown; publication_timestamp?: unknown };
     const title = String(rec.title ?? '').trim();
-    const text = `${title} ${strip(String(rec.body ?? ''))}`;
-    if (!/listing|delist|maintenance|settlement/i.test(text)) continue;
-    const time = deribitExpirySeconds(rec.publication_timestamp);
-    if (time === null) continue;
+    const plain = strip(String(rec.body ?? ''));
+    if (!/listing|delist|maintenance|settlement/i.test(`${title} ${plain}`)) continue;
+    const published = deribitExpirySeconds(rec.publication_timestamp);
+    if (published === null) continue;
+    const effective = deribitEffectiveSeconds(title, plain);
     events.push({
-      time,
+      time: effective ?? published,
+      publishedAt: published,
+      timeIs: effective == null ? 'publication' : 'effective',
       kind: 'crypto-announcement',
       title: title || 'Deribit announcement',
       source: DERIBIT_ANN,
       estimated: false,
       importance: rec.important === true || rec.important === 1 ? 'high' : 'medium',
+      tz: 'UTC',
     });
   }
   return events;
@@ -343,6 +454,128 @@ export function parseTokenUnlocks(html: string): CalendarEvent[] {
   return events;
 }
 
+export interface FomcMeeting { date: string; strategy: boolean }
+export interface BoeMeeting { date: string; mpr: boolean }
+
+/** Second day of a Fed meeting. `Apr/May` + `30-1` is 1 May. A notation vote is not a meeting. */
+function fomcDecisionDay(year: number, monthLabel: string, dateText: string): string | null {
+  if (/notation vote/i.test(dateText)) return null;
+  const parts = monthLabel.split('/').map((part) => MONTH_INDEX[part.trim().toLowerCase()]).filter((n): n is number => !!n);
+  if (!parts.length) return null;
+  const cleaned = dateText.replace(/&nbsp;/g, ' ').replace(/\*/g, '').trim();
+  const m = /^(\d{1,2})(?:\s*-\s*(\d{1,2}))?/.exec(cleaned);
+  if (!m) return null;
+  const start = Number(m[1]);
+  const end = m[2] ? Number(m[2]) : start;
+  let month = parts[0];
+  let y = year;
+  if (m[2] && end < start) {
+    month = parts[1] ?? (month === 12 ? 1 : month + 1);
+    if (month === 1 && parts[0] === 12) y += 1;
+  }
+  if (end < 1 || end > 31) return null;
+  return isoDate(y, month, end);
+}
+
+/**
+ * federalreserve.gov FOMC calendar. Decision day is the second day.
+ * "Monetary Policy Strategy Meeting" is date-only. A notation vote is dropped.
+ */
+export function parseFomcCalendar(html: string): FomcMeeting[] {
+  if (!/fomc-meeting__date/i.test(html) || !/FOMC Meetings/i.test(html)) throw new Error('FOMC calendar page has no meeting list');
+  const sections = [...html.matchAll(/<h4>\s*<a[^>]*>(\d{4}) FOMC Meetings<\/a>\s*<\/h4>([\s\S]*?)(?=<h4>\s*<a[^>]*>\d{4} FOMC Meetings<\/a>|Note:\s*A two-day meeting|$)/gi)];
+  if (!sections.length) throw new Error('FOMC calendar page has no year headings');
+  const out: FomcMeeting[] = [];
+  for (const section of sections) {
+    const year = Number(section[1]);
+    for (const chunk of section[2].split(/fomc-meeting__month/i).slice(1)) {
+      const monthLabel = /<strong>([^<]+)<\/strong>/i.exec(chunk)?.[1] ?? '';
+      const dateText = /fomc-meeting__date[^>]*>([^<]+)/i.exec(chunk)?.[1] ?? '';
+      const date = fomcDecisionDay(year, monthLabel, dateText);
+      if (!date) continue;
+      out.push({ date, strategy: /Monetary Policy Strategy Meeting/i.test(chunk) });
+    }
+  }
+  const note = /two-day meeting is scheduled for\s+([A-Za-z]+)\s+(\d{1,2})\s*-\s*(\d{1,2}),\s*(20\d{2})/i.exec(html);
+  if (note) {
+    const month = MONTH_INDEX[note[1].toLowerCase()];
+    if (month) out.push({ date: isoDate(Number(note[4]), month, Number(note[3])), strategy: false });
+  }
+  const seen = new Set<string>();
+  const unique = out.filter((row) => (seen.has(row.date) ? false : (seen.add(row.date), true)));
+  if (!unique.length) throw new Error('FOMC calendar page had no parseable meetings');
+  return unique;
+}
+
+/** ECB meeting calendar. Decision day is Governing Council monetary-policy Day 2 (press conference). Dates are DD/MM/YYYY. */
+export function parseEcbCalendar(html: string): string[] {
+  if (!/Governing Council/i.test(html)) throw new Error('ECB calendar page has no Governing Council schedule');
+  const pairs = [...html.matchAll(/<dt>\s*([\s\S]*?)<\/dt>\s*<dd>\s*([\s\S]*?)<\/dd>/gi)];
+  if (!pairs.length) throw new Error('ECB calendar page has no dated entries');
+  const out: string[] = [];
+  for (const pair of pairs) {
+    const text = strip(pair[2]);
+    if (/non-monetary/i.test(text) || !/monetary policy meeting/i.test(text) || !/Day\s*2/i.test(text)) continue;
+    const m = /^(\d{2})\/(\d{2})\/(20\d{2})$/.exec(strip(pair[1]));
+    if (!m) continue;
+    out.push(`${m[3]}-${m[2]}-${m[1]}`);
+  }
+  const unique = [...new Set(out)].sort();
+  if (!unique.length) throw new Error('ECB calendar page had no monetary-policy decision days');
+  return unique;
+}
+
+/** First cell of a BoJ MPM row: `Dec. 17 (Thurs.), 18 (Fri.)`. The decision day is the second date. */
+function bojDecisionDay(year: number, text: string): string | null {
+  const m = /^([A-Za-z]+)\.?\s+(\d{1,2})\s*\([^)]*\)\s*,\s*(?:([A-Za-z]+)\.?\s+)?(\d{1,2})\s*\(/i.exec(text);
+  if (!m) return null;
+  const first = monthNum(m[1]);
+  const second = m[3] ? monthNum(m[3]) : first;
+  const dayNum = Number(m[4]);
+  if (!first || !second || dayNum < 1 || dayNum > 31) return null;
+  return isoDate(second < first ? year + 1 : year, second, dayNum);
+}
+
+/** BoJ MPM schedule. Each year is an h2; the decision day is the second day of the meeting. */
+export function parseBojCalendar(html: string): string[] {
+  if (!/Date of MPM/i.test(html)) throw new Error('BoJ MPM page has no schedule table');
+  const sections = [...html.matchAll(/<h2[^>]*>\s*(20\d{2})\s*<\/h2>([\s\S]*?)(?=<h2[^>]*>\s*20\d{2}\s*<\/h2>|$)/gi)];
+  if (!sections.length) throw new Error('BoJ MPM page has no year headings');
+  const out: string[] = [];
+  for (const section of sections) {
+    const year = Number(section[1]);
+    for (const row of section[2].match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+      const cell = /<td\b[^>]*>([\s\S]*?)<\/td>/i.exec(row)?.[1];
+      if (!cell) continue;
+      const date = bojDecisionDay(year, strip(cell));
+      if (date) out.push(date);
+    }
+  }
+  const unique = [...new Set(out)].sort();
+  if (!unique.length) throw new Error('BoJ MPM page had no decision days');
+  return unique;
+}
+
+/** BoE upcoming MPC dates. Each `YYYY confirmed dates` heading owns the table under it. Monetary Policy Report rows are flagged. */
+export function parseBoeCalendar(html: string): BoeMeeting[] {
+  if (!/Monetary Policy Committee/i.test(html)) throw new Error('BoE MPC page has no schedule');
+  const sections = [...html.matchAll(/<h2>\s*(20\d{2})\s+confirmed dates\s*<\/h2>([\s\S]*?)(?=<h2>\s*20\d{2}\s+confirmed dates|$)/gi)];
+  if (!sections.length) throw new Error('BoE MPC page has no confirmed-date headings');
+  const out: BoeMeeting[] = [];
+  for (const section of sections) {
+    const year = Number(section[1]);
+    for (const row of section[2].match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+      const cell = strip(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/i.exec(row)?.[1] ?? '');
+      const m = /(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)?\s*(\d{1,2})\s+([A-Za-z]+)/i.exec(cell);
+      const month = m ? monthNum(m[2]) : undefined;
+      if (!m || !month) continue;
+      out.push({ date: isoDate(year, month, Number(m[1])), mpr: /Monetary Policy Report/i.test(row) });
+    }
+  }
+  if (!out.length) throw new Error('BoE MPC page had no announcement dates');
+  return out;
+}
+
 /** Weekday immediately before an effective open. */
 function priorWeekday(iso: string): string {
   const d = new Date(`${iso}T00:00:00Z`);
@@ -362,25 +595,7 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
   const at = (date: string, hhmm: string, tz: string) => calendarDateTime(date.replace(/-/g, '') + 'T' + hhmm + '00', tz)!;
   const dated = (url: string) => `${url} (dated fallback, as of ${AS_OF})`;
   const taken = (kind: string, date: string) => events.some((e) => e.kind === kind && isoDay(e.time) === date);
-  for (const d of FOMC) {
-    const source = (d >= '2027' ? 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm' : FED) + ` (dated constant, as of ${AS_OF}; 2027 tentative)`;
-    if (FOMC_STRATEGY.has(d)) add({ time: day(d), kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source, asOf: AS_OF, estimated: false, importance: 'high' });
-    else {
-      add({ time: at(d, '1400', 'America/New_York'), kind: 'fomc', title: 'FOMC statement (second day, 14:00 America/New_York)', source, asOf: AS_OF, estimated: false, importance: 'high' });
-      add({ time: at(d, '1430', 'America/New_York'), kind: 'fomc', title: 'FOMC press conference (second day, 14:30 America/New_York)', source, asOf: AS_OF, estimated: false, importance: 'high' });
-    }
-  }
-  coverage.push({ source: FED, status: 'fallback', detail: `Dated constant as of ${AS_OF}, covers 2026 through January 2028; 2027 dates tentative. Statement 14:00 America/New_York and press conference 14:30 on the second day. The 2027-10-27 strategy meeting has no policy decision, so it stays date-only.` });
-  if (from < day('2026-01-01') || to >= day('2028-02-01')) warnings.push('FOMC constant does not cover the entire requested period.');
-  for (const d of BOJ_DATES) add({ time: at(d, '1200', 'Asia/Tokyo'), kind: 'boj', title: 'Bank of Japan monetary policy meeting concludes (dated fallback); decision usually around midday Tokyo, no fixed time', source: dated(BOJ), asOf: AS_OF, estimated: true, importance: 'high' });
-  coverage.push({ source: BOJ, status: 'fallback', detail: `Dated BoJ MPM schedule as of ${AS_OF}, decision days 2026-01-23 through 2027-12-17. No fixed clock is published. The timestamp is 12:00 Asia/Tokyo, the centre of an estimated window around midday (about 11:00–13:00 Asia/Tokyo).` });
-  if (from < day('2026-01-23') || to >= day('2027-12-18')) warnings.push('BoJ fallback does not cover the entire requested period.');
-  for (const d of ECB_DATES) add({ time: at(d, '1415', 'Europe/Berlin'), kind: 'ecb', title: 'ECB Governing Council monetary policy decision (dated fallback)', source: dated(ECB_CAL), asOf: AS_OF, estimated: false, importance: 'high' });
-  coverage.push({ source: ECB_CAL, status: 'fallback', detail: `Dated ECB monetary-policy decision days as of ${AS_OF}, 2026-02-05 through 2028-12-07, 14:15 Europe/Berlin.` });
-  if (from < day('2026-02-05') || to >= day('2028-12-08')) warnings.push('ECB fallback does not cover the entire requested period.');
-  for (const d of BOE_DATES) add({ time: at(d, '1200', 'Europe/London'), kind: 'boe', title: `Bank of England MPC decision${BOE_MPR.has(d) ? ' and Monetary Policy Report' : ''} (dated fallback)`, source: dated(BOE), asOf: AS_OF, estimated: false, importance: 'high' });
-  coverage.push({ source: BOE, status: 'fallback', detail: `Dated BoE MPC announcement schedule as of ${AS_OF}, 2026-02-05 through 2027-12-16, 12:00 Europe/London.` });
-  if (from < day('2026-02-05') || to >= day('2027-12-17')) warnings.push('BoE fallback does not cover the entire requested period.');
+  // FOMC, BoJ, ECB and BoE are fetched below (24h cache, dated constants only when the page fails).
   for (const m of OPEC_MEETINGS) add({ time: day(m.date), kind: 'opec', title: `${m.title} (dated fallback)`, source: dated(OPEC_PR), asOf: AS_OF, estimated: false, importance: 'high' });
   coverage.push({ source: OPEC_PR, status: 'fallback', detail: `Dated ONOMM schedule as of ${AS_OF}: 41st on 2026-06-07 (the press statement of that meeting) and 42nd on 2026-11-29 (point 8 of that statement). No clock is published, so the time is the meeting date only. JMMC is described only as every two months, so no JMMC dates are listed.` });
   if (from < day('2026-06-07') || to >= day('2026-11-30')) warnings.push('OPEC fallback does not cover the entire requested period.');
@@ -400,6 +615,109 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
   }
   coverage.push({ source: SPX_REBALANCE, status: 'fallback', detail: `Only the 21 Sep 2026 effective open was verified on an S&P Global press release (changes effective prior to the open on Monday 21 Sep 2026). The rest of the S&P quarterly series was not verified and was not added. A Dow Jones Global Indices methodology note about third-Friday closes is not an S&P 500 calendar.` });
   const tasks: Promise<void>[] = [];
+  const spanWarn = (dates: string[]) => {
+    if (!dates.length) return true;
+    const sorted = [...dates].sort();
+    return from < day(sorted[0]) || to >= day(sorted[sorted.length - 1]) + 86400;
+  };
+  tasks.push((async () => {
+    const nowMs = Date.now();
+    const cached = freshCache<FomcMeeting[]>(FED, nowMs);
+    const use = async (): Promise<{ rows: FomcMeeting[]; ageMs: number | null }> => {
+      if (cached) return { rows: cached.value, ageMs: cached.ageMs };
+      const html = await (await get(FED)).text();
+      const rows = parseFomcCalendar(html);
+      bankCache.set(FED, { at: nowMs, value: rows });
+      return { rows, ageMs: null };
+    };
+    try {
+      const { rows, ageMs } = await use();
+      for (const m of rows) {
+        if (m.strategy) add({ time: day(m.date), kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source: FED, estimated: false, importance: 'high' });
+        else {
+          add({ time: at(m.date, '1400', 'America/New_York'), kind: 'fomc', title: 'FOMC statement (second day, 14:00 America/New_York)', source: FED, estimated: false, importance: 'high' });
+          add({ time: at(m.date, '1430', 'America/New_York'), kind: 'fomc', title: 'FOMC press conference (second day, 14:30 America/New_York)', source: FED, estimated: false, importance: 'high' });
+        }
+      }
+      const age = ageMs == null ? '' : ` Cached, age ${ageLabel(ageMs)}.`;
+      coverage.push({ source: FED, status: 'answered', detail: `Live FOMC calendar (${FED}).${age} Statement 14:00 America/New_York and press conference 14:30 on the second day. A Monetary Policy Strategy Meeting stays date-only. ${rows.length} decision days.` });
+      if (spanWarn(rows.map((m) => m.date))) warnings.push('FOMC calendar does not cover the entire requested period.');
+    } catch (e) {
+      const source = (d: string) => (d >= '2027' ? 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm' : FED) + ` (dated constant, as of ${AS_OF}; 2027 tentative)`;
+      for (const d of FOMC) {
+        if (FOMC_STRATEGY.has(d)) add({ time: day(d), kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source: source(d), asOf: AS_OF, estimated: false, importance: 'high' });
+        else {
+          add({ time: at(d, '1400', 'America/New_York'), kind: 'fomc', title: 'FOMC statement (second day, 14:00 America/New_York)', source: source(d), asOf: AS_OF, estimated: false, importance: 'high' });
+          add({ time: at(d, '1430', 'America/New_York'), kind: 'fomc', title: 'FOMC press conference (second day, 14:30 America/New_York)', source: source(d), asOf: AS_OF, estimated: false, importance: 'high' });
+        }
+      }
+      coverage.push({ source: FED, status: 'fallback', detail: `Dated constant as of ${AS_OF}, covers 2026 through January 2028; 2027 dates tentative. Statement 14:00 America/New_York and press conference 14:30 on the second day. The 2027-10-27 strategy meeting has no policy decision, so it stays date-only. The live page was not used: ${(e as Error).message}.` });
+      if (from < day('2026-01-01') || to >= day('2028-02-01')) warnings.push('FOMC constant does not cover the entire requested period.');
+    }
+  })());
+  tasks.push((async () => {
+    const nowMs = Date.now();
+    const cached = freshCache<string[]>(BOJ, nowMs);
+    try {
+      let rows: string[];
+      let ageMs: number | null = null;
+      if (cached) { rows = cached.value; ageMs = cached.ageMs; }
+      else {
+        rows = parseBojCalendar(await (await get(BOJ)).text());
+        bankCache.set(BOJ, { at: nowMs, value: rows });
+      }
+      for (const d of rows) add({ time: at(d, '1200', 'Asia/Tokyo'), kind: 'boj', title: 'Bank of Japan monetary policy meeting concludes; decision usually around midday Tokyo, no fixed time', source: BOJ, estimated: true, importance: 'high' });
+      const age = ageMs == null ? '' : ` Cached, age ${ageLabel(ageMs)}.`;
+      coverage.push({ source: BOJ, status: 'answered', detail: `Live BoJ MPM schedule (${BOJ}).${age} No fixed clock is published. The timestamp is 12:00 Asia/Tokyo, the centre of an estimated window around midday (about 11:00–13:00 Asia/Tokyo). ${rows.length} decision days.` });
+      if (spanWarn(rows)) warnings.push('BoJ calendar does not cover the entire requested period.');
+    } catch (e) {
+      for (const d of BOJ_DATES) add({ time: at(d, '1200', 'Asia/Tokyo'), kind: 'boj', title: 'Bank of Japan monetary policy meeting concludes (dated fallback); decision usually around midday Tokyo, no fixed time', source: dated(BOJ), asOf: AS_OF, estimated: true, importance: 'high' });
+      coverage.push({ source: BOJ, status: 'fallback', detail: `Dated BoJ MPM schedule as of ${AS_OF}, decision days 2026-01-23 through 2027-12-17. No fixed clock is published. The timestamp is 12:00 Asia/Tokyo, the centre of an estimated window around midday (about 11:00–13:00 Asia/Tokyo). The live page was not used: ${(e as Error).message}.` });
+      if (from < day('2026-01-23') || to >= day('2027-12-18')) warnings.push('BoJ fallback does not cover the entire requested period.');
+    }
+  })());
+  tasks.push((async () => {
+    const nowMs = Date.now();
+    const cached = freshCache<string[]>(ECB_CAL, nowMs);
+    try {
+      let rows: string[];
+      let ageMs: number | null = null;
+      if (cached) { rows = cached.value; ageMs = cached.ageMs; }
+      else {
+        rows = parseEcbCalendar(await (await get(ECB_CAL)).text());
+        bankCache.set(ECB_CAL, { at: nowMs, value: rows });
+      }
+      for (const d of rows) add({ time: at(d, '1415', 'Europe/Berlin'), kind: 'ecb', title: 'ECB Governing Council monetary policy decision', source: ECB_CAL, estimated: false, importance: 'high' });
+      const age = ageMs == null ? '' : ` Cached, age ${ageLabel(ageMs)}.`;
+      coverage.push({ source: ECB_CAL, status: 'answered', detail: `Live ECB monetary-policy meeting calendar (${ECB_CAL}).${age} Decision day (press conference) at 14:15 Europe/Berlin. ${rows.length} decision days.` });
+      if (spanWarn(rows)) warnings.push('ECB calendar does not cover the entire requested period.');
+    } catch (e) {
+      for (const d of ECB_DATES) add({ time: at(d, '1415', 'Europe/Berlin'), kind: 'ecb', title: 'ECB Governing Council monetary policy decision (dated fallback)', source: dated(ECB_CAL), asOf: AS_OF, estimated: false, importance: 'high' });
+      coverage.push({ source: ECB_CAL, status: 'fallback', detail: `Dated ECB monetary-policy decision days as of ${AS_OF}, 2026-02-05 through 2028-12-07, 14:15 Europe/Berlin. The live page was not used: ${(e as Error).message}.` });
+      if (from < day('2026-02-05') || to >= day('2028-12-08')) warnings.push('ECB fallback does not cover the entire requested period.');
+    }
+  })());
+  tasks.push((async () => {
+    const nowMs = Date.now();
+    const cached = freshCache<BoeMeeting[]>(BOE, nowMs);
+    try {
+      let rows: BoeMeeting[];
+      let ageMs: number | null = null;
+      if (cached) { rows = cached.value; ageMs = cached.ageMs; }
+      else {
+        rows = parseBoeCalendar(await (await get(BOE)).text());
+        bankCache.set(BOE, { at: nowMs, value: rows });
+      }
+      for (const m of rows) add({ time: at(m.date, '1200', 'Europe/London'), kind: 'boe', title: `Bank of England MPC decision${m.mpr ? ' and Monetary Policy Report' : ''}`, source: BOE, estimated: false, importance: 'high' });
+      const age = ageMs == null ? '' : ` Cached, age ${ageLabel(ageMs)}.`;
+      coverage.push({ source: BOE, status: 'answered', detail: `Live BoE MPC dates (${BOE}).${age} Announcement at 12:00 Europe/London. ${rows.length} decision days.` });
+      if (spanWarn(rows.map((m) => m.date))) warnings.push('BoE calendar does not cover the entire requested period.');
+    } catch (e) {
+      for (const d of BOE_DATES) add({ time: at(d, '1200', 'Europe/London'), kind: 'boe', title: `Bank of England MPC decision${BOE_MPR.has(d) ? ' and Monetary Policy Report' : ''} (dated fallback)`, source: dated(BOE), asOf: AS_OF, estimated: false, importance: 'high' });
+      coverage.push({ source: BOE, status: 'fallback', detail: `Dated BoE MPC announcement schedule as of ${AS_OF}, 2026-02-05 through 2027-12-16, 12:00 Europe/London. The live page was not used: ${(e as Error).message}.` });
+      if (from < day('2026-02-05') || to >= day('2027-12-17')) warnings.push('BoE fallback does not cover the entire requested period.');
+    }
+  })());
   const annWarnings: string[] = [];
   const unlockWarnings: string[] = [];
   let blsError: string | null = null;
@@ -486,7 +804,7 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
       // a notice is dated when it was published, usually before what it announces: keep the 7 days before the window too
       const kept = rows.filter((e) => e.time >= from - 7 * 86400 && e.time <= to);
       for (const e of kept) events.push(e);
-      coverage.push({ source: DERIBIT_ANN, status: 'answered', detail: `${rows.length} listing, delisting, maintenance or settlement announcement${rows.length === 1 ? '' : 's'} in the Deribit public feed; ${kept.length} published in the window or the 7 days before it are listed (time = publication, not the effective date: read the title).` });
+      coverage.push({ source: DERIBIT_ANN, status: 'answered', detail: `${rows.length} listing, delisting, maintenance or settlement announcement${rows.length === 1 ? '' : 's'} in the Deribit public feed; ${kept.length} fall in the window or the 7 days before it. When the title or body names a date, time is that effective instant and publishedAt is the publication; otherwise time is the publication and timeIs is publication.` });
     } catch (e) {
       const message = (e as Error).message;
       annWarnings.push(`Deribit announcements unavailable: ${message}.`);
@@ -556,15 +874,23 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
     const redact = (s: string) => (key ? s.split(key).join('FRED_API_KEY') : s);
     const apiGot: MacroKind[] = [], pageGot: MacroKind[] = [], errors: string[] = [];
     let pending: MacroKind[] = [...need];
+    const attempt = async <T>(load: () => Promise<T>): Promise<T> => {
+      try { return await load(); }
+      catch {
+        await fredSleep(fredRetryMs);
+        return await load();
+      }
+    };
     if (key) {
       const still: MacroKind[] = [];
       for (const series of FRED_SERIES) {
         if (!pending.includes(series.kind)) continue;
         const endpoint = `${FRED_API}?release_id=${series.id}&file_type=json&include_release_dates_with_no_data=true&sort_order=desc&limit=10000`;
         try {
-          const body = await (await get(`${endpoint}&api_key=${encodeURIComponent(key)}`)).json();
-          for (const row of parseFredReleaseDates(body)) {
-            if (row.releaseId !== series.id || taken(series.kind, row.date)) continue;
+          const rows = await attempt(async () => parseFredReleaseDates(await (await get(`${endpoint}&api_key=${encodeURIComponent(key)}`)).json()).filter((row) => row.releaseId === series.id));
+          if (rows.length) fredGood.set(series.kind, { at: Date.now(), via: 'api', endpoint, rows: rows.map((row) => ({ date: row.date })) });
+          for (const row of rows) {
+            if (taken(series.kind, row.date)) continue;
             add({ time: ny(row.date), kind: series.kind, title: `${series.title} (FRED)`, source: `${endpoint} (FRED API; 8:30 America/New_York — the date feed has no clock)`, estimated: false, importance: 'high' });
           }
           apiGot.push(series.kind);
@@ -584,9 +910,10 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
         if (!pending.includes(series.kind)) continue;
         const page = `${FRED_PAGE}?rid=${series.id}&vs=${vs}&ve=${ve}`;
         try {
-          const html = await (await get(page)).text();
-          for (const row of parseFredCalendarPage(html)) {
-            if (row.releaseId !== series.id || taken(series.kind, row.date)) continue;
+          const rows = await attempt(async () => parseFredCalendarPage(await (await get(page)).text()).filter((row) => row.releaseId === series.id));
+          if (rows.length) fredGood.set(series.kind, { at: Date.now(), via: 'page', endpoint: page, rows: rows.map((row) => ({ date: row.date, hhmm: row.hhmm })) });
+          for (const row of rows) {
+            if (taken(series.kind, row.date)) continue;
             add({ time: at(row.date, row.hhmm, 'America/Chicago'), kind: series.kind, title: `${series.title} (FRED)`, source: `${page} (FRED public release calendar, US Central Time)`, estimated: false, importance: 'high' });
           }
           pageGot.push(series.kind);
@@ -596,6 +923,29 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
           still.push(series.kind);
         }
       }
+      pending = still;
+    }
+    if (pending.length) {
+      const still: MacroKind[] = [];
+      const rescued: { kind: MacroKind; via: 'api' | 'page'; ageMs: number }[] = [];
+      for (const series of FRED_SERIES) {
+        if (!pending.includes(series.kind)) continue;
+        const last = fredGood.get(series.kind);
+        const ageMs = last ? Date.now() - last.at : Infinity;
+        if (!last || ageMs < 0 || ageMs > CACHE_MS) { still.push(series.kind); continue; }
+        for (const row of last.rows) {
+          if (taken(series.kind, row.date)) continue;
+          if (last.via === 'api') add({ time: ny(row.date), kind: series.kind, title: `${series.title} (FRED)`, source: `${last.endpoint} (FRED API last-good, age ${ageLabel(ageMs)}; 8:30 America/New_York — the date feed has no clock)`, estimated: false, importance: 'high' });
+          else add({ time: at(row.date, row.hhmm ?? '0830', 'America/Chicago'), kind: series.kind, title: `${series.title} (FRED)`, source: `${last.endpoint} (FRED public release calendar last-good, age ${ageLabel(ageMs)}, US Central Time)`, estimated: false, importance: 'high' });
+        }
+        fredGot.add(series.kind);
+        rescued.push({ kind: series.kind, via: last.via, ageMs });
+      }
+      const line = (via: 'api' | 'page') => rescued.filter((row) => row.via === via).map((row) => `${names([row.kind])} (age ${ageLabel(row.ageMs)})`).join(', ');
+      const apiLine = line('api');
+      const pageLine = line('page');
+      if (apiLine) coverage.push({ source: FRED_API, status: 'answered', detail: `FRED API last-good for ${apiLine}. The live fetch failed; this is the cached release, not the dated BLS snapshot.` });
+      if (pageLine) coverage.push({ source: FRED_PAGE, status: 'answered', detail: `FRED public release calendar last-good for ${pageLine}. The live fetch failed; this is the cached release, not the dated BLS snapshot.` });
       pending = still;
     }
     if (apiGot.length) coverage.push({ source: FRED_API, status: 'answered', detail: `FRED API (FRED_API_KEY) answered for ${names(apiGot)}.` });

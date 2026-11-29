@@ -27,7 +27,7 @@ import {
 } from '@trader/shared';
 import { openDb } from './db.ts';
 import { tradingViewCredentials } from './secrets.ts';
-import { BRIDGE_DIR, DESK_DIR, SNAPSHOT_DIR, WEB_DIST, ensureDirs, resolveRequestedDesk } from './paths.ts';
+import { BRIDGE_DIR, DESK_DIR, SNAPSHOT_DIR, WEB_DIST, deskSourceNote, ensureDirs, resolveRequestedDesk } from './paths.ts';
 import * as repo from './repo.ts';
 import { trialsSummary } from './trials-ledger.ts';
 import { Router, type ShadowRecord, type VenueOrder } from './routing.ts';
@@ -628,8 +628,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
   // No deskDir and no root: this process's own desk. A caller names the folder so a shared server does not score the developer repo.
   const deskCache = new Map<string, { at: number; data: unknown }>();
   const deskBuilding = new Map<string, Promise<unknown>>();
+  // Windows paths differ only by case. The response still echoes the caller's own path and source.
+  const deskKey = (dir: string) => (process.platform === 'win32' ? dir.toLowerCase() : dir);
   const buildDesk = (dir: string, source: string) => {
-    const pending = deskBuilding.get(dir);
+    const key = deskKey(dir);
+    const pending = deskBuilding.get(key);
     if (pending) return pending;
     const job = (async () => {
       try {
@@ -640,21 +643,25 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
         } catch {
           /* read-only checkout: keep serving the scored view */
         }
-        if (deskCache.size >= 16 && !deskCache.has(dir)) deskCache.delete(deskCache.keys().next().value!);
-        deskCache.set(dir, { at: Date.now(), data });
+        if (deskCache.size >= 16 && !deskCache.has(key)) deskCache.delete(deskCache.keys().next().value!);
+        deskCache.set(key, { at: Date.now(), data });
         return data;
       } finally {
-        deskBuilding.delete(dir);
+        deskBuilding.delete(key);
       }
     })();
-    deskBuilding.set(dir, job);
+    deskBuilding.set(key, job);
     return job;
   };
   app.get('/api/desk', async (req: any) => {
     const { dir, source } = resolveRequestedDesk(req.query ?? {});
-    const cached = deskCache.get(dir);
+    const key = deskKey(dir);
+    const cached = deskCache.get(key);
     if (!cached || req.query?.fresh || Date.now() - cached.at > 300_000) await buildDesk(dir, source);
-    return deskCache.get(dir)!.data;
+    const data = deskCache.get(key)!.data;
+    // The cache is the scored folder. The label is this request: a hook and the MCP can name the same directory.
+    if (!data || typeof data !== 'object') return data;
+    return { ...(data as Record<string, unknown>), deskDir: dir, deskSource: source, deskNote: deskSourceNote(source) };
   });
   // warm this process's desk at start and keep it warm, so the session brief (2.5 s budget) never misses its contradictions
   if (!opts.noStreams) {
