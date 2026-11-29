@@ -505,7 +505,8 @@ export function ChartPane({ index }: { index: number }) {
     const coach: Drawing[] = annotations
       .filter((a) => a.symbol === inst.symbol)
       .map((a) => ({ id: a.id, symbol: a.symbol, type: a.type === 'zone' ? 'rect' : a.type === 'label' ? 'text' : (a.type as Drawing['type']), points: a.points, text: a.text, color: a.color, author: 'coach', createdAt: 0, locked: true }));
-    return [...user, ...coach];
+    void coach;
+    return user;
   }, [drawingsAll, annotations, inst.symbol]);
 
   const last = barsRef.current[barsRef.current.length - 1];
