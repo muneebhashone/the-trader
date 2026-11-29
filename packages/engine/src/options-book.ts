@@ -125,7 +125,7 @@ export interface ComboPreview {
   marginNeededUsd?: number;
   marginNote?: string;
   freeMarginUsd?: number;
-  structures?: { underlying: string; legs: { symbol: string; qty: number }[]; maxLossUsd: number | null; maxGainUsd: number | null; definedRisk: boolean; note?: string; rule: ReturnType<OptionsBook['ruleStatus']> }[];
+  structures?: { underlying: string; legs: { symbol: string; qty: number }[]; maxLossUsd: number | null; maxGainUsd: number | null; definedRisk: boolean; note?: string; maxLossFromMarkUsd?: number | null; basis?: string; rule: ReturnType<OptionsBook['ruleStatus']> }[];
   order?: string;
 }
 
@@ -149,7 +149,7 @@ export interface OptionPreview {
   freeMarginUsd?: number;
   quote?: { bid: number | null; ask: number | null; mark: number | null; markIv: number | null; time: number; source: string } | null;
   /** the position on this underlying after the trade, valued at expiry (premium paid/received included) */
-  after?: { legs: { symbol: string; qty: number }[]; maxLossUsd: number | null; maxGainUsd: number | null; definedRisk: boolean; note?: string };
+  after?: { legs: { symbol: string; qty: number }[]; maxLossUsd: number | null; maxGainUsd: number | null; definedRisk: boolean; note?: string; maxLossFromMarkUsd?: number | null; basis?: string };
   /** where the account's rules leave this underlying after the trade */
   ruleAfter?: string;
 }
@@ -555,7 +555,7 @@ export class OptionsBook {
       ...(need < -EPS ? { marginNote: `negative: this trade releases ${(-need).toFixed(2)} USD of margin` } : {}),
       freeMarginUsd: free,
       quote: q ? { bid: q.bid, ask: q.ask, mark: q.mark, markIv: q.markIv, time: q.time, source: q.source } : null,
-      after: { legs: group.map((p) => ({ symbol: p.symbol, qty: p.qty })), ...pay },
+      after: { legs: group.map((p) => ({ symbol: p.symbol, qty: p.qty })), ...pay, maxLossFromMarkUsd: this.maxLossFromMark(group), basis: 'maxLossUsd from entry (fills; this leg at the touch), maxLossFromMarkUsd from today’s marks' },
     };
     if (need > EPS && need > free + 1e-6) return { ...out, ok: false, error: `Insufficient margin: need ${need.toFixed(2)} USD, free ${free.toFixed(2)} USD` };
     const ruleErr = this.ruleError(c, req.side, qty, price);
@@ -612,27 +612,34 @@ export class OptionsBook {
    * Held option structures that breach today's rules (rules block new risk only, so these stay on until the
    * trader acts): per underlying, unlimited loss when stops are required, or max loss above the per-trade limit.
    */
-  ruleBreaches(): { underlying: string; maxLossUsd: number | null; pctEquity: number | null; rule: string }[] {
+  ruleBreaches(): { underlying: string; maxLossUsd: number | null; maxLossFromMarkUsd?: number | null; pctEquity: number | null; rule: string }[] {
     const r = this.broker.account.settings.rules;
     if (!r?.enabled) return [];
     const eq = this.broker.summary().equity;
-    const out: { underlying: string; maxLossUsd: number | null; pctEquity: number | null; rule: string }[] = [];
+    const out: { underlying: string; maxLossUsd: number | null; maxLossFromMarkUsd?: number | null; pctEquity: number | null; rule: string }[] = [];
     for (const u of new Set([...this.positions.values()].map((p) => p.contract.underlying))) {
       const group = [...this.positions.values()].filter((p) => p.contract.underlying === u);
       const c = group[0].contract;
       const pay = expiryPayoff(group, this.spotOf(c) ?? c.strike);
       if (pay.multiExpiry) continue;
       const opening = this.fills.filter((f) => f.kind === 'trade' && group.some((g) => g.symbol === f.symbol));
-      const how = opening.length && opening.every((f) => !f.ruleChecked) ? `; opened ${new Date(Math.min(...opening.map((f) => f.time)) * 1000).toISOString().slice(0, 10)} before the rules were checked on options, so it was never refused` : opening.some((f) => !f.ruleChecked) ? '; some legs were opened before the rules were checked on options' : '; the rules (or equity) changed after it was opened';
+      const how = opening.length && opening.every((f) => !f.ruleChecked) ? `; opened ${new Date(Math.min(...opening.map((f) => f.time)) * 1000).toISOString().slice(0, 10)} before the rules were checked on options, so it was never refused; the same structure is refused at entry today, as one package or leg by leg` : opening.some((f) => !f.ruleChecked) ? '; some legs were opened before the rules were checked on options' : '; the rules (or equity) changed after it was opened';
       if (!pay.definedRisk && r.requireStop) out.push({ underlying: u, maxLossUsd: null, pctEquity: null, rule: 'unlimited loss (net short calls) while stops are required' + how });
       else if (pay.definedRisk && r.maxRiskPct > 0 && eq > 0 && -(pay.maxLossUsd ?? 0) / eq > r.maxRiskPct + 1e-9)
-        out.push({ underlying: u, maxLossUsd: pay.maxLossUsd, pctEquity: -(pay.maxLossUsd ?? 0) / eq, rule: `max loss at expiry above the ${(r.maxRiskPct * 100).toFixed(2)}% per-trade limit${how}` });
+        out.push({ underlying: u, maxLossUsd: pay.maxLossUsd, maxLossFromMarkUsd: this.maxLossFromMark(group), pctEquity: -(pay.maxLossUsd ?? 0) / eq, rule: `max loss at expiry above the ${(r.maxRiskPct * 100).toFixed(2)}% per-trade limit${how}` });
     }
     return out;
   }
 
+  /** Max loss at expiry valued from today's marks instead of entry prices: what the structure can still lose from here. */
+  maxLossFromMark(group: OptionPosition[]): number | null {
+    if (!group.length) return 0;
+    const c = group[0].contract;
+    return expiryPayoff(group.map((p) => ({ ...p, avgPrice: this.mark(p.contract) ?? p.avgPrice })), this.spotOf(c) ?? c.strike).maxLossUsd;
+  }
+
   /** Where the account's rules leave this underlying after a set of trades (null when rules are off). */
-  ruleStatus(underlying: string, positions: OptionPosition[] = [...this.positions.values()]): { within: boolean; maxLossUsd: number | null; pctEquity: number | null; limitPct: number; reason?: string } | null {
+  ruleStatus(underlying: string, positions: OptionPosition[] = [...this.positions.values()]): { within: boolean; maxLossUsd: number | null; maxLossFromMarkUsd?: number | null; basis?: string; pctEquity: number | null; limitPct: number; reason?: string } | null {
     const r = this.broker.account.settings.rules;
     if (!r?.enabled) return null;
     const group = positions.filter((p) => p.contract.underlying === underlying && Math.abs(p.qty) > EPS);
@@ -643,7 +650,7 @@ export class OptionsBook {
     if (pay.multiExpiry) return { within: true, maxLossUsd: null, pctEquity: null, limitPct: r.maxRiskPct, reason: 'multi-expiry: not judged' };
     if (!pay.definedRisk) return { within: !r.requireStop, maxLossUsd: null, pctEquity: null, limitPct: r.maxRiskPct, reason: 'unlimited loss (net short calls)' };
     const pct = eq > 0 ? -(pay.maxLossUsd ?? 0) / eq : null;
-    return { within: !(r.maxRiskPct > 0) || (pct ?? 0) <= r.maxRiskPct + 1e-9, maxLossUsd: pay.maxLossUsd, pctEquity: pct, limitPct: r.maxRiskPct };
+    return { within: !(r.maxRiskPct > 0) || (pct ?? 0) <= r.maxRiskPct + 1e-9, maxLossUsd: pay.maxLossUsd, maxLossFromMarkUsd: this.maxLossFromMark(group), basis: 'entry (fill prices; the touch for new legs)', pctEquity: pct, limitPct: r.maxRiskPct };
   }
 
   /**
@@ -700,7 +707,8 @@ export class OptionsBook {
     // a close realises vs entry: judge the remaining structure's max loss from today's marks for closed legs, i.e.
     // what the book can still lose from here plus what the fix costs
     const lossFromHere = (ms: Move[]) => {
-      const ps = apply(ms).map((p) => ({ ...p, avgPrice: this.mark(p.contract) ?? p.avgPrice }));
+      // the same basis as the package preview and the rules: held legs at their fills, new legs at the touch
+      const ps = apply(ms);
       const st = this.ruleStatus(underlying, ps);
       const added = ms.filter((m) => !held.some((h) => h.symbol === m.symbol));
       return { st, ps, added };
@@ -726,10 +734,10 @@ export class OptionsBook {
     };
     const ok = [...singles, ...pairs].filter((x) => x.st?.within);
     const fixes = uniq(ok)
-      .map((x) => ({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, pctEquityAfter: x.st!.pctEquity }))
+      .map((x) => ({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, maxLossFromMarkAfterUsd: x.st!.maxLossFromMarkUsd ?? null, pctEquityAfter: x.st!.pctEquity }))
       .sort((a, b) => a.cashOutUsd - b.cashOutUsd || (b.maxLossAfterUsd ?? 0) - (a.maxLossAfterUsd ?? 0))
       .slice(0, top);
-    const view = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => ({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, pctEquityAfter: x.st!.pctEquity });
+    const view = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => ({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, maxLossFromMarkAfterUsd: x.st!.maxLossFromMarkUsd ?? null, pctEquityAfter: x.st!.pctEquity });
     // closing every leg at the touch: always a fix, and the yardstick for the others
     const closeMoves = held.map((p) => moves.find((m) => m.symbol === p.symbol && m.qty === Number(Math.abs(p.qty).toFixed(8)) && m.side === (p.qty > 0 ? 'sell' : 'buy'))).filter((m): m is Move => !!m);
     const closeAll = closeMoves.length === held.length ? { legs: closeMoves.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(closeMoves) } : null;
@@ -765,7 +773,7 @@ export class OptionsBook {
       closeAll,
       ...(closest.length ? { closest } : {}),
       ...(wings.length ? { wings } : {}),
-      method: 'single legs and pairs on the given expiry at the touch, with fees; max loss after is from today’s marks (what the book can still lose from here); ranked by cash out',
+      method: 'single legs and pairs on the given expiry at the touch, with fees; maxLossAfterUsd is on the same basis as the rules and exec_combo_preview (held legs at their fills, new legs at the touch), maxLossFromMarkAfterUsd from today’s marks; fixes ranked by cash out, partial fixes and wings by loss removed at −30% per dollar',
       ...(fixes.length ? {} : { note: `no one- or two-leg trade on this expiry brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity: closeAll is the fix that fits${closest.length ? '; closest and wings are ranked by the loss they remove with the underlying 30% lower at expiry, per dollar spent (shockCutPerUsd), with max loss after shown too' : ''}` }),
     };
   }
@@ -813,7 +821,7 @@ export class OptionsBook {
     const structures = [...unds].map((u) => {
       const group = ps.filter((p) => p.contract.underlying === u);
       const c = group[0]?.contract;
-      return { underlying: u, legs: group.map((p) => ({ symbol: p.symbol, qty: p.qty })), ...(group.length ? expiryPayoff(group, this.spotOf(c!) ?? c!.strike) : { maxLossUsd: 0, maxGainUsd: 0, definedRisk: true }), rule: this.ruleStatus(u, ps) };
+      return { underlying: u, legs: group.map((p) => ({ symbol: p.symbol, qty: p.qty })), ...(group.length ? expiryPayoff(group, this.spotOf(c!) ?? c!.strike) : { maxLossUsd: 0, maxGainUsd: 0, definedRisk: true }), maxLossFromMarkUsd: this.maxLossFromMark(group), basis: 'maxLossUsd from entry (held fills, new legs at the touch), maxLossFromMarkUsd from today’s marks', rule: this.ruleStatus(u, ps) };
     });
     const out: ComboPreview = { ok: true, legs: priced, premiumUsd, feesUsd, spreadVsMidUsd: spreadUsd, netPerPackageUsd: -premiumUsd, marginNeededUsd: need, ...(need < -EPS ? { marginNote: `negative: the package releases ${(-need).toFixed(2)} USD of margin` } : {}), freeMarginUsd: free, structures, order: 'protective (buy) legs fill first, then the sells, all at the touch in one step' };
     if (netLimit !== undefined && Number.isFinite(netLimit) && -premiumUsd > netLimit + 1e-6)

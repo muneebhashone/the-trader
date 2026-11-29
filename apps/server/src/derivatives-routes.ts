@@ -223,6 +223,7 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     }));
     return {
       spotBasis: c?.source === 'deribit' ? `forward: Deribit's underlying for this expiry (index ${c.spot.toFixed(2)})` : 'spot (equity: dividends handled by the pricing model)',
+      basis: 'legs are priced at the mark unless you give a price (e.g. "long 1 X @ 1050"), so max loss here is from marks; exec_combo_preview prices new legs at the touch and the book at its fills (its maxLossUsd), and also reports maxLossFromMarkUsd',
       estimatedFeesUsd: fees,
       maxLossWithFees: curve.maxLoss == null ? null : curve.maxLoss - fees,
       grid: { horizonDays: Number(days) || 0, spotMoves: spotMoves.map((m) => Number(m.toFixed(4))), spots: spotMoves.map((m) => spot * (1 + m)), rows: grid, note: 'P&L in USD vs entry, at the horizon; rows = IV shift in points (added to each leg’s own IV, so the skew keeps its shape), columns = spot moves of ±1 / ±2 expected moves' },

@@ -8,7 +8,7 @@
 import type { Candle } from './types.ts';
 import { correlation, quantile } from './quant.ts';
 import { fixedQuoteUsd, resolveInstrument } from './instruments.ts';
-import { type VarValidation, validateVar } from './varbacktest.ts';
+import { type VarValidation, shortfall, validateVar } from './varbacktest.ts';
 import { type OptionRiskLeg, legDelta, legGamma, legPnl, legValue, vegaStress } from './option-risk.ts';
 
 export interface RiskPosition {
@@ -71,7 +71,18 @@ export interface PortfolioRisk {
    */
   validation: VarValidation | null;
   /** the VaR to quote: the recommended model's 95/99 (FHS when its backtest is the one that passes) */
-  quoted: { model: 'FHS' | 'HS'; var95: number; var99: number; why: string };
+  quoted: {
+    model: 'FHS' | 'HS';
+    var95: number;
+    var99: number;
+    /** ES 97.5% from the same model as the VaR above (so it is never below that model's VaR99 by construction of a different model) */
+    es975: number;
+    /** which levels pass their own backtest on this book (Kupiec and Christoffersen); null = too little history */
+    validated: { var95: boolean | null; var99: boolean | null };
+    /** the level to lead with: the 99% when it is validated and the 95% is not */
+    headline: 'var95' | 'var99';
+    why: string;
+  };
   /** FHS (EWMA-filtered) 1-day VaR, which reacts to the current volatility regime */
   var95Fhs: number | null;
   var99Fhs: number | null;
@@ -273,7 +284,19 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     // the number to quote everywhere (risk_book, previews, the brief): the backtest-recommended model's
     quoted: (() => {
       const fhs = validation?.recommended === 'fhs' && validation.fhs99 && validation.fhs95;
-      return { model: fhs ? 'FHS' : 'HS', var95: fhs ? validation!.fhs95!.varNow : var95, var99: fhs ? validation!.fhs99!.varNow : var99, why: validation ? validation.summary : 'too little history to backtest the VaR: plain historical simulation, unvalidated' };
+      const m95 = fhs ? validation!.fhs95 : validation?.hs95;
+      const m99 = fhs ? validation!.fhs99 : validation?.hs99;
+      const es = fhs ? shortfall(pnl, { model: 'fhs' }) ?? es975 : es975;
+      const validated = { var95: m95 ? m95.pass : null, var99: m99 ? m99.pass : null };
+      return {
+        model: fhs ? 'FHS' : 'HS',
+        var95: fhs ? validation!.fhs95!.varNow : var95,
+        var99: fhs ? validation!.fhs99!.varNow : var99,
+        es975: es,
+        validated,
+        headline: validated.var99 && validated.var95 === false ? 'var99' : 'var95',
+        why: validation ? validation.summary : 'too little history to backtest the VaR: plain historical simulation, unvalidated',
+      };
     })(),
     var95Fhs: validation?.fhs95?.varNow ?? null,
     var99Fhs: validation?.fhs99?.varNow ?? null,

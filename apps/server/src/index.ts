@@ -394,12 +394,25 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       const n = /^\d+$/.test(s) ? Number(s) : Date.parse(s) / 1000 + (end && /^\d{4}-\d\d-\d\d$/.test(s) ? 86399 : 0);
       return Number.isFinite(n) ? n : NaN;
     };
-    const from = parse(q.from, false) ?? Math.floor(Date.now() / 1000);
-    const to = parse(q.to, true) ?? from + 14 * 86400;
-    if (!Number.isFinite(from) || !Number.isFinite(to) || to < from || to - from > 5 * 366 * 86400) return reply.code(400).send({ error: 'Invalid event range (maximum five years)' });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const from = parse(q.from, false) ?? nowSec;
     const id = acct(q.accountId);
+    // with no `to`: 14 days, or through the last held option expiry when that is later (the book's own event risk)
+    let held: any[] = [];
+    try {
+      held = derivatives.optionsSummary(id)?.positions ?? [];
+    } catch {
+      /* no options book: the 14-day default */
+    }
+    const lastExpiry = Math.max(0, ...held.map((p: any) => Date.parse(p.expiry) / 1000 + 86399).filter(Number.isFinite));
+    const defaultTo = Math.max(from + 14 * 86400, lastExpiry > from && lastExpiry - from <= 120 * 86400 ? lastExpiry : 0);
+    const to = parse(q.to, true) ?? defaultTo;
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to < from || to - from > 5 * 366 * 86400) return reply.code(400).send({ error: 'Invalid event range (maximum five years)' });
     const symbols = q.symbols !== undefined ? String(q.symbols).split(',').map((s) => s.trim()).filter(Boolean) : [...brokers.get(id).positions.keys(), ...derivatives.optionUnderlyings(id)];
-    return eventCalendar({ from, to, symbols });
+    const cal = await eventCalendar({ from, to, symbols });
+    // an event already behind us (a notice published earlier, an expiry today that has passed) is marked, not mixed in
+    const events = cal.events.map((e: any) => (e.time < nowSec ? { ...e, past: true } : e));
+    return { ...cal, events, window: { from: new Date(from * 1000).toISOString(), to: new Date(to * 1000).toISOString(), ...(q.to === undefined && to > from + 14 * 86400 ? { note: 'extended to the last held option expiry' } : {}) } };
   });
 
   // execution algos (TWAP / VWAP)
@@ -492,7 +505,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       var99: raw.quoted?.var99 ?? raw.var99,
       var95Hs: raw.var95,
       var99Hs: raw.var99,
-      es975Model: 'HS (plain historical expected shortfall)',
+      // ES from the same model as the VaR it sits next to; plain historical ES stays as es975Hs
+      es975: raw.quoted?.es975 ?? raw.es975,
+      es975Hs: raw.es975,
+      es975Model: `${raw.quoted?.model ?? 'HS'} (same model as var95 / var99). ES 97.5% is calibrated to sit near VaR 99% (Basel FRTB); a little below it means the tail past 97.5% is thin, well above it means fat`,
+      validated: raw.quoted?.validated ?? null,
+      headline: raw.quoted?.headline ?? 'var95',
+      headlineNote: raw.quoted?.headline === 'var99' ? 'lead with VaR99: it passes its backtest on this book and the 95% level does not' : undefined,
       volAnnNote: 'volAnn is the book’s annualised USD P&L volatility ÷ gross exposure, not any single asset’s realised vol',
     };
     return proposed.unpriced.length || proposed.legs.length ? { ...out, proposedOptions: { priced: proposed.legs.map((l) => l.symbol), unpriced: proposed.unpriced } } : out;
