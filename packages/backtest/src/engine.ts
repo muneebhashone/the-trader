@@ -612,7 +612,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     if (tickMismatch > 0) warnings.push(`${tickMismatch} bar(s) disagree with their prints (open/high/low off by more than a tick) — the bars and the ticks may come from different venues.`);
   }
   if (cfg.fill === 'close') warnings.push("fill=close executes on the signal bar's close — optimistic; next_open is the honest default.");
-  if (inst.financing === 'none' && cfg.financing && inst.market !== 'stock')
+  if (inst.financing === 'none' && cfg.financing && inst.market !== 'stock' && (inst.market !== 'crypto' || inst.perp || leverage > 1))
     warnings.push('No historical financing for this instrument: overnight swap/funding is not charged. Real carry can be material for multi-day holds.');
   else if (cfg.financing && inst.financing !== 'none' && !opts.financing)
     warnings.push("Financing uses today's rate for every past day (no free history for this instrument). Carry in other rate regimes may have been very different.");

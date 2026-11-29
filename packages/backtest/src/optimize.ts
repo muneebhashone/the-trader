@@ -178,6 +178,7 @@ export interface OptimizeResult<R extends Scored = BacktestResult> {
   bestResult: R | null;
   /** P(best's true Sharpe > best-of-N luck). Under ~0.95 means the winner is not distinguishable from noise. */
   deflatedSharpe: number | null;
+  inheritedOnlyDeflatedSharpe: { value: number | null; rawTrials: number; label: string } | null;
   runOnlyDeflatedSharpe: { value: number | null; rawTrials: number; label: string } | null;
   /** the annualised Sharpe the best of N worthless tries would reach by chance */
   luckSharpe: number;
@@ -268,6 +269,7 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
   let luck = 0;
   let plateau: number | null = null;
   let runOnlyDeflatedSharpe: OptimizeResult<R>['runOnlyDeflatedSharpe'] = null;
+  let inheritedOnlyDeflatedSharpe: OptimizeResult<R>['inheritedOnlyDeflatedSharpe'] = null;
   const active = trials.filter((t) => t.trades > 0 && Number.isFinite(t.srBar));
   const separateRequested = requestedExtra && !sets.some(sameRequested);
   const requestedSr = requestedResult && (requestedResult.activity ?? requestedResult.metrics.trades) > 0 && requestedResult.metrics.barsPerYear > 0 ? requestedResult.metrics.sharpe / Math.sqrt(requestedResult.metrics.barsPerYear) : null;
@@ -283,12 +285,13 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
     const rets = eq.slice(1).map((e, i) => (eq[i] > 0 ? e / eq[i] - 1 : 0));
     dsr = deflatedSharpe(rets, N, srVar);
     runOnlyDeflatedSharpe = { value: deflatedSharpe(rets, tested, statsVariance(trialStats) ?? moments(active.map(t => t.srBar)).std ** 2), rawTrials: tested, label: 'This-run-only DSR sensitivity; the headline DSR uses the global ledger by design.' };
+    if (prior) inheritedOnlyDeflatedSharpe = { value: deflatedSharpe(rets, prior.n, statsVariance(prior) ?? srVar), rawTrials: prior.n, label: 'Inherited ledger only sensitivity; headline uses the global ledger including this run.' };
     luck = expectedMaxSharpe(N, srVar) * Math.sqrt(bestResult.metrics.barsPerYear);
     plateau = plateauScore(best, trials, space);
   }
   let verdict = best ? verdictOf(best, dsr, plateau) : `No configuration passed the ${minTrades} ${opts.selectionRule.activity} minimum${opts.maxDrawdown === undefined ? '' : ` and maximum drawdown ${(opts.maxDrawdown * 100).toFixed(1)}%`}; no trials were added to the ledger. Lower minTrades or loosen maxDrawdown, or use a longer sample.`;
   if (prior && best) verdict = `Deflated against all ${N} trials run on this data so far (${prior.n} in earlier runs, ${trials.length} now). ` + verdict;
-  return { objective, selectionRule: opts.selectionRule, requestedConfig, trials, tested, gridSize, best, bestResult, deflatedSharpe: dsr, runOnlyDeflatedSharpe, luckSharpe: luck, plateau, verdict, trialStats, priorTrials: prior?.n ?? 0, cumulativeTrials: N };
+  return { objective, selectionRule: opts.selectionRule, requestedConfig, trials, tested, gridSize, best, bestResult, deflatedSharpe: dsr, runOnlyDeflatedSharpe, inheritedOnlyDeflatedSharpe, luckSharpe: luck, plateau, verdict, trialStats, priorTrials: prior?.n ?? 0, cumulativeTrials: N };
 }
 
 /** Neighbours = sets one grid step away in exactly one parameter. */

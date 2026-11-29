@@ -1,5 +1,5 @@
 import type { Account, Candle, Drawing, Fill, Order, Position, Trade, CoachFeedback } from '@trader/shared';
-import { openDb } from './db.ts';
+import { openDb, tx } from './db.ts';
 
 const db = () => openDb();
 const j = <T>(s: unknown): T => JSON.parse(String(s)) as T;
@@ -274,4 +274,18 @@ export function addTrials(r: TrialsRow) {
 export function trialsFor(key?: string): TrialsRow[] {
   const sql = 'SELECT key, strategy, kind, range_from AS "from", range_to AS "to", n, sum, sum_sq AS sumSq, time FROM trials_ledger' + (key ? ' WHERE key = ?' : '') + ' ORDER BY id';
   return (key ? db().prepare(sql).all(key) : db().prepare(sql).all()) as unknown as TrialsRow[];
+}
+
+/** Identity and its ledger row are committed atomically, including across server processes. */
+export function trialIdentity(fingerprint: string): (TrialsRow & { runId: string }) | undefined {
+  return db().prepare('SELECT i.run_id AS runId, l.key, l.strategy, l.kind, l.range_from AS "from", l.range_to AS "to", l.n, l.sum, l.sum_sq AS sumSq, l.time FROM trials_run_identity i JOIN trials_ledger l ON l.id = i.ledger_id WHERE i.fingerprint = ?').get(fingerprint) as unknown as (TrialsRow & { runId: string }) | undefined;
+}
+export function addUniqueTrials(r: TrialsRow, fingerprint: string, runId: string): string | undefined {
+  return tx(() => {
+    const existing = trialIdentity(fingerprint);
+    if (existing) return existing.runId;
+    const result = db().prepare('INSERT INTO trials_ledger(key, strategy, kind, range_from, range_to, n, sum, sum_sq, time) VALUES(?,?,?,?,?,?,?,?,?)').run(r.key, r.strategy, r.kind, r.from, r.to, r.n, r.sum, r.sumSq, r.time);
+    db().prepare('INSERT INTO trials_run_identity(fingerprint, run_id, ledger_id) VALUES(?,?,?)').run(fingerprint, runId, result.lastInsertRowid);
+    return undefined;
+  });
 }

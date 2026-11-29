@@ -28,4 +28,34 @@ describe('daily CPCV history', () => {
     expect(short.trials.hypothesis.includingThisRun).toBeLessThanOrEqual(short.trials.desk.includingThisRun);
     expect(short.trials.label).toMatch(/global desk ledger by design/);
   }, 120000);
+  it('deduplicates identical searches, counts changed costs, and flags low turnover unless forced', async () => {
+    const service = new BacktestService(hub);
+    const base = { mode: 'optimize' as const, strategy: 'buy-and-hold', symbol: 'BTCUSDT', tf: '1d', minTrades: 0, maxTrials: 1, config: { financing: false, dividends: false, fast: true } };
+    const first: any = await service.run(base, 'identity-first');
+    expect(first.result.turnoverPrecheck.warning).toMatch(/untestable at this turnover/i);
+    expect(first.trials.thisRun).toBeGreaterThan(0);
+    const repeat: any = await service.run(base, 'identity-second');
+    expect(repeat.trials).toMatchObject({ rerunOf: 'identity-first', thisRun: 0 });
+    expect(repeat.trials.note).toContain('rerun of identity-first, no new trials');
+    expect(repeat.trials.desk.includingThisRun).toBe(first.trials.desk.includingThisRun);
+    expect(repeat.trialDeflation.myTrials).toBe(first.trialDeflation.myTrials);
+    expect(repeat.trialDeflation.headline).toBe(first.trialDeflation.headline);
+    const changed: any = await service.run({ ...base, costMultiplier: 2, force: true }, 'identity-cost');
+    expect(changed.trials.thisRun).toBeGreaterThan(0);
+    expect(changed.result.turnoverPrecheck.flagged).toBe(false);
+    expect(changed.trialDeflation.inheritedTrials).toBeGreaterThan(0);
+    expect(changed.trialDeflation.inheritedOnly).not.toBeNull();
+  }, 120000);
+
+  it('does not add diagnostic full-history searches to the ledger twice', async () => {
+    const repo = await import('../src/repo.ts');
+    const service = new BacktestService(hub);
+    const before = repo.trialsFor().length;
+    const result: any = await service.run({ mode: 'cpcv', strategy: 'buy-and-hold', symbol: 'BTCUSDT', tf: '1d', from: start + 100 * day, minTrades: 0, maxTrials: 1, force: true, config: { financing: false, dividends: false } }, 'comparison-dedup');
+    expect(result.fullHistoryComparison.available).toBe(true);
+    expect(result.trials.thisRun).toBeGreaterThan(0);
+    expect(repo.trialsFor().length - before).toBe(1);
+    expect(result.fullHistoryComparison.note).toMatch(/counted once/);
+  }, 120000);
+
 });
