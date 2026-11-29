@@ -26,6 +26,17 @@ describe('cpcv', () => {
     expect(r.pbo).not.toBeNull();
   }, 120_000);
 
+  it('recovers alpha and beta from paired daily benchmark returns', async () => {
+    const { betaMatchedAlphaBootstrap } = await import('@trader/shared');
+    const hold = walk(500, 5).slice(1).map(c => c.close / c.open - 1);
+    const strategy = hold.map(r => 0.0005 + 0.25 * r);
+    const test = betaMatchedAlphaBootstrap(strategy, hold, 15)!;
+    expect(test.beta).toBeCloseTo(0.25, 10);
+    expect(test.dailyAlpha).toBeCloseTo(0.0005, 10);
+    expect(test.pValue).toBeLessThan(0.01);
+    expect(betaMatchedAlphaBootstrap(strategy, hold, 400)).toBeNull();
+  });
+
   it('does not warn about missing financing on spot crypto', () => {
     const r = runBacktest(walk(100, 5), donchian, { symbol: 'BTCUSDT', tf: '1d', config: { financing: true } });
     expect(r.warnings.join(' ')).not.toMatch(/No historical financing/i);
@@ -111,6 +122,11 @@ describe('cpcv', () => {
     expect(r.headline.reasons.join(' ')).toMatch(/every 2–10 group layout.*caps/);
     expect(r.headline.verdict).toBe('inconclusive');
     expect(r.fallbackBootstrap?.label).toMatch(/does not correct for selection/);
+    const alpha = r.fallbackAlpha!;
+    expect(alpha).toMatchObject({ label: expect.stringMatching(/Fallback alpha.*Bonferroni/), beta: expect.any(Number), annualizedAlpha: expect.any(Number), selectionTrials: r.cumulativeTrials });
+    expect(alpha.pValue).toBeGreaterThan(0);
+    expect(alpha.adjustedPValue).toBeCloseTo(Math.min(1, alpha.pValue! * alpha.selectionTrials));
+    expect(alpha.blockLengthDays).toBeGreaterThanOrEqual(r.fallbackBootstrap!.medianHoldingDays);
     expect(r.fallbackBootstrap!.blockLengthDays).toBeGreaterThanOrEqual(r.fallbackBootstrap!.medianHoldingDays);
     expect(r.purgeSensitivity?.label).toMatch(/PBO.*does not change with purge/);
     expect(r.purgeSensitivity!.rows.map(row => row.multiple)).toEqual([0.5, 1, 1.5]);

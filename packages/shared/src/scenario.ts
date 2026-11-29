@@ -2,6 +2,7 @@
 import type { Candle } from './types.ts';
 import type { RiskPosition } from './portfolio.ts';
 import { type OptionRiskLeg, legValue } from './option-risk.ts';
+import { resolveInstrument } from './instruments.ts';
 import { ols } from './regression.ts';
 
 /** Returns are decimal fractions; IV shifts are volatility points (20 means +0.20 IV). */
@@ -30,6 +31,7 @@ export interface ScenarioPosition {
   r2: number | null;
   observations: number | null;
   betaQuality?: 'weak' | 'adequate';
+  factorMoves?: Record<string, number>;
   ivShift?: number;
   spot?: number;
   iv?: number;
@@ -44,9 +46,9 @@ export interface ScenarioResult {
   pnl: number;
   pnlPctEquity: number | null;
   complete: boolean;
-  pnlExcludingWeakFit: number;
+  pnlExcludingWeakFit: number | null;
   pnlPctEquityExcludingWeakFit: number | null;
-  weakFit: { count: number; pnl: number; retainedPositions: number; minR2: number; minObservations: number };
+  weakFit: { count: number; allBetaFitsWeak: boolean; pnl: number; retainedPositions: number; minR2: number; minObservations: number };
   positions: ScenarioPosition[];
   warnings: string[];
 }
@@ -69,6 +71,20 @@ export const BUILTIN_SCENARIOS: ScenarioShock[] = [
 const MIN_BETA_R2 = 0.30;
 const MIN_BETA_OBSERVATIONS = 60;
 const DAY = 86400;
+const EQUITY_PROXIES = ['QQQ', '^NDX', 'NDX'];
+function isBtcOrEth(symbol: string) {
+  const { base, market } = resolveInstrument(symbol);
+  return ['BTC', 'ETH'].includes(symbol.toUpperCase()) || (market === 'crypto' && (base === 'BTC' || base === 'ETH'));
+}
+
+export function scenarioFactorSymbols(shocks: ScenarioShock[], underlyings: string[]): string[] {
+  const factors = shocks.flatMap(s => Object.keys(s.moves).map(symbol => symbol.toUpperCase()));
+  if (underlyings.some(isBtcOrEth) && shocks.some(s => {
+    const names = Object.keys(s.moves).map(symbol => symbol.toUpperCase());
+    return names.includes('SPY') && !EQUITY_PROXIES.some(symbol => names.includes(symbol));
+  })) factors.push('QQQ');
+  return [...new Set(factors)];
+}
 const closeMap = (cs: Candle[] = []) => new Map(cs.filter((c) => Number.isFinite(c.close) && c.close > 0).map((c) => [Math.floor(c.time / DAY), c.close]));
 
 /**
@@ -85,13 +101,20 @@ export function scenarioShock(book: ScenarioBook | RiskPosition[], history: Reco
   const scenarios = shocks.map((shock): ScenarioResult => {
     const warnings: string[] = [];
     const moves = Object.fromEntries(Object.entries(shock.moves).map(([s, v]) => [s.toUpperCase(), v]));
-    const factorNames = Object.keys(moves);
-    if (!shock.name.trim() || factorNames.some((s) => !s || !Number.isFinite(moves[s]) || moves[s] < -1) || (shock.ivShift !== undefined && !Number.isFinite(shock.ivShift)) || Object.values(shock.ivShifts ?? {}).some((v) => !Number.isFinite(v))) throw new Error(`Invalid scenario ${shock.name || '(unnamed)'}`);
+    const shockFactors = Object.keys(moves);
+    if (!shock.name.trim() || shockFactors.some((s) => !s || !Number.isFinite(moves[s]) || moves[s] < -1) || (shock.ivShift !== undefined && !Number.isFinite(shock.ivShift)) || Object.values(shock.ivShifts ?? {}).some((v) => !Number.isFinite(v))) throw new Error(`Invalid scenario ${shock.name || '(unnamed)'}`);
     const ivShifts = Object.fromEntries(Object.entries(shock.ivShifts ?? {}).map(([s, v]) => [s.toUpperCase(), v]));
-    for (const factor of factorNames) if ((maps.get(factor)?.size ?? 0) < 2) warnings.push(`${factor}: factor history unavailable; direct shocks can still be applied but beta mapping cannot.`);
-    const mapping = (symbol: string): Pick<ScenarioPosition, 'method' | 'move' | 'beta' | 'r2' | 'observations' | 'warning'> => {
+    const mapping = (symbol: string): Pick<ScenarioPosition, 'method' | 'move' | 'beta' | 'r2' | 'observations' | 'warning' | 'factorMoves'> => {
       const sym = symbol.toUpperCase();
       if (Object.hasOwn(moves, sym)) return { method: 'direct', move: moves[sym], beta: null, r2: null, observations: null };
+      const factorMoves = { ...moves };
+      if (isBtcOrEth(sym) && Object.hasOwn(factorMoves, 'SPY')) {
+        // Treat a generic US equity shock as a Nasdaq-100 shock of equal magnitude for BTC/ETH.
+        const proxy = EQUITY_PROXIES.find(s => Object.hasOwn(factorMoves, s)) ?? 'QQQ';
+        factorMoves[proxy] ??= factorMoves.SPY;
+        delete factorMoves.SPY;
+      }
+      const factorNames = Object.keys(factorMoves);
       if (!factorNames.length) return { method: 'unshocked', move: 0, beta: null, r2: null, observations: null };
       const all = [sym, ...factorNames].map((s) => maps.get(s));
       const missing = [sym, ...factorNames].filter((_s, i) => !all[i] || all[i]!.size < 2);
@@ -102,9 +125,9 @@ export function scenarioShock(book: ScenarioBook | RiskPosition[], history: Reco
       try {
         const fit = ols(returns[0], returns[0].map((_r, i) => returns.slice(1).map((x) => x[i])), { lags: 0 });
         const beta = Object.fromEntries(factorNames.map((s, i) => [s, fit.beta[i + 1]]));
-        const raw = factorNames.reduce((sum, s) => sum + beta[s] * moves[s], 0);
+        const raw = factorNames.reduce((sum, s) => sum + beta[s] * factorMoves[s], 0);
         if (!Number.isFinite(raw) || !Number.isFinite(fit.r2)) throw new Error('non-finite beta or modelled return');
-        return { method: 'beta', move: Math.max(-1, raw), beta, r2: fit.r2, observations: fit.n, warning: raw < -1 ? `Modelled return ${(raw * 100).toFixed(1)}% capped at -100%` : fit.n < 60 ? `Only ${fit.n} common returns; beta may be unreliable` : undefined };
+        return { method: 'beta', move: Math.max(-1, raw), factorMoves, beta, r2: fit.r2, observations: fit.n, warning: raw < -1 ? `Modelled return ${(raw * 100).toFixed(1)}% capped at -100%` : fit.n < 60 ? `Only ${fit.n} common returns; beta may be unreliable` : undefined };
       } catch (e) {
         return { method: 'unknown', move: null, beta: null, r2: null, observations: common.length - 1, warning: `Regression unavailable: ${(e as Error).message}` };
       }
@@ -146,15 +169,19 @@ export function scenarioShock(book: ScenarioBook | RiskPosition[], history: Reco
       }
     }
     if (weakCount) warnings.push(`${weakCount} weak beta fit(s) included in the full estimate. The sensitivity excludes their entire P&L${retainedPositions ? '' : ' and has no priced positions left'}.`);
+    const allBetaFitsWeak = weakCount > 0 && !rows.some(row => row.betaQuality === 'adequate');
+    if (allBetaFitsWeak) warnings.push('All estimated beta fits are weak. Any retained P&L comes from positions that do not rely on an estimated beta.');
+    const retainedPnl = weakCount && !retainedPositions ? null : pnlExcludingWeakFit;
     const missing = rows.filter((row) => row.pnl === null).map((row) => row.symbol);
     if (missing.length) warnings.push(`Incomplete scenario; P&L excludes unmapped or unpriced positions: ${missing.join(', ')}`);
     const pnl = rows.reduce((sum, row) => sum + (row.pnl ?? 0), 0);
-    return { name: shock.name, label: 'modelled shock, not a historical observation', moves, pnl, pnlPctEquity: equity > 0 ? pnl / equity : null, complete: !missing.length, pnlExcludingWeakFit,
-      pnlPctEquityExcludingWeakFit: equity > 0 ? pnlExcludingWeakFit / equity : null,
-      weakFit: { count: weakCount, pnl: weakPnl, retainedPositions, minR2: MIN_BETA_R2, minObservations: MIN_BETA_OBSERVATIONS },
+    return { name: shock.name, label: 'modelled shock, not a historical observation', moves, pnl, pnlPctEquity: equity > 0 ? pnl / equity : null, complete: !missing.length, pnlExcludingWeakFit: retainedPnl,
+      pnlPctEquityExcludingWeakFit: equity > 0 && retainedPnl !== null ? retainedPnl / equity : null,
+      weakFit: { count: weakCount, allBetaFitsWeak, pnl: weakPnl, retainedPositions, minR2: MIN_BETA_R2, minObservations: MIN_BETA_OBSERVATIONS },
       positions: rows, warnings };
   });
   overall.push('P&L is instantaneous; regression uses at most 500 common daily returns and options retain time to expiry. IV shifts are in volatility points.');
+  overall.push('BTC and ETH use QQQ (or an explicitly shocked Nasdaq-100 factor) for generic SPY shocks at the same percentage move. USD shocks use the requested USD factor, UUP for the built-in.');
   overall.push(`Weak beta fit means R² below ${MIN_BETA_R2} or fewer than ${MIN_BETA_OBSERVATIONS} common returns. Excluding weak positions is a sensitivity, including for option legs.`);
   return { equity, scenarios, warnings: overall };
 }

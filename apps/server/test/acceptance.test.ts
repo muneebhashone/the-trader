@@ -148,6 +148,14 @@ describe('Pro Day acceptance (mocked feeds)', () => {
     if (!res.oosBandIsDistribution) expect(res.warnings.join(' ')).toMatch(/not a distribution/);
     runId = r.json.manifest?.id ?? r.json.manifest;
     expect(runId).toBeTruthy();
+    const audit = await call('GET', `/api/research/trials?explain=1&runId=${runId}`);
+    expect(audit.status).toBe(200);
+    expect(audit.json.audit).toMatchObject({ runId, available: true, complete: true });
+    const ledger = await call('GET', '/api/research/trials?explain=1');
+    expect(ledger.status).toBe(200);
+    expect(ledger.json.datasets.flatMap((d: any) => d.priorRuns)).toContainEqual(
+      expect.objectContaining({ runId, strategy: 'donchian-breakout', configurations: expect.arrayContaining([expect.any(Object)]) }),
+    );
     const rp = await call('POST', `/api/lab-runs/${runId}/replay`);
     expect(rp.status).toBe(200);
     expect(rp.json.match ?? rp.json.verdict).toBeTruthy();
