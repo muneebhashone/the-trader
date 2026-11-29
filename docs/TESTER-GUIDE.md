@@ -1,0 +1,70 @@
+# Tester guide: a morning on the desk
+
+This is for a professional trader trying **the-trader** through Claude Code. Set aside about two hours. Everything runs on your own machine on free data. Every order is a **paper** order: it fills in the simulator against live market prices and cannot reach a broker.
+
+## 1. Set up (10 minutes)
+
+You need Node 24+, git and Claude Code.
+
+```bash
+git clone https://github.com/muneebhashone/the-trader.git
+cd the-trader
+npm install
+npm run dev                      # server on http://localhost:4317, app on http://localhost:5173
+```
+
+In a second terminal, in the repo:
+
+```bash
+node scripts/tester-setup.mjs    # creates a $200k paper account "Pro Day" holding a BTC options seagull
+```
+
+The scenario is deliberate. You inherit a book that breaks its own risk rules: a naked short put, with stops required and a 1% per-trade limit. Run `node scripts/tester-setup.mjs --clean` instead if you want an empty book.
+
+Then open Claude Code **in an empty folder** and install the plugin:
+
+```
+/plugin marketplace add muneebhashone/the-trader
+/plugin install the-trader@the-trader
+```
+
+Before this is merged into `main` (or to test a branch), load the plugin from your clone instead:
+
+```bash
+claude --plugin-dir /path/to/the-trader/plugin
+```
+
+Restart Claude Code. The session opens with a desk brief: book, rule breaches, feeds, desk calls and their track record.
+
+## 2. Your day
+
+Use the desk the way you would on a real morning, and push back where you'd push back on a junior.
+
+| Step | Ask | What it should do |
+|---|---|---|
+| Brief | `/premarket` | Book, overnight moves, macro board, positioning (CFTC, ETF flows), the event calendar with sources, and the desk's open calls. |
+| Risk | `/risk-officer` "what is my risk?" | VaR with the model chosen by backtest on your book, the options fully revalued, crisis replays (2008 → SVB), scenarios, and what to cut. |
+| Fix the breach | "the book breaks my rules, fix it" | `risk_hedge`: the cheapest fix inside the rules, the cost of closing the structure, and wings ranked by tail cut per dollar. Then a package preview. |
+| Options | `/options-desk` | The surface (smile, skew, term, RV vs IV), a structure for your view, the payoff and greeks, and one package ticket. |
+| Research | `/research-desk` "test X" | Pre-registered test, CPCV + Deflated Sharpe as the headline, trials counted against the desk's ledger, compared with buy-and-hold, and a replay hash. |
+| Execution | `/execution` | Order type and algo from size vs ADV, preview, place only on your confirmation, then TCA. |
+| Review | `/post-mortem` | P&L split into setup, cost, factor and luck; the desk's calibration; one change to make. |
+
+Ideas worth trying:
+- Ask for a number, then ask where it came from. Every tool result carries its source, its as-of time and anything unavailable.
+- Preview a structure that breaks the rules, and one that fixes them.
+- Give the research desk an idea you know is overfit.
+- Ask about something it cannot know, and see whether it says so.
+
+## 3. What it is not
+
+These are labelled in the tool, not hidden:
+
+- **Paper, not live.** Fills are simulated against live quotes. Execution quality on a real venue is not proven, and no real money is routed from a Claude session. A desk guard blocks it.
+- **Free data only.** Binance and Deribit are public; macro comes from FRED/BLS; positioning from CFTC (weekly, delayed by holidays); ETF flows from a public page; equities from Yahoo/TradingView (unofficial). Some sources block scripts; the tool says when it falls back to a dated copy.
+- **No historical option tape.** Stress uses DVOL or a realised-vol proxy for implied vol before it existed, and says which.
+- **The desk's track record is young.** Its calls are scored as they resolve, with too few so far to claim skill.
+
+## 4. Feedback
+
+Please score each area out of 10: **brief, risk, options, research, execution/safety, trust in the numbers**. For each, say what impressed you and what you would not trust, naming the tool or skill. The most useful feedback is a specific number you think is wrong, with how you checked it.
