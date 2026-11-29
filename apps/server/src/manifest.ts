@@ -15,14 +15,17 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import type { HistoryFeed } from '@trader/backtest';
 import { CODE_ROOT, DATA_DIR } from './paths.ts';
+import type { ResearchCostReport } from './research-costs.ts';
 
 export const RUNS_DIR = path.join(DATA_DIR, 'runs');
 const KEEP = 300;
+
 const CODE_DIRS = ['packages/engine/src', 'packages/backtest/src', 'packages/shared/src', 'strategies'];
 /** keys that change between identical runs (timings, ids) and must not enter the result hash */
 const VOLATILE = new Set(['id', 'elapsedMs', 'durationMs', 'ms', 'startedAt', 'finishedAt', 'createdAt']);
 
 export interface RunManifest {
+  costs?: ResearchCostReport;
   id: string;
   createdAt: string;
   mode: string;
@@ -140,7 +143,7 @@ export function dataFingerprint(job: any, sources?: unknown, feeds?: HistoryFeed
 
 /** Identity of the actual search, independent of ledger state and request time. */
 export function searchFingerprint(job: any, sources?: unknown, feeds?: HistoryFeed[]): string {
-  const { priorTrials, priorLoadedTrials, preRegistered, registrationPrior, ledgerContributorIds, excludedLedgerContributorIds, dataWarnings, strategyDir, candles, universe, force, ...settings } = job;
+  const { costs, priorTrials, priorLoadedTrials, preRegistered, registrationPrior, ledgerContributorIds, excludedLedgerContributorIds, dataWarnings, strategyDir, candles, universe, force, ...settings } = job;
   const strategyHash = job.strategyPath ? sha(fs.readFileSync(job.strategyPath)) : undefined;
   return sha(canonical({ dataHash: dataFingerprint(job, sources, feeds), settings, strategyHash }));
 }
@@ -161,6 +164,7 @@ export function recordRun(id: string, request: unknown, job: any, out: any, extr
     tf: job.tf,
     range: (bars as any[])?.length ? [(bars as any[])[0].time, (bars as any[]).at(-1).time] : null,
     request,
+    costs: job.costs,
     code: codeFingerprint(job.strategyPath),
     ...(job.strategyPath ? { strategyFile: { path: path.resolve(job.strategyPath), hash: sha(fs.readFileSync(job.strategyPath)) } } : {}),
     dataHash: sha(canonical(data)),
@@ -204,6 +208,7 @@ export function loadRun(id: string): { manifest: RunManifest; job: any } {
 }
 
 export interface ReplayReport {
+  costs?: ResearchCostReport;
   id: string;
   match: boolean;
   resultHash: { original: string; replay: string };
@@ -232,5 +237,5 @@ export function compareReplay(manifest: RunManifest, out: any): ReplayReport {
     : changed
       ? `Different result: the code changed since the run (${manifest.code.commit ?? '?'}${manifest.code.dirty ? '+dirty' : ''} → ${now.commit ?? '?'}${now.dirty ? '+dirty' : ''}). Check out the original commit to reproduce it.`
       : 'Different result on the same data and the same code: the run is not deterministic. That is a bug; please report it.';
-  return { id: manifest.id, match, resultHash: { original: manifest.resultHash, replay: h }, dataHash: manifest.dataHash, code: { original: manifest.code, now, changed }, verdict, diffs };
+  return { id: manifest.id, costs: manifest.costs, match, resultHash: { original: manifest.resultHash, replay: h }, dataHash: manifest.dataHash, code: { original: manifest.code, now, changed }, verdict, diffs };
 }

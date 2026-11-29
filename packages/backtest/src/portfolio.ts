@@ -13,7 +13,7 @@
  *   - Equity is marked from the last real quote of every holding (stale marks are not refreshed).
  */
 import { Broker, DEFAULT_SETTINGS, OrderError } from '@trader/engine';
-import { type Account, type Candle, type Instrument, type Quote, barPath, nextFunding, resolveInstrument, tfSeconds } from '@trader/shared';
+import { type Account, type Candle, type Instrument, type Quote, barPath, nextFunding, replaySpread, resolveInstrument, tfSeconds } from '@trader/shared';
 import { computeMetrics, liquidityModel } from './engine.ts';
 import { seriesView } from './series.ts';
 import type { BacktestConfig, BacktestMetrics, BacktestTrade, EquityPoint, Indicators, ParamSpec, Params } from './types.ts';
@@ -221,6 +221,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     settings: {
       ...DEFAULT_SETTINGS,
       slippage: cfg.slippage,
+      calibration: opts.config?.calibration,
       limitFill: cfg.limitFill,
       swaps: cfg.financing,
       impact: { ...DEFAULT_SETTINGS.impact!, enabled: cfg.impact },
@@ -234,6 +235,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     { account },
     {
       costMultiplier: cfg.costMultiplier,
+      replayBooks: opts.config?.publicBooks,
       instrument: (s) => insts.get(s) ?? resolveInstrument(s),
       rng: () => 0.5,
       idGen: (p) => `${p}${++seq}`,
@@ -370,6 +372,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
       // never ask for more than free margin allows (leave room for the fee)
       const maxAdd = (broker.summary().freeMargin * levFor(inst) * 0.995) / (px * usd);
       if (Math.abs(d) > maxAdd) d = Math.sign(d) * Math.floor(maxAdd / step + 1e-9) * step;
+      if (opts.config?.publicBooks?.[s]) d = Math.sign(d) * broker.affordableReplayMarketQty(s, d > 0 ? 'buy' : 'sell', Math.abs(d), levFor(inst));
     }
     d = Number(d.toFixed(12));
     if (Math.abs(d) < inst.minQty) return;
@@ -442,10 +445,9 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     if (anchor === undefined) return nextFunding(t);
     return anchor > t ? anchor - Math.floor((anchor - t - 1) / interval) * interval : anchor + (Math.floor((t - anchor) / interval) + 1) * interval;
   };
-  const spreadOf = (i: Instrument) => opts.config?.spread ?? i.defaultSpread;
   const tick = (s: string, price: number, time: number, kind: 'open' | 'path') => {
-    const sp = spreadOf(insts.get(s)!);
     const inst = insts.get(s)!;
+    const sp = replaySpread(price, inst.defaultSpread, opts.config?.spread, opts.config?.publicBooks?.[s]);
     const units = holdUnits.get(s);
     let next = holdNextFunding.get(s);
     if (units && next !== undefined) while (next <= time) {

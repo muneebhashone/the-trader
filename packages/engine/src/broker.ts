@@ -28,9 +28,13 @@ import {
   psxFeePkr,
   psxPriceBand,
   uid,
+  bookImpactBps,
+  lastMeasuredBookImpactBps,
 } from '@trader/shared';
 
 export interface BrokerOptions {
+  /** Frozen public depth curves, used only for replay execution. */
+  replayBooks?: Record<string, import('@trader/shared').BookCostCurve>;
   /** Replay execution cost stress; defaults to 1. */
   costMultiplier?: number;
   instrument: (symbol: string) => Instrument;
@@ -716,14 +720,18 @@ export class Broker {
    *  - otherwise: the real quoted bid/ask (or the bar-path price in replay)
    *  - 'off': the raw price; 'harsh': the real price plus one full spread (an explicit stress test, opt-in)
    */
-  private withSlippage(inst: Instrument, q: Quote, o: Order, price: number): number {
+  private withSlippage(inst: Instrument, q: Quote, o: Pick<Order, 'side' | 'qty' | 'filledQty' | 'algoId'>, price: number): number {
     const mode = this.account.settings.slippage;
     let px = price;
     const live = (q.kind ?? 'live') === 'live';
     const book = live ? this.opts.book?.(inst.symbol) : undefined;
     const fresh = book && Math.abs(Date.now() - book.time) < 5000;
     const imp = this.account.settings.impact;
-    if (!(book && fresh) && imp?.enabled && IMPACT_MARKETS.has(inst.market)) {
+    const mid = (q.bid + q.ask) / 2;
+    const replayBook = live ? undefined : this.opts.replayBooks?.[inst.symbol];
+    const depthImpact = replayBook && imp?.enabled ? bookImpactBps(replayBook, o.side, this.notionalUsd(inst, o.qty - o.filledQty, mid)) : null;
+    let historicalImpact = 0;
+    if (depthImpact === null && !(book && fresh) && imp?.enabled && IMPACT_MARKETS.has(inst.market)) {
       const liq = this.opts.liquidity?.(inst.symbol, q.time);
       // an algo child moves the price by the size of the whole metaorder so far (square-root law on
       // cumulative quantity), not just by its own slice — slicing spreads impact, it does not erase it
@@ -732,9 +740,14 @@ export class Broker {
       if (liq && liq.adv > 0 && liq.dailyVol > 0 && left > 0) {
         const frac = Math.min(0.5, imp.y * liq.dailyVol * Math.sqrt(left / liq.adv));
         // below 0.1 bp it is noise, not impact
-        if (frac >= 1e-5) px = o.side === 'buy' ? px * (1 + frac) : px * (1 - frac);
+        if (frac >= 1e-5) historicalImpact = frac;
       }
     }
+    if (replayBook && imp?.enabled) {
+      const bps = depthImpact ?? Math.max(historicalImpact * 10000, lastMeasuredBookImpactBps(replayBook, o.side));
+      px += (o.side === 'buy' ? 1 : -1) * mid * bps / 10000;
+    } else if (historicalImpact) px *= 1 + (o.side === 'buy' ? 1 : -1) * historicalImpact;
+
     if (mode === 'off') {
       // ideal fills: no spread walk, no harsh penalty — but size still moves a thin market
       const f0 = 10 ** inst.pricePrecision;
@@ -768,10 +781,31 @@ export class Broker {
     }
     const cal = this.account.settings.calibration?.[inst.market];
     if (cal && cal > 0) px = o.side === 'buy' ? px * (1 + cal / 1e4) : px * (1 - cal / 1e4);
-    const mid = (q.bid + q.ask) / 2;
     px = mid + (px - mid) * (this.opts.costMultiplier ?? 1);
     const f = 10 ** inst.pricePrecision;
     return o.side === 'buy' ? Math.ceil(px * f - 1e-9) / f : Math.floor(px * f + 1e-9) / f;
+  }
+
+  /** Auto-sized replay entries leave room for the same spread, impact and fees the fill will charge. */
+  affordableReplayMarketQty(symbol: string, side: 'buy' | 'sell', qty: number, leverage: number): number {
+    const q = this.quotes.get(symbol);
+    if (!this.opts.replayBooks?.[symbol] || !q || !Number.isFinite(qty) || qty <= 0) return qty;
+    const inst = this.inst(symbol);
+    const price = side === 'buy' ? q.ask : q.bid;
+    const free = this.summary().freeMargin;
+    const fits = (size: number) => {
+      const fill = this.withSlippage(inst, q, { side, qty: size, filledQty: 0 }, price);
+      return Math.max(this.notionalUsd(inst, size, price) / leverage,
+        this.notionalUsd(inst, size, fill) / leverage + this.fee(inst, side, size, fill, 'taker')) <= free;
+    };
+    if (fits(qty)) return qty;
+    let lower = 0, upper = Math.floor(qty / inst.qtyStep + 1e-9);
+    while (lower < upper) {
+      const mid = Math.ceil((lower + upper) / 2);
+      if (fits(mid * inst.qtyStep)) lower = mid;
+      else upper = mid - 1;
+    }
+    return roundQty(lower * inst.qtyStep, inst.qtyStep);
   }
 
   private increasingQty(symbol: string, side: 'buy' | 'sell', qty: number): number {

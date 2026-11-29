@@ -208,6 +208,27 @@ describe('trader-mcp tools', () => {
     await client.close();
   });
 
+  it('shows and refreshes research costs with venue provenance', async () => {
+    const data = { source: 'public-book snapshot', snapshot: { venue: 'deribit', asOf: 1_800_000_000, sampleCount: 2 } };
+    const symbol = 'BTC-25DEC26-70000-C';
+    const { f } = fakeServer({
+      'GET /api/research/costs': (_body, url) => {
+        expect(url.searchParams.get('symbol')).toBe(symbol);
+        return data;
+      },
+      'POST /api/research/costs': body => {
+        expect(body).toMatchObject({ symbol, venue: 'deribit' });
+        return data;
+      },
+    });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    expect((await call('research_costs', { symbol })).json.data).toEqual(data);
+    const result = await call('research_costs', { symbol, venue: 'deribit', refresh: true });
+    expect(result.json.provenance.endpoint).toBe('POST /api/research/costs');
+    expect(result.json.provenance.sources).toContain('deribit');
+    await client.close();
+  });
+
   it('forwards research optimisation filters without changing omitted defaults', async () => {
     const bodies: any[] = [];
     const { f } = fakeServer({ 'POST /api/backtest': body => { bodies.push(body); return { result: {} }; } });
