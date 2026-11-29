@@ -475,10 +475,11 @@ function DeskPanel() {
   const sc = x?.scorecard;
   const open = (x?.calls ?? []).filter((c: any) => c.status === 'open').slice(-8).reverse();
   return (
-    <Panel title="Desk calls" sub={sc ? `${sc.hits}/${sc.resolved} hits · Brier ${num(sc.brier, 3)} · expected ${num(sc.expectedHits, 1)} from the stated odds` : undefined}>
+    <Panel title="Desk calls" sub={sc && sc.resolved ? `${sc.hits}/${sc.resolved} hits · Brier ${num(sc.brier, 3)} · expected ${num(sc.expectedHits, 1)} from the stated odds` : undefined}>
       {d.busy && <Busy what="Scoring calls" />}
       {d.err && <Err e={d.err} />}
-      {sc && sc.resolved < 30 && <Note>Only {sc.resolved} resolved: too few to call it skill or its absence.</Note>}
+      {sc && sc.resolved === 0 && <Note>No calls resolved yet, so there is no track record to read.</Note>}
+      {sc && sc.resolved > 0 && sc.resolved < 30 && <Note>Only {sc.resolved} resolved: too few to call it skill or its absence.</Note>}
       {(x?.contradictions ?? []).map((c: any, i: number) => (
         <div key={i} className="warn mt-1 text-[11px]">
           Contradiction: “{c.claim}” ({c.view}) vs the board {c.board}
