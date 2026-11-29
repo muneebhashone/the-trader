@@ -1,7 +1,8 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { MACRO_SYMBOLS, macroSnapshot, staticMacroInstants, type MarketHub } from '@trader/data';
-import { compareFeeds, deadlineEnd, describeScoringFeed, deskContradictions, resolveInstrument, scoreCall, scorecard, type BoardPrint, type CallScore, type DeskCall, type DeskContradiction, type DeskView, type FeedCompare } from '@trader/shared';
+import { candleFeed, compareFeeds, deadlineEnd, describeScoringFeed, deskContradictions, resolveInstrument, scoreCall, scorecard, venueFailover, venueOf, type BoardPrint, type CallScore, type CandleFeed, type DeskCall, type DeskContradiction, type DeskView, type FeedCompare } from '@trader/shared';
 import { DESK_DIR, deskSourceNote } from './paths.ts';
 
 export const CALLS_FILE = path.join(DESK_DIR, 'calls.json');
@@ -18,9 +19,7 @@ function readJson<T>(file: string, fallback: T): T {
 export const loadCalls = (dir = DESK_DIR) => readJson<DeskCall[]>(path.join(dir, 'calls.json'), []);
 export const loadViews = (dir = DESK_DIR) => readJson<DeskView[]>(path.join(dir, 'views.json'), []);
 
-export type ScoredCall = DeskCall & { score: CallScore };
-/** Scored call plus the provider id of the candles. Null when the call was not re-fetched. */
-type ScoredLive = ScoredCall & { scoringSource: string | null };
+export type ScoredCall = Omit<DeskCall, 'scoringVenue'> & { scoringVenue?: string | null } & { score: CallScore; scoringFeed?: CandleFeed | null };
 
 /** Feed the macro board (or the instrument's TradingView symbol) uses for this name. */
 export function boardFeedFor(symbol: string): string | null {
@@ -32,45 +31,71 @@ export function boardFeedFor(symbol: string): string | null {
 }
 
 /** Score every call against real candles. Resolved calls keep their stored result (scores never change after the fact). */
-export async function scoreAll(hub: MarketHub, calls = loadCalls()): Promise<ScoredLive[]> {
+export async function scoreAll(hub: MarketHub, calls = loadCalls()): Promise<ScoredCall[]> {
   const now = Math.floor(Date.now() / 1000);
-  const out: ScoredLive[] = [];
+  const out: ScoredCall[] = [];
   for (const call of calls) {
     if (call.status && call.status !== 'open') {
-      out.push({ ...call, score: { status: call.status, resolvedAt: call.resolvedAt, resolution: call.resolution ?? '' }, scoringSource: null });
+      out.push({ ...call, score: { status: call.status, resolvedAt: call.resolvedAt, resolution: call.resolution ?? '' }, scoringFeed: null });
       continue;
     }
     const from = Math.floor(Date.parse(call.made) / 1000);
     const to = Math.min(now, deadlineEnd(call.deadline));
     const span = Math.max(1, Math.ceil((to - from) / 3600) + 2);
+    const touch = call.kind === 'touch';
+    const prefer = venueOf(call.scoringVenue);
     try {
-      const [hourly, daily] = await Promise.all([
-        call.kind === 'touch' ? hub.getCandles(call.symbol, '1h', { from, limit: span }) : Promise.resolve(null),
-        call.kind !== 'touch' ? hub.getCandles(call.symbol, '1d', { from: from - 86400, limit: Math.ceil(span / 24) + 3 }) : Promise.resolve(null),
-      ]);
-      const scoringSource = (call.kind === 'touch' ? hourly?.source : daily?.source) ?? null;
-      out.push({ ...call, score: scoreCall(call, { hourly: hourly?.candles ?? [], daily: daily?.candles ?? [] }, now), scoringSource });
+      const used = await hub.getCandles(call.symbol, touch ? '1h' : '1d', {
+        from: touch ? from : from - 86400, to, limit: touch ? span : Math.ceil(span / 24) + 3,
+        ...(prefer ? { prefer } : {}),
+      });
+      if (!used.candles.length) throw new Error('no candles in scoring window');
+      const feed = candleFeed(used, call.symbol);
+      if (prefer && feed && feed.venue !== prefer && !feed.failover) feed.failover = venueFailover(prefer, feed.venue, feed.source);
+      const score = scoreCall(call, touch ? { hourly: used.candles } : { daily: used.candles }, now);
+      if (feed?.failover) score.resolution += ` (${feed.failover})`;
+      const scoringVenue = call.scoringVenue ?? feed?.venue ?? undefined;
+      out.push({ ...call, scoringVenue, score, scoringFeed: feed });
     } catch (e) {
-      out.push({ ...call, score: { status: 'open', resolution: `no data: ${(e as Error).message}` }, scoringSource: null });
+      out.push({ ...call, score: { status: 'open', resolution: `no data: ${(e as Error).message}` }, scoringFeed: null });
     }
   }
   return out;
 }
 
-/** Persist newly resolved results into that desk's calls.json. Returns the ids that changed. */
-export function saveResolutions(scored: ScoredCall[], dir = DESK_DIR): number[] {
+/** Persist venue locks and, when requested, newly resolved outcomes for the same call. */
+export function saveResolutions(scored: ScoredCall[], dir = DESK_DIR, locksOnly = false): number[] {
   const file = path.join(dir, 'calls.json');
   const calls = readJson<DeskCall[]>(file, []);
   const changed: number[] = [];
   for (const c of calls) {
-    const s = scored.find((x) => x.id === c.id)?.score;
-    if (!s || s.status === 'open' || (c.status && c.status !== 'open')) continue;
-    c.status = s.status;
-    c.resolvedAt = s.resolvedAt;
-    c.resolution = s.resolution;
-    changed.push(c.id);
+    const scoredCall = scored.find(x => x.id === c.id && x.made === c.made && x.symbol === c.symbol);
+    if (!scoredCall) continue;
+    const { score, scoringVenue, scoringFeed } = scoredCall;
+    if (c.status && c.status !== 'open') continue;
+    // A concurrent scorer or the author may already have selected a reference.
+    if (c.scoringVenue && c.scoringVenue !== scoringVenue && scoringFeed) continue;
+    if (!c.scoringVenue && scoringVenue) {
+      c.scoringVenue = scoringVenue;
+      changed.push(c.id);
+    }
+    if (locksOnly || score.status === 'open') continue;
+    c.status = score.status;
+    c.resolvedAt = score.resolvedAt;
+    c.resolution = score.resolution;
+    if (scoringFeed) {
+      c.resolvedVenue = scoringFeed.venue;
+      c.resolvedFailover = scoringFeed.failover;
+    }
+    if (!changed.includes(c.id)) changed.push(c.id);
   }
-  if (changed.length) fs.writeFileSync(file, JSON.stringify(calls, null, 2) + '\n');
+  if (changed.length) {
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(calls, null, 2) + '\n', { flag: 'wx' });
+      fs.renameSync(temporary, file);
+    } finally { fs.rmSync(temporary, { force: true }); }
+  }
   return changed;
 }
 
@@ -89,7 +114,7 @@ async function loadBoard(hub: MarketHub): Promise<BoardPrint[]> {
         for (const r of m.rows) {
           if (r.last == null || !Number.isFinite(r.last)) continue;
           const asOf = r.ageSec != null ? new Date((m.time - r.ageSec) * 1000).toISOString() : new Date(m.time * 1000).toISOString();
-          out.push({ key: r.key, last: r.last, asOf, unit: r.unit, feed: `tradingview ${r.tv}` });
+          out.push({ key: r.key, last: r.last, asOf, unit: r.unit, feed: `tradingview ${r.tv}`, venue: r.venue });
         }
       }
     } catch { /* no board */ }
@@ -97,27 +122,40 @@ async function loadBoard(hub: MarketHub): Promise<BoardPrint[]> {
   }
   for (const q of hub.allQuotes()) {
     if (!Number.isFinite(q.last) || out.some((r) => r.key === q.symbol)) continue;
-    out.push({ key: q.symbol, last: q.last, asOf: Number.isFinite(q.time) ? new Date(q.time * 1000).toISOString() : null });
+    out.push({ key: q.symbol, last: q.last, asOf: Number.isFinite(q.time) ? new Date(q.time * 1000).toISOString() : null, feed: q.source, venue: q.venue ?? venueOf(q.source) });
   }
   return out;
 }
 
-function feedsFor(call: ScoredLive): FeedCompare {
+function feedsFor(call: ScoredCall, board: BoardPrint[]): FeedCompare {
   const stored = !!(call.status && call.status !== 'open');
-  const scoring = stored ? null : describeScoringFeed(call.scoringSource, call.symbol);
-  const failed = !stored && call.scoringSource == null && call.score.resolution.startsWith('no data');
-  return compareFeeds(scoring, boardFeedFor(call.symbol), { resolved: stored, failed });
+  const symbol = resolveInstrument(call.symbol).symbol;
+  const print = board.find(r => r.key.toUpperCase() === symbol);
+  const boardFeed = print?.feed ?? boardFeedFor(symbol);
+  const feed = call.scoringFeed;
+  const display = feed?.source === 'tradingview' ? `tradingview ${feed.venue ?? 'unknown venue'}` : describeScoringFeed(feed?.source, symbol);
+  return compareFeeds(display, boardFeed, {
+    resolved: stored, failed: !stored && !feed && call.score.resolution.startsWith('no data'),
+    scoringVenue: feed?.venue ?? call.resolvedVenue ?? null,
+    boardVenue: print?.venue ?? venueOf(boardFeed),
+  });
 }
 
 export async function deskSnapshot(hub: MarketHub, opts: { dir?: string; source?: string } = {}) {
   const dir = opts.dir ? path.resolve(opts.dir) : DESK_DIR;
   const source = opts.source || (opts.dir ? 'deskDir' : 'server');
   const [scored, board] = await Promise.all([scoreAll(hub, loadCalls(dir)), loadBoard(hub).catch(() => [] as BoardPrint[])]);
-  const calls = scored.map(({ scoringSource: _source, ...call }) => ({ ...call, feeds: feedsFor({ ...call, scoringSource: _source }) }));
+  const warnings: string[] = [];
+  try { saveResolutions(scored, dir, true); }
+  catch (e) { warnings.push(`Could not persist scoring venue locks: ${(e as Error).message}`); }
+  const calls = scored.map(call => {
+    const feeds = feedsFor(call, board);
+    return { ...call, scoringVenue: call.scoringVenue ?? null, boardVenue: feeds.boardVenue, feeds };
+  });
   const views = loadViews(dir);
-  const effective = calls.map((c) => ({ ...c, status: c.score.status }));
+  const effective = calls.map((c) => ({ ...c, scoringVenue: c.scoringVenue ?? undefined, status: c.score.status }));
   let contradictions: DeskContradiction[] = [];
   try { contradictions = deskContradictions({ views, calls: effective, board, events: staticMacroInstants(), zone: 'Asia/Karachi' }); }
   catch { /* a bad sentence must not take down the snapshot */ }
-  return { deskDir: dir, deskSource: source, deskNote: deskSourceNote(source), views, calls, scorecard: scorecard(effective), contradictions };
+  return { deskDir: dir, deskSource: source, deskNote: deskSourceNote(source), warnings, views, calls, scorecard: scorecard(effective), contradictions };
 }

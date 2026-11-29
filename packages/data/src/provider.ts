@@ -4,6 +4,8 @@ export interface CandleRange {
   from?: number; // unix seconds, inclusive
   to?: number; // unix seconds, inclusive
   limit: number;
+  prefer?: string;
+  onVenue?: (venue: string | null) => void;
 }
 
 export interface BookLevel {
@@ -32,6 +34,8 @@ export interface MarketDataProvider {
   canServe(inst: Instrument): boolean;
   /** ascending candles for a native timeframe */
   fetchCandles(inst: Instrument, tfSec: number, range: CandleRange): Promise<Candle[]>;
+  /** Whether this provider can explicitly request the reference venue. */
+  supportsVenue?(inst: Instrument, venue: string): boolean;
   /** latest quotes (batched REST snapshot) */
   fetchQuotes(insts: Instrument[]): Promise<Quote[]>;
   /** optional push streaming */

@@ -1,5 +1,6 @@
 import {
   type Candle,
+  type CandleFeed,
   type Instrument,
   type Market,
   type Quote,
@@ -7,8 +8,11 @@ import {
   CATALOG,
   pickBaseTf,
   resample,
+  providerVenue,
   resolveInstrument,
   tfSeconds,
+  venueFailover,
+  venueOf,
 } from '@trader/shared';
 import { BinanceProvider } from './binance.ts';
 import { BybitProvider, OkxTradfiProvider, OkxProvider } from './bybit-okx.ts';
@@ -66,6 +70,11 @@ export class MarketHub {
   private bookSubs = new Map<string, { listeners: Set<(b: OrderBook) => void>; stop: () => void }>();
   private lastBooks = new Map<string, OrderBook>();
   private binance: BinanceProvider;
+  /** Binance websocket, separate from REST health. A silent stream still serves REST bars. */
+  private binanceStream: 'live' | 'silent' | 'off' = 'off';
+  /** Next attempt to reopen a silent Binance stream. */
+  private streamRetryAt = 0;
+  private lastBinanceStreamAt = 0;
   /** real-time quotes and bars for forex, metals, stocks and commodities without API keys */
   readonly tv: TradingViewProvider | null;
   private tvDownSince = 0;
@@ -143,30 +152,44 @@ export class MarketHub {
     return [...list.filter((p) => this.healthy(p)), ...list.filter((p) => !this.healthy(p))];
   }
 
+  private candleAttempts(inst: Instrument, prefer?: string) {
+    const list = this.candidates(inst);
+    const normal = list.map(provider => ({ provider, venue: undefined as string | undefined }));
+    if (!prefer) return normal;
+    const matching = list.filter(p => p.supportsVenue?.(inst, prefer) || providerVenue(p.id, inst.symbol) === prefer);
+    const preferred = matching.sort((a, b) => Number(!!a.supportsVenue) - Number(!!b.supportsVenue))
+      .map(provider => ({ provider, venue: provider.supportsVenue ? prefer : undefined }));
+    return [...preferred, ...normal.filter(({ provider }) => !matching.includes(provider) || !!provider.supportsVenue)];
+  }
+
   providerFor(inst: Instrument): MarketDataProvider | undefined {
     return this.candidates(inst)[0];
   }
 
   // ------------------------------------------------------------ candles
 
-  async getCandles(symbol: string, tf: string, range: { from?: number; to?: number; limit?: number }): Promise<{ candles: Candle[]; source: string }> {
+  async getCandles(symbol: string, tf: string, range: { from?: number; to?: number; limit?: number; prefer?: string } = {}): Promise<{ candles: Candle[] } & CandleFeed> {
     const inst = resolveInstrument(symbol);
     const tfSec = tfSeconds(tf);
     const limit = Math.min(range.limit ?? 500, 20000);
+    const preferred = range.prefer ? venueOf(range.prefer) ?? providerVenue(range.prefer, inst.symbol) : null;
     let lastErr: unknown;
     // best incomplete answer so far (a provider that is up but hit a history/access limit)
-    let partial: { candles: Candle[]; source: string } | undefined;
+    let partial: ({ candles: Candle[] } & CandleFeed) | undefined;
+    let empty: ({ candles: Candle[] } & CandleFeed) | undefined;
     const finish = (raw: Candle[], base: number) => {
       const k = tfSec / base;
       if (base >= 86400 || k > 1) raw = raw.map((c) => ({ ...c, time: base >= 86400 ? bucketStart(c.time, 86400) : c.time }));
       const candles = k > 1 || base >= 86400 ? resample(raw, tfSec) : raw;
       return range.from !== undefined ? candles.slice(0, limit) : candles.slice(-limit);
     };
-    const done = (r: { candles: Candle[]; source: string }) => {
-      if (r.candles.length) this.opts.cache?.put(inst.symbol, tf, r.source, r.candles);
-      return r;
+    const done = (r: { candles: Candle[] } & CandleFeed) => {
+      if (r.source !== 'cache' && r.candles.length) this.opts.cache?.put(inst.symbol, tf, r.source, r.candles);
+      return preferred && r.venue !== preferred ? { ...r, failover: venueFailover(preferred, r.venue, r.source) } : r;
     };
-    for (const p of this.candidates(inst)) {
+    for (const { provider: p, venue: requestedVenue } of this.candleAttempts(inst, preferred ?? undefined)) {
+      let venue = providerVenue(p.id, inst.symbol);
+      const result = (candles: Candle[]) => ({ candles, source: p.id, venue, transport: p.id === 'tradingview' ? 'websocket' as const : 'rest' as const });
       const base = pickBaseTf(tfSec, p.nativeTfs);
       if (!base) continue;
       const k = tfSec / base;
@@ -175,6 +198,8 @@ export class MarketHub {
           from: range.from !== undefined ? bucketStart(range.from, tfSec) : undefined,
           to: range.to,
           limit: Math.min(limit * k + k, 50000),
+          ...(requestedVenue ? { prefer: requestedVenue } : {}),
+          ...(p.id === 'tradingview' ? { onVenue: (value: string | null) => { venue = value; } } : {}),
         });
         const candles = finish(raw, base);
         this.markOk(p);
@@ -183,17 +208,26 @@ export class MarketHub {
         // try: a backtest must never silently lose years because a keyed feed was preferred.
         const late = range.from !== undefined && candles.length > 0 && candles[0].time - range.from > Math.max(7 * 86400, 10 * tfSec);
         if (late) {
-          if (candles.length > (partial?.candles.length ?? 0)) partial = { candles, source: p.id };
+          if (candles.length > (partial?.candles.length ?? 0)) partial = result(candles);
           continue;
         }
         // a fallback that returns less than the partial answer we already have does not win
+        if (requestedVenue && venue !== requestedVenue && candles.length) {
+          // A TradingView substitute is a fallback. Give other preferred attempts a chance first.
+          if (candles.length > (partial?.candles.length ?? 0)) partial = result(candles);
+          continue;
+        }
+        if (preferred && !candles.length) {
+          empty ??= result(candles);
+          continue;
+        }
         if (partial && partial.candles.length > candles.length) return done(partial);
-        return done({ candles, source: p.id });
+        return done(result(candles));
       } catch (e) {
         lastErr = e;
         if (e instanceof ProviderError && e.partial) {
           const candles = finish(e.partial, base);
-          if (candles.length > (partial?.candles.length ?? 0)) partial = { candles, source: p.id };
+          if (candles.length > (partial?.candles.length ?? 0)) partial = result(candles);
           continue; // the provider is up; do not mark it down
         }
         this.markDown(p, e);
@@ -201,7 +235,8 @@ export class MarketHub {
     }
     if (partial) return done(partial);
     const cached = this.opts.cache?.get(inst.symbol, tf, { ...range, limit });
-    if (cached?.length) return { candles: cached, source: 'cache' };
+    if (cached?.length) return done({ candles: cached, source: 'cache', venue: null, transport: 'cache' });
+    if (empty) return done(empty);
     throw lastErr ?? new Error(`No data provider for ${symbol} ${tf}`);
   }
 
@@ -213,8 +248,12 @@ export class MarketHub {
   }
 
   private emitQuote(q: Quote) {
+    if (!q.venue && q.source) {
+      const venue = providerVenue(q.source, q.symbol);
+      if (venue) q.venue = venue;
+    }
     const prev = this.lastQuotes.get(q.symbol);
-    if (prev && q.prevClose === undefined) {
+    if (prev && prev.venue === q.venue && q.prevClose === undefined) {
       q.prevClose = prev.prevClose;
       if (q.prevClose) q.changePct = (q.last - q.prevClose) / q.prevClose;
     }
@@ -253,33 +292,45 @@ export class MarketHub {
     return [...this.wanted].map((s) => resolveInstrument(s)).filter((i) => !market || i.market === market);
   }
 
-  private restartCryptoStream() {
-    const crypto = this.wantedInsts('crypto');
-    if (this.healthy(this.binance)) {
-      this.cryptoStreamProvider = 'binance';
-      this.binance.streamQuotes(crypto, (q) => {
-        this.markOk(this.binance);
-        this.emitQuote(q);
-      });
-      // seed with a REST snapshot (also detects region blocks fast)
-      this.binance
-        .fetchQuotes(crypto)
-        .then((qs) => qs.forEach((q) => this.emitQuote(q)))
-        .catch((e) => {
-          this.markDown(this.binance, e, 5 * 60000);
-          this.cryptoStreamProvider = null;
-        });
-    } else {
-      this.binance.streamQuotes([], () => {});
-      this.cryptoStreamProvider = null;
-    }
+  private tagQuote(q: Quote, providerId: string, transport: 'stream' | 'rest'): Quote {
+    const venue = q.venue ?? providerVenue(providerId, q.symbol) ?? undefined;
+    const inst = resolveInstrument(q.symbol);
+    const fallback = inst.market === 'crypto' && this.binanceStream === 'silent' && providerId !== 'binance';
+    return { ...q, source: q.source ?? providerId, transport: q.transport ?? transport, ...(venue ? { venue } : {}), ...(fallback ? { failover: venueFailover('binance', venue ?? null, providerId) + ' (stream silent)' } : {}) };
   }
 
-  /**
-   * One TradingView stream for every wanted non-crypto instrument it can serve, even where a keyed feed ranks
-   * higher, so failover is instant. Ticks are only forwarded while TradingView is that instrument's top healthy
-   * provider (no mixing of sources on one chart).
-   */
+  private restartCryptoStream() {
+    const crypto = this.wantedInsts('crypto');
+    if (!crypto.length || !this.healthy(this.binance)) {
+      this.binance.streamQuotes([], () => {});
+      this.cryptoStreamProvider = null;
+      this.binanceStream = 'off';
+      return;
+    }
+    this.cryptoStreamProvider = 'binance';
+    this.lastBinanceStreamAt = Date.now();
+    this.binance.streamQuotes(crypto, (q) => {
+      this.lastBinanceStreamAt = Date.now();
+      this.binanceStream = 'live';
+      this.emitQuote(this.tagQuote(q, 'binance', 'stream'));
+    });
+    this.binance.fetchQuotes(crypto).then((qs) => {
+      if (!qs.length) return;
+      this.markOk(this.binance);
+      if (this.cryptoStreamProvider !== 'binance') return;
+      for (const q of qs) {
+        if (this.binanceStream !== 'live') this.emitQuote(this.tagQuote(q, 'binance', 'rest'));
+        else {
+          const live = this.lastQuotes.get(q.symbol);
+          if (live?.venue === 'binance' && q.prevClose) {
+            live.prevClose = q.prevClose;
+            live.changePct = (live.last - q.prevClose) / q.prevClose;
+          }
+        }
+      }
+    }).catch(e => this.markDown(this.binance, e, 5 * 60000));
+  }
+
   private restartTvStream() {
     if (!this.tv) return;
     const tv = this.tv;
@@ -287,7 +338,7 @@ export class MarketHub {
     tv.streamQuotes(insts, (q) => {
       this.markOk(tv);
       if (this.providerFor(resolveInstrument(q.symbol))?.id !== tv.id) return;
-      this.emitQuote(q);
+      this.emitQuote(this.tagQuote(q, 'tradingview', 'stream'));
     });
   }
 
@@ -300,7 +351,7 @@ export class MarketHub {
     try {
       const groups = new Map<MarketDataProvider, Instrument[]>();
       for (const inst of this.wantedInsts()) {
-        if (inst.market === 'crypto' && this.cryptoStreamProvider === 'binance' && this.healthy(this.binance)) continue;
+        if (inst.market === 'crypto' && this.cryptoStreamProvider === 'binance' && this.binanceStream !== 'silent' && (this.binanceStream === 'live' || this.healthy(this.binance))) continue;
         const p = this.candidates(inst).find((x) => x.id !== 'binance' || inst.market !== 'crypto') ?? this.providerFor(inst);
         if (!p) continue;
         if (p === this.tv && this.tv.isStreaming(inst.symbol) && !force) continue; // pushed by the stream
@@ -317,8 +368,8 @@ export class MarketHub {
             this.markOk(p);
             for (const q of qs) {
               const prev = this.lastQuotes.get(q.symbol);
-              if (prev && prev.bid === q.bid && prev.ask === q.ask && Date.now() - (this.lastQuoteAt.get(q.symbol) ?? 0) < 15000) continue;
-              this.emitQuote(q);
+              if (prev && prev.source === (q.source ?? p.id) && prev.bid === q.bid && prev.ask === q.ask && Date.now() - (this.lastQuoteAt.get(q.symbol) ?? 0) < 15000) continue;
+              this.emitQuote(this.tagQuote(q, p.id, 'rest'));
             }
           } catch (e) {
             this.markDown(p, e, 30000);
@@ -332,17 +383,17 @@ export class MarketHub {
 
   private watchdog() {
     this.tvWatchdog();
-    // if binance stream went silent for crypto, fail over to REST polling of the backups
-    const crypto = this.wantedInsts('crypto');
-    if (!crypto.length) return;
+    if (!this.wantedInsts('crypto').length) return;
+    const now = Date.now();
     if (this.cryptoStreamProvider === 'binance') {
-      const stale = crypto.every((i) => Date.now() - (this.lastQuoteAt.get(i.symbol) ?? 0) > 20000);
-      if (stale && !this.binance.wsConnected) {
-        this.markDown(this.binance, new Error('stream silent'), 5 * 60000);
+      // Socket status alone misses a connection that is open but no longer delivers quotes.
+      if (now - this.lastBinanceStreamAt > 20_000) {
+        this.binanceStream = 'silent';
         this.cryptoStreamProvider = null;
+        this.streamRetryAt = now + 5 * 60_000;
         this.binance.streamQuotes([], () => {});
       }
-    } else if (this.healthy(this.binance)) {
+    } else if (this.healthy(this.binance) && now >= this.streamRetryAt) {
       this.restartCryptoStream();
     }
   }
@@ -365,9 +416,10 @@ export class MarketHub {
     const crypto = this.wantedInsts('crypto');
     if (!crypto.length || this.cryptoStreamProvider !== 'binance') return;
     const qs = await this.binance.fetchQuotes(crypto);
+    if (qs.length) this.markOk(this.binance);
     for (const q of qs) {
       const prev = this.lastQuotes.get(q.symbol);
-      if (prev) {
+      if (prev?.venue === 'binance') {
         prev.prevClose = q.prevClose;
         prev.changePct = q.changePct;
       }
@@ -494,7 +546,7 @@ export class MarketHub {
   }
 
   status() {
-    const out: Record<string, { ok: boolean; lastError?: string; active: boolean }> = {};
+    const out: Record<string, { ok: boolean; lastError?: string; active: boolean; stream?: string; rest?: string; detail?: string }> = {};
     for (const [market, list] of Object.entries(this.providers)) {
       const active = list.find((p) => this.healthy(p))?.id;
       for (const p of list) {
@@ -504,11 +556,22 @@ export class MarketHub {
       void market;
     }
     const unavailable = this.unavailableInstruments();
+    const binanceHealth = this.health.get('binance');
+    const rest = binanceHealth?.ok === false ? 'down' : binanceHealth?.lastOk !== undefined ? 'up' : 'unknown';
+    const warnings: string[] = [];
+    const detail = rest === 'down' ? (this.binanceStream === 'live' ? 'REST down (stream live)' : 'venue down (REST unavailable)')
+      : this.binanceStream === 'silent' ? (rest === 'up' ? 'stream silent (REST bars still served)' : 'stream silent (REST unverified)') : undefined;
+    if (out.binance) Object.assign(out.binance, { stream: this.binanceStream, rest, ...(detail ? { detail } : {}) });
+    if (detail) warnings.push(`binance: ${detail}`);
+    const backups = this.binanceStream === 'silent' ? this.allQuotes().filter(q => q.failover && q.source && (Date.now() - (this.lastQuoteAt.get(q.symbol) ?? 0) < 20_000)) : [];
+    const streamFailover = backups.length ? { from: 'binance', quotes: backups.map(q => ({ symbol: q.symbol, venue: q.venue, source: q.source, transport: q.transport, failover: q.failover })) } : undefined;
     return {
       providers: out,
-      cryptoStream: this.cryptoStreamProvider,
+      cryptoStream: this.binanceStream === 'live' ? this.cryptoStreamProvider : null,
       binanceWs: this.binance.wsConnected,
       tradingview: this.tv?.status(),
+      ...(streamFailover ? { streamFailover } : {}),
+      ...(warnings.length ? { warnings } : {}),
       ...(unavailable.length ? { unavailable } : {}),
     };
   }

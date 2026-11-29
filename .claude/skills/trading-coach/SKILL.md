@@ -9,7 +9,7 @@ description: Be the user's personal trading coach inside The Trader simulator. U
 
 Say both paths in the first lines of the reply.
 
-- The server scores calls from `desk_snapshot.deskDir`. Write `calls.json`, `views.json`, `lessons.md`, `macro.md` and dossiers there.
+- The server scores calls from `desk_snapshot.deskDir`. Write `calls.json`, `views.json`, `lessons.md`, `macro.md` and dossiers there. Set `scoringVenue` when the call is tied to a known venue. Otherwise the first score records it. If scoring fails over, cite the actual venue and the original reference.
 - Reports stay in the project folder `bridge/desk/reports/`.
 - When the snapshot has no `deskDir`, resolve the folder in this order: `TRADER_ROOT`, otherwise `CLAUDE_PLUGIN_DATA`, otherwise this repo's coach desk only when the current working directory is this repo, otherwise `~/.the-trader`. Under that root, use `.claude/skills/trading-coach/desk` when it already contains `lessons.md` or `calls.json`; otherwise `<root>/bridge/desk`. Do not use this repo's coach desk from any other folder. `desk_snapshot.deskSource` names the root that was scored. When `TRADER_ROOT` and `CLAUDE_PLUGIN_DATA` name the same folder, `deskSource` is `TRADER_ROOT`. Fields, types, status values and how a call is scored: `schemas/desk.schema.json`.
 - If that path and `deskDir` differ, write calls and views to `deskDir` and say so.

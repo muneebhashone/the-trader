@@ -177,6 +177,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       from: req.query.from ? Number(req.query.from) : undefined,
       to: req.query.to ? Number(req.query.to) : undefined,
       limit: req.query.limit ? Number(req.query.limit) : 500,
+      prefer: typeof req.query.prefer === 'string' ? req.query.prefer : undefined,
     });
     return { symbol: resolveInstrument(symbol).symbol, tf, ...r };
   });

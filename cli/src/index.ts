@@ -594,7 +594,7 @@ ${r.next}`);
         for (const c of r.candles) console.log([c.time, new Date(c.time * 1000).toISOString(), c.open, c.high, c.low, c.close, c.volume].join(','));
         return;
       }
-      return out({ symbol, tf, source: r.source, count: r.candles.length, candles: r.candles });
+      return out({ symbol, tf, ...r, count: r.candles.length });
     }
 
     case 'indicators': {

@@ -6,6 +6,7 @@
  *  - stress replay: the book's P&L on the worst days actually observed
  */
 import type { Candle } from './types.ts';
+import { captureCandleSource, type CandleInput, type CandleSource } from './feeds.ts';
 import { correlation, quantile } from './quant.ts';
 import { fixedQuoteUsd, resolveInstrument } from './instruments.ts';
 import { type VarValidation, shortfall, validateVar } from './varbacktest.ts';
@@ -20,6 +21,7 @@ export interface RiskPosition {
 export interface PortfolioRisk {
   days: number;
   /** what one scenario step is: 'calendar day' (crypto only), 'trading day' (stocks / mixed: weekend steps span 3 calendar days) */
+  sources?: CandleSource[];
   horizon: 'calendar day' | 'trading day';
   from: number;
   to: number;
@@ -308,7 +310,7 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
 // ------------------------------------------------------------------ building a book from positions
 
 const USD_LIKE = new Set(['USD', 'USDT', 'USDC', 'FDUSD', 'BUSD']);
-type Fetch = (symbol: string, tf: string, range: { limit?: number }) => Promise<{ candles: Candle[] }>;
+type Fetch = (symbol: string, tf: string, range: { limit?: number }) => Promise<CandleInput>;
 
 /** USD value of one unit of `ccy` from the latest daily close (EURUSD, or 1 / USDJPY). */
 export async function usdPer(ccy: string, fetch: Fetch): Promise<number> {
@@ -327,29 +329,35 @@ export async function usdPer(ccy: string, fetch: Fetch): Promise<number> {
 }
 
 export async function bookRisk(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: Fetch, days = 500, options: OptionRiskLeg[] = [], volIndex: Record<string, Map<number, number>> = {}): Promise<PortfolioRisk> {
+  const sources: CandleSource[] = [];
+  const tracked: Fetch = async (symbol, tf, range) => {
+    const result = await fetch(symbol, tf, range);
+    captureCandleSource(sources, symbol, result);
+    return result;
+  };
   const history: Record<string, Candle[]> = {};
   const book: RiskPosition[] = [];
   for (const p of positions) {
     const inst = resolveInstrument(p.symbol);
-    const c = (await fetch(inst.symbol, '1d', { limit: days + 1 })).candles;
+    const c = (await tracked(inst.symbol, '1d', { limit: days + 1 })).candles;
     history[inst.symbol] = c;
     const px = c.at(-1)?.close ?? 0;
-    book.push({ symbol: inst.symbol, exposureUsd: p.qty * px * (await usdPer(inst.quote, fetch)) });
+    book.push({ symbol: inst.symbol, exposureUsd: p.qty * px * (await usdPer(inst.quote, tracked)) });
   }
   for (const x of extra) {
     const inst = resolveInstrument(x.symbol);
-    history[inst.symbol] ??= (await fetch(inst.symbol, '1d', { limit: days + 1 })).candles;
+    history[inst.symbol] ??= (await tracked(inst.symbol, '1d', { limit: days + 1 })).candles;
     const have = book.find((b) => b.symbol === inst.symbol);
     if (have) have.exposureUsd += x.exposureUsd;
     else book.push({ symbol: inst.symbol, exposureUsd: x.exposureUsd });
   }
   for (const l of options) {
     try {
-      history[l.underlying] ??= (await fetch(l.underlying, '1d', { limit: days + 1 })).candles;
+      history[l.underlying] ??= (await tracked(l.underlying, '1d', { limit: days + 1 })).candles;
     } catch {
       /* reported as "no daily history" */
     }
   }
-  return portfolioRisk(book, history, equity, options, volIndex);
+  return { ...portfolioRisk(book, history, equity, options, volIndex), sources };
 }
 

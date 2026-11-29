@@ -100,8 +100,12 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
         if ((k === 'missing' || k === 'unavailable') && Array.isArray(x)) for (const m of x) if (typeof m === 'string') unavailable.add(`${m}: no data${typeof (o.crisis as any)?.name === 'string' ? ` in ${(o.crisis as any).name}` : ''}`);
       }
       for (const [k, x] of Object.entries(o)) {
-        if ((k === 'source' || k === 'quoteSource' || k === 'provider') && typeof x === 'string' && x) sources.add(x);
-        else if (k === 'sources' && Array.isArray(x)) for (const s of x) typeof s === 'string' ? sources.add(s) : typeof (s as any)?.source === 'string' && sources.add((s as any).source);
+        if ((k === 'source' || k === 'quoteSource' || k === 'provider' || k === 'venue') && typeof x === 'string' && x) sources.add(x);
+        else if (k === 'failover' && typeof x === 'string' && x) warnings.add(x);
+        else if (k === 'sources' && Array.isArray(x)) {
+          for (const s of x) if (typeof s === 'string') sources.add(s);
+          visit(x, k, o, depth + 1);
+        }
         else if (k === 'sources' && x && typeof x === 'object') for (const s of Object.values(x)) typeof s === 'string' && sources.add(s);
         else if ((k === 'warning' || k === 'note' && key === 'warnings') && typeof x === 'string' && x) warnings.add(x);
         else if (k === 'warnings' && Array.isArray(x)) for (const w of x) typeof w === 'string' ? warnings.add(w) : typeof (w as any)?.message === 'string' && warnings.add((w as any).message);

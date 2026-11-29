@@ -35,6 +35,11 @@ export interface DeskCall {
   status?: CallStatus;
   resolvedAt?: string;
   resolution?: string;
+  /** Reference venue explicitly chosen when writing the call, or locked by its first scored candle series. */
+  scoringVenue?: string;
+  /** Actual venue used when the result was stored, including any failover. */
+  resolvedVenue?: string | null;
+  resolvedFailover?: string;
   /** what the coach learned when it resolved */
   lesson?: string;
 }
