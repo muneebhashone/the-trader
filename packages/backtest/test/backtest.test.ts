@@ -145,7 +145,31 @@ describe('quant stats', () => {
     const ci = bootstrapMeanCI(xs)!;
     expect(ci.lo).toBeLessThan(ci.mean);
     expect(ci.hi).toBeGreaterThan(ci.mean);
-    expect(monteCarloTrades([0.02, -0.01, 0.03, -0.02])).toEqual(monteCarloTrades([0.02, -0.01, 0.03, -0.02]));
+    const trades = Array.from({ length: 40 }, (_, i) => ({ pnl: i % 8 < 4 ? 20 : -10, equityAtOpen: 1000, initialRisk: 10 }));
+    const mc = monteCarloTrades(trades, 2);
+    expect(mc).toEqual(monteCarloTrades(trades, 2));
+    expect(mc).toMatchObject({ reliable: true, years: 2, blockLength: 4, riskFraction: 0.01 });
+    if (mc.reliable) {
+      expect(mc.maxDrawdown.p95).toBeGreaterThan(0);
+      expect(monteCarloTrades(trades, 1)).toMatchObject({ cagr: { p50: expect.closeTo((1 + mc.cagr.p50) ** 2 - 1, 3) } });
+    }
+  });
+
+  it('suppresses unstable trade-resampling percentiles on a 21-trade sample', () => {
+    const trades = Array.from({ length: 21 }, (_, i) => ({ pnl: i % 3 ? 550 : -200, equityAtOpen: 1000, initialRisk: 10 }));
+    const result = monteCarloTrades(trades, 0.3);
+    expect(result).toMatchObject({ reliable: false, trades: 21, note: expect.stringMatching(/too few trades for Monte Carlo/i) });
+    expect(result).not.toHaveProperty('cagr');
+    expect(result).not.toHaveProperty('probRuin');
+    expect(monteCarloTrades([...trades, ...trades], 0.1)).toMatchObject({ reliable: false, note: expect.stringMatching(/sample too short/i) });
+  });
+
+  it('caps a fixed sizing budget at the actual size of each sampled trade', () => {
+    const small = { pnl: 10, equityAtOpen: 1000, initialRisk: 5 };
+    const large = { pnl: 400, equityAtOpen: 1000, initialRisk: 100 };
+    const trades = [...Array(4).fill(small), ...Array(36).fill(large)];
+    const result = monteCarloTrades(trades, 2, 1, 0.5, () => 0);
+    expect(result).toMatchObject({ reliable: true, riskFraction: 0.1, cagr: { p50: expect.closeTo(1.01 ** 20 - 1, 8) } });
   });
 });
 
@@ -187,6 +211,19 @@ describe('execution timing', () => {
     const t = r.trades[0];
     expect(t.exitPrice).toBeCloseTo(95, 6);
     expect(t.grossPnl).toBeCloseTo(-200, 0);
+    expect(r.metrics.positionSizing).toMatchObject({
+      filledEntries: { stopRisk: 1, notional: 0, explicitQty: 0 },
+      defaultStopRiskFraction: 0.01, stopRiskFractionRange: [0.02, 0.02], notionalFractionRange: null,
+    });
+  });
+
+  it('the benchmark and a buy-and-hold strategy start from the same balance (both bought at the first open)', () => {
+    // the first traded bar opens at 100 and closes at 110: a benchmark priced from that close would start 10% behind
+    const c = flat(120, 100).map((b, i) => (i === 50 ? { ...b, open: 100, high: 111, low: 99, close: 110 } : i > 50 ? { ...b, open: 110, high: 110, low: 110, close: 110 } : b));
+    const r = runBacktest(c, buyAndHold, { ...base, config: { tradeFrom: 50 } });
+    const first = r.equity[0];
+    // the strategy pays fees and the half spread; otherwise the two marks are the same on the first bar
+    expect(Math.abs(first.equity - first.hold) / first.hold).toBeLessThan(0.01);
   });
 
   it('a costed buy-and-hold lands just under the raw price change', () => {
@@ -196,6 +233,10 @@ describe('execution timing', () => {
     expect(r.metrics.totalReturn).toBeLessThan(r.metrics.holdReturn + 1e-9);
     expect(1 + r.metrics.totalReturn).toBeGreaterThan((1 + r.metrics.holdReturn) * 0.99);
     expect(r.metrics.fees).toBeGreaterThan(0);
+    expect(r.metrics.positionSizing).toMatchObject({
+      filledEntries: { stopRisk: 0, notional: 1, explicitQty: 0 },
+      stopRiskFractionRange: null, notionalFractionRange: [1, 1],
+    });
   });
 
   it('flags bars where both stop and target were inside the bar', () => {

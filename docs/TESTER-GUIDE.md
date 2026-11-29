@@ -9,7 +9,6 @@ You need Node 24+, git and Claude Code.
 ```bash
 git clone https://github.com/muneebhashone/the-trader.git
 cd the-trader
-git checkout pro-desk            # until PR #6 is merged into main
 npm install
 npm run dev                      # server on http://localhost:4317, app on http://localhost:5173
 ```
@@ -29,13 +28,15 @@ Then open Claude Code **in an empty folder** and install the plugin:
 /plugin install the-trader@the-trader
 ```
 
-Before this is merged into `main` (or to test a branch), load the plugin from your clone instead:
+To test a branch instead of `main`, load the plugin from your clone:
 
 ```bash
 claude --plugin-dir /path/to/the-trader/plugin
 ```
 
 Restart Claude Code. The session opens with a desk brief: book, rule breaches, feeds, desk calls and their track record.
+
+The web app at http://localhost:5173 opens on the **Desk** screen: the same book, breach fixes, validated VaR, crisis replays, calendar and calls, read from the endpoints Claude uses. **Chart** in the top bar switches to the trading screen.
 
 ## 2. Your day
 
@@ -68,12 +69,13 @@ These are labelled in the tool, not hidden:
 
 ## Known issues (open, as of 2026-11-29)
 
-- **Venue per instrument:** the venue a desk call is scored on can fall over between Binance and Bybit, and a silent Binance stream shows as "silent" while its REST bars are still used. The venue is labelled in every result, but it is not yet locked per call.
-- **Options journal:** option packages appear in `journal_stats` (as packages with planned max loss as 1R) but not yet as rows in `journal_trades`, so the post-mortem has less to work with on an options-only day.
-- **`risk_hedge` searches one- and two-leg trades on the held expiry.** Three-leg restructures (for example rolling a short call down while buying a put) you build yourself and check with `exec_combo_preview`. Its quoted prices are the touch at that moment; the package preview re-prices at its own time.
-- **The trade-resampling Monte Carlo compounds resampled trades:** read its percentiles as noise on short samples. CPCV and the Deflated Sharpe are the headline for a reason.
-- **One-day VaR on a short-option book:** VaR is 1-day; for a book whose risk is at expiry, read it beside the max loss, the crisis replays (held and rolled) and the scenarios, as the risk-officer skill does.
-- **Large outputs:** some tools return long arrays (payoff curves, positioning tables).
+- **`risk_hedge` searches the held expiry only:** single legs, pairs, three-leg combinations and rolls of a short leg. Pass `minDelta` to keep only fixes that keep your view. Other expiries and calendars you build yourself and check with `exec_combo_preview`. Its prices are the touch at that moment; the package preview re-prices at its own time.
+- **Slow strategies are hard to judge.** A daily trend filter with ~20 trades leaves CPCV too few paths, so the verdict is usually inconclusive. The desk then adds two labelled supplementary tests (alpha against buy-and-hold at the same exposure, and a walk-forward fold bootstrap). Pass `preRegistered` to see the deflated Sharpe on your declared trial beside the desk-ledger headline.
+- **The trial ledger is shared across sessions on one install.** Every test you and earlier sessions ran on the same data counts against the deflated Sharpe; `research_trials` with `explain: true` lists them.
+- **Trade-resampling Monte Carlo is a diagnostic.** Percentiles are suppressed below 30 usable trades or three months of history.
+- **One-day VaR on a short-option book:** read it beside max loss, gap risk (±1–3 ATR), the crisis replays (held and rolled) and the scenarios, as the risk-officer skill does.
+- **Free-data gaps:** no historical option tape (stress uses DVOL or a realised-vol proxy and says which); OKX can be unreachable from some networks; the BLS calendar sometimes blocks scripts (FRED fills in).
+- **Large outputs:** option chains and bars can be long; payoff curves (`full: true`), research runs and scenarios (`full: true`) are summaries by default.
 
 ## 4. Feedback
 

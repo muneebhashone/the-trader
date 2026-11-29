@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { type Candle, type Instrument, resolveInstrument, tfSeconds } from '@trader/shared';
+import { candleFeed, type Candle, type CandleFeed, type CandleInput, type Instrument, resolveInstrument, tfSeconds } from '@trader/shared';
 import { runBacktest, type RunOptions } from './engine.ts';
 import { BUILTIN_STRATEGIES } from './strategies.ts';
 import { BUILTIN_PORTFOLIO_STRATEGIES } from './portfolio-strategies.ts';
@@ -9,7 +9,13 @@ import { isPortfolioStrategy, type PortfolioOptions, type PortfolioStrategy, run
 import type { Strategy } from './types.ts';
 import { loadPythonStrategy } from './python.ts';
 
-export type CandleFetcher = (symbol: string, tf: string, range: { from?: number; to?: number; limit?: number }) => Promise<{ candles: Candle[]; source: string }>;
+export type CandleFetcher = (symbol: string, tf: string, range: { from?: number; to?: number; limit?: number; prefer?: string }) => Promise<CandleInput & { source: string }>;
+
+export interface HistoryFeed extends CandleFeed {
+  symbol: string;
+  from: number;
+  to: number;
+}
 
 /** Load user-supplied OHLCV data without sorting or silently repairing it. */
 export function loadCsv(file: string, tf: string): { candles: Candle[]; source: string; warnings: string[] } {
@@ -52,32 +58,51 @@ export async function loadStrategyAssets(fetch: CandleFetcher, strategy: Strateg
  * Fetch a long history by paging forward from `from` (providers cap one request at ~20k bars).
  * Without `from`, fetches the most recent `limit` bars.
  */
-export async function loadHistory(fetch: CandleFetcher, symbol: string, tf: string, opts: { from?: number; to?: number; limit?: number } = {}): Promise<{ candles: Candle[]; sources: string[]; warnings: string[] }> {
+export async function loadHistory(fetch: CandleFetcher, symbol: string, tf: string, opts: { from?: number; to?: number; limit?: number; prefer?: string } = {}): Promise<{ candles: Candle[]; sources: string[]; feeds: HistoryFeed[]; warnings: string[] }> {
   const tfSec = tfSeconds(tf);
-  const sources = new Set<string>();
-  const warnings: string[] = [];
+  const feeds: HistoryFeed[] = [];
+  const warnings = new Set<string>();
   const now = Math.floor(Date.now() / 1000);
   let incomplete = 0;
+  let prefer = opts.prefer;
   const closed = (cs: Candle[]) => [...cs].sort((a, b) => a.time - b.time).filter(c => { if (c.time + tfSec > now) { incomplete++; return false; } return true; });
-  const notices = () => incomplete ? [`Excluded ${incomplete} incomplete ${tf} bar(s) for ${symbol}; backtests use closed bars only.`] : warnings;
+  const capture = (r: CandleInput, used: Candle[]) => {
+    const feed = candleFeed(r, symbol);
+    if (!feed || !used.length) return;
+    prefer ??= feed.venue ?? undefined;
+    if (feed.failover) warnings.add(`${symbol}: ${feed.failover}`);
+    const segment = { ...feed, symbol, from: used[0].time, to: used.at(-1)!.time };
+    const prior = feeds.at(-1);
+    if (prior && prior.source === segment.source && prior.venue === segment.venue && prior.transport === segment.transport && prior.failover === segment.failover) prior.to = segment.to;
+    else feeds.push(segment);
+  };
+  const finish = (candles: Candle[]) => {
+    if (incomplete) warnings.add(`Excluded ${incomplete} incomplete ${tf} bar(s) for ${symbol}; backtests use closed bars only.`);
+    const venues = new Set(feeds.map(f => f.venue));
+    if (venues.size > 1) warnings.add(`${symbol}: history uses multiple venues (${[...venues].map(v => v ?? 'unknown').join(', ')}).`);
+    return { candles, sources: [...new Set(feeds.map(f => f.venue && f.venue !== f.source ? `${f.source} (${f.venue})` : f.source))], feeds, warnings: [...warnings] };
+  };
+  const preference = () => prefer ? { prefer } : {};
   if (opts.from === undefined) {
-    const r = await fetch(symbol, tf, { to: opts.to, limit: opts.limit ?? 5000 });
-    sources.add(r.source);
-    return { candles: closed(r.candles), sources: [...sources], warnings: notices() };
+    const r = await fetch(symbol, tf, { to: opts.to, limit: opts.limit ?? 5000, ...preference() });
+    const candles = closed(r.candles);
+    capture(r, candles);
+    return finish(candles);
   }
-  const to = opts.to ?? Math.floor(Date.now() / 1000);
+  const to = opts.to ?? now;
   const out: Candle[] = [];
   let from = opts.from;
   for (let page = 0; page < 50 && from < to; page++) {
-    const r = await fetch(symbol, tf, { from, to, limit: 20000 });
-    sources.add(r.source);
-    const fresh = closed(r.candles).filter((c) => c.time >= from && c.time <= to && (!out.length || c.time > out[out.length - 1].time));
-    if (!fresh.length) break;
-    out.push(...fresh);
-    from = fresh[fresh.length - 1].time + tfSec;
+    const r = await fetch(symbol, tf, { from, to, limit: 20000, ...preference() });
+    const fresh = closed(r.candles).filter(c => c.time >= from && c.time <= to && (!out.length || c.time > out[out.length - 1].time));
+    const used = opts.limit ? fresh.slice(0, opts.limit - out.length) : fresh;
+    if (!used.length) break;
+    capture(r, used);
+    out.push(...used);
+    from = used.at(-1)!.time + tfSec;
     if (opts.limit && out.length >= opts.limit) break;
   }
-  return { candles: opts.limit ? out.slice(0, opts.limit) : out, sources: [...sources], warnings: notices() };
+  return finish(out);
 }
 
 export function isStrategy(x: unknown): x is Strategy {

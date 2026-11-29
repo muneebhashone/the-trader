@@ -65,4 +65,37 @@ describe('desk snapshot feeds and folder', () => {
     expect(serverCalls.find((c: { id: number }) => c.id === 42)).toBeUndefined();
     expect(serverCalls.find((c: { id: number }) => c.id === 1).status).toBe('open');
   });
+  it('locks the first venue, keeps it through failover, and reports the actual board venue', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-venue-lock-'));
+    const file = path.join(dir, 'calls.json');
+    const made = new Date(Date.now() - 2 * 86400e3).toISOString();
+    const deadline = new Date(Date.now() + 2 * 86400e3).toISOString().slice(0, 10);
+    fs.writeFileSync(file, JSON.stringify([{ id: 1, made, deadline, symbol: 'BTCUSDT', ref: 90, kind: 'close_at', level: 80, side: 'above', claim: 'Bitcoin holds', prob: 0.6, status: 'open' }]));
+    const seen: (string | undefined)[] = [];
+    let binanceUp = true, bybitUp = true;
+    const hub = {
+      allQuotes: () => [{ symbol: 'BTCUSDT', last: 101, source: 'binance', venue: 'binance', time: Date.now() / 1000 }],
+      getCandles: async (_s: string, _tf: string, range: { prefer?: string }) => {
+        seen.push(range.prefer);
+        const venue = range.prefer === 'bybit' && bybitUp ? 'bybit' : seen.length === 1 || !binanceUp ? 'bybit' : 'binance';
+        return { candles: [{ time: Math.floor(Date.now() / 86400e3) * 86400 - 86400, open: 100, high: 100, low: 100, close: 100, volume: 1 }], source: venue, venue, transport: 'rest' };
+      },
+    } as unknown as MarketHub;
+    const read = async () => (await deskSnapshot(hub, { dir })).calls[0];
+    try {
+      expect(await read()).toMatchObject({ scoringVenue: 'bybit', boardVenue: 'binance', scoringFeed: { venue: 'bybit' }, feeds: { mismatch: true } });
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))[0].scoringVenue).toBe('bybit');
+      expect((await read()).scoringFeed?.venue).toBe('bybit');
+      bybitUp = false;
+      const fallback = await read();
+      expect(fallback.scoringFeed).toMatchObject({ venue: 'binance', failover: 'failover from bybit to binance' });
+      expect(fallback.score.resolution).toContain('failover from bybit to binance');
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))[0].scoringVenue).toBe('bybit');
+      bybitUp = true;
+      binanceUp = false;
+      expect((await read()).scoringFeed?.venue).toBe('bybit');
+      expect(seen).toEqual([undefined, 'bybit', 'bybit', 'bybit']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
 });

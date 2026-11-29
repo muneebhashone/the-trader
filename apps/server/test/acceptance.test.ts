@@ -45,6 +45,9 @@ let alpacaOrderPosts = 0;
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init?: any) => {
   const url = String(input?.url ?? input);
+  if (url.includes('/api/v3/depth') && url.includes('ETHUSDT')) {
+    return Response.json({ lastUpdateId: 123, bids: [['1999', '100']], asks: [['2001', '100']] });
+  }
   if (url.includes('/api/v3/klines')) {
     const u = new URL(url);
     const step = TF[u.searchParams.get('interval') ?? '1d'] ?? DAY;
@@ -82,11 +85,28 @@ describe('Pro Day acceptance (mocked feeds)', () => {
   let accountId = '';
   let runId = '';
 
+  it('shows and refreshes the public cost ladder through the research API', async () => {
+    const empty = await call('GET', '/api/research/costs?symbol=ETHUSDT');
+    expect(empty.json.snapshot).toBeNull();
+    const fresh = await call('POST', '/api/research/costs', { symbol: 'ETHUSDT' });
+    expect(fresh.status).toBe(200);
+    expect(fresh.json).toMatchObject({
+      source: 'public-book snapshot', product: 'spot',
+      snapshot: { venue: 'binance', halfSpreadBps: 5, asOf: expect.any(Number), sampleCount: 1 },
+    });
+    const cached = await call('GET', '/api/research/costs?symbol=ETHUSDT');
+    expect(cached.json.snapshot).toEqual(fresh.json.snapshot);
+    expect((await call('GET', '/api/research/costs?symbol=ETHUSDT&venue=unknown')).status).toBe(400);
+  });
+
   it('opens an account; a trade without a stop is refused, one with a stop fills', async () => {
     const a = await call('POST', '/api/accounts', { name: 'Acceptance', mode: 'live', balance: 100_000 });
     expect(a.status).toBe(200);
     accountId = a.json.account?.id ?? a.json.accountId ?? a.json.id;
     expect(accountId).toBeTruthy();
+    const emptyRisk = await call('GET', `/api/risk?accountId=${accountId}`);
+    expect(emptyRisk.json).toMatchObject({ headline: null, headlineNote: expect.stringMatching(/no validated VaR/i),
+      volatility: { fractionOfGrossExposure: null, grossExposureUsd: 0 } });
     expect((await call('POST', `/api/accounts/${accountId}/activate`)).json.ok).toBe(true);
     const px = close(Math.floor(Date.now() / 1000 / DAY) - 1);
     (server.brokers as any).onLiveQuote({ symbol: 'BTCUSDT', bid: px - 1, ask: px + 1, last: px, time: Math.floor(Date.now() / 1000), source: 'test' });
@@ -104,6 +124,9 @@ describe('Pro Day acceptance (mocked feeds)', () => {
 
   it('book risk: VaR from history, validated by its own backtest', async () => {
     const r = await call('GET', `/api/risk?accountId=${accountId}`);
+    expect(r.json.volatility).toMatchObject({ denominator: expect.stringMatching(/gross USD exposure/i) });
+    expect(r.json.volatility.fractionOfGrossExposure).toBeCloseTo(r.json.volUsd / r.json.grossExposure);
+    expect(r.json.sources).toContainEqual(expect.objectContaining({ symbol: 'BTCUSDT', venue: 'binance', transport: 'rest' }));
     expect(r.status).toBe(200);
     expect(r.json.var95).toBeGreaterThan(0);
     expect(r.json.var99).toBeGreaterThanOrEqual(r.json.var95);
@@ -113,6 +136,7 @@ describe('Pro Day acceptance (mocked feeds)', () => {
 
   it('crisis stress replays the book through named windows', async () => {
     const r = await call('GET', `/api/stress?accountId=${accountId}`);
+    expect(r.json.sources).toContainEqual(expect.objectContaining({ symbol: 'BTCUSDT', venue: 'binance', transport: 'rest' }));
     expect(r.status).toBe(200);
     const covid = r.json.results.find((x: any) => (x.crisis?.id ?? x.id) === 'covid-2020');
     expect(covid).toBeDefined();
@@ -123,7 +147,7 @@ describe('Pro Day acceptance (mocked feeds)', () => {
     const r = await call('POST', '/api/backtest', { mode: 'cpcv', strategy: 'donchian-breakout', symbol: 'BTCUSDT', tf: '1d', from: Date.parse('2019-01-01') / 1000, groups: 6, testGroups: 2, maxTrials: 12, folds: 6, anchored: true });
     expect(r.status).toBe(200);
     const res = r.json.result?.cpcv ?? r.json.result ?? r.json;
-    expect(['likely-real', 'inconclusive', 'likely-overfit']).toContain(res.headline.verdict);
+    expect(['likely-real', 'inconclusive', 'likely-overfit', 'no-edge']).toContain(res.headline.verdict);
     expect(res.pathSharpes.length).toBeGreaterThanOrEqual(6);
     expect(res.walkForward).toHaveProperty('oosSharpe');
     expect(res.walkForward).toHaveProperty('efficiency');
@@ -141,6 +165,14 @@ describe('Pro Day acceptance (mocked feeds)', () => {
     if (!res.oosBandIsDistribution) expect(res.warnings.join(' ')).toMatch(/not a distribution/);
     runId = r.json.manifest?.id ?? r.json.manifest;
     expect(runId).toBeTruthy();
+    const audit = await call('GET', `/api/research/trials?explain=1&runId=${runId}`);
+    expect(audit.status).toBe(200);
+    expect(audit.json.audit).toMatchObject({ runId, available: true, complete: true });
+    const ledger = await call('GET', '/api/research/trials?explain=1');
+    expect(ledger.status).toBe(200);
+    expect(ledger.json.datasets.flatMap((d: any) => d.priorRuns)).toContainEqual(
+      expect.objectContaining({ runId, strategy: 'donchian-breakout', configurations: expect.arrayContaining([expect.any(Object)]) }),
+    );
     const rp = await call('POST', `/api/lab-runs/${runId}/replay`);
     expect(rp.status).toBe(200);
     expect(rp.json.match ?? rp.json.verdict).toBeTruthy();

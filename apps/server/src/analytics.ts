@@ -1,3 +1,4 @@
+import { captureCandleSource, type CandleInput, type CandleSource } from '@trader/shared';
 /**
  * Account analytics shared by the server routes and the CLI: transaction-cost analysis, benchmark-relative
  * performance, Fama–French attribution, tax lots and crisis stress tests. Pure maths lives in @trader/shared;
@@ -36,7 +37,7 @@ import * as repo from './repo.ts';
 import { readZip } from './zip.ts';
 import { DATA_DIR } from './paths.ts';
 
-export type CandleFetch = (symbol: string, tf: string, range: { from?: number; to?: number; limit?: number }) => Promise<{ candles: Candle[] }>;
+export type CandleFetch = (symbol: string, tf: string, range: { from?: number; to?: number; limit?: number; prefer?: string }) => Promise<CandleInput>;
 
 const DAY = 86400;
 const CACHE = path.join(DATA_DIR, 'cache');
@@ -196,11 +197,20 @@ export function accountTax(accountId: string, trades: Trade[], opts: { method?: 
 // ---------------------------------------------------------------- stress
 
 export async function positionsStress(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: CandleFetch, options: OptionRiskLeg[] = [], volIndex: Record<string, Map<number, number>> = {}, opts: { roll?: boolean } = {}) {
+  const sources: CandleSource[] = [];
+  const venueBySymbol = new Map<string, string>();
+  const tracked: CandleFetch = async (symbol, tf, range) => {
+    const prefer = venueBySymbol.get(symbol);
+    const result = await fetch(symbol, tf, { ...range, ...(prefer ? { prefer } : {}) });
+    captureCandleSource(sources, symbol, result);
+    if (result.venue && result.candles.length && !prefer) venueBySymbol.set(symbol, result.venue);
+    return result;
+  };
   const book: RiskPosition[] = [];
   for (const p of positions) {
     const inst = resolveInstrument(p.symbol);
-    const px = (await fetch(inst.symbol, '1d', { limit: 3 })).candles.at(-1)?.close ?? 0;
-    book.push({ symbol: inst.symbol, exposureUsd: p.qty * px * (await usdPer(inst.quote, fetch)) });
+    const px = (await tracked(inst.symbol, '1d', { limit: 3 })).candles.at(-1)?.close ?? 0;
+    book.push({ symbol: inst.symbol, exposureUsd: p.qty * px * (await usdPer(inst.quote, tracked)) });
   }
   for (const x of extra) {
     const sym = resolveInstrument(x.symbol).symbol;
@@ -208,7 +218,8 @@ export async function positionsStress(positions: { symbol: string; qty: number }
     if (have) have.exposureUsd += x.exposureUsd;
     else book.push({ symbol: sym, exposureUsd: x.exposureUsd });
   }
-  return bookStress(book, equity, fetch, undefined, options, volIndex, opts);
+  const result = await bookStress(book, equity, tracked, undefined, options, volIndex, opts);
+  return { ...result, sources: sources.sort((a, b) => a.symbol.localeCompare(b.symbol) || (a.from ?? 0) - (b.from ?? 0)) };
 }
 
 export { factorAttribution };

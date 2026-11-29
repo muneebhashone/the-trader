@@ -86,18 +86,32 @@ export function routeViolation(cmd) {
   return null;
 }
 
+// The MCP server writes pending.json under its own data root. The plugin sets TRADER_ROOT for the MCP server only,
+// so this hook may not see it: look in every root the MCP could be using, newest file first.
+function pendingFiles() {
+  const roots = [envRoot('TRADER_ROOT'), envRoot('CLAUDE_PLUGIN_DATA'), ROOT, findTraderRepo(process.cwd()), path.join(os.homedir(), '.the-trader')].filter(Boolean);
+  try {
+    const data = path.join(os.homedir(), '.claude', 'plugins', 'data');
+    for (const d of fs.readdirSync(data)) if (/trader/i.test(d)) roots.push(path.join(data, d));
+  } catch { /* no plugin data folder */ }
+  const files = [...new Set(roots.map((r) => path.join(r, 'bridge', 'desk', 'pending.json')))].filter((f) => fs.existsSync(f));
+  return files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+}
+
 if (/^mcp__.*trader.*__exec_place$/.test(name)) {
   if (process.env.TRADER_DESK_AUTOCONFIRM === '1') process.exit(0);
-  let summary = `token ${args.token}`;
-  try {
-    const pending = JSON.parse(fs.readFileSync(path.join(ROOT, 'bridge', 'desk', 'pending.json'), 'utf8'));
-    const p = pending.find((x) => x.token === args.token);
-    if (p) summary = `${p.summary} (paper account; preview expires in ${Math.max(0, Math.round(p.expiresAt - Date.now() / 1000))}s)`;
-    else summary = `token ${args.token}: no matching preview (expired or already used; the tool will refuse it)`;
-  } catch {
-    /* no pending file yet */
+  let found = null;
+  for (const f of pendingFiles()) {
+    try {
+      found = JSON.parse(fs.readFileSync(f, 'utf8')).find((x) => x.token === args.token) ?? null;
+    } catch { /* unreadable: try the next */ }
+    if (found) break;
   }
-  decide('ask', `Place paper order: ${summary}`);
+  const summary = found
+    ? `${found.summary} (paper account; preview expires in ${Math.max(0, Math.round(found.expiresAt - Date.now() / 1000))}s)`
+    : `token ${args.token} (the hook could not read its preview; the tool itself checks the token and refuses one that expired or was used)`;
+  // ask = the human approves in the permission prompt. Unattended (claude -p) nothing can answer it, so say so.
+  decide('ask', `AWAITING HUMAN CONFIRMATION - place paper order: ${summary}. Approve it in this prompt. In an unattended session (claude -p) nobody can approve, so the order is not placed and the token stays valid until it expires; to let previewed PAPER orders through without the prompt, start Claude Code with TRADER_DESK_AUTOCONFIRM=1.`);
 }
 
 if (name === 'Bash' || name === 'PowerShell') {

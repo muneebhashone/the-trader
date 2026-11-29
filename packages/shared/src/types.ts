@@ -31,6 +31,12 @@ export interface Quote {
   prevClose?: number;
   changePct?: number;
   source?: string;
+  /** Exchange or index the price belongs to. TradingView is a transport; `BINANCE:BTCUSDT` is venue binance. */
+  venue?: string;
+  /** How the price arrived. The venue is the price; stream and REST are transports. */
+  transport?: 'stream' | 'rest' | 'websocket';
+  /** Set when a silent stream failed over to another venue's quote. */
+  failover?: string;
   synthSpread?: boolean;
   /** feed lag in seconds when the source is not real-time (e.g. Yahoo CME futures ~600s) */
   delayedSec?: number;
@@ -283,6 +289,8 @@ export interface Trade {
   initialRisk?: number; // USD
   rMultiple?: number;
   equityAtOpen: number;
+  /** Largest entry notional observed at an opening or sizing fill, in USD. */
+  maxEntryNotionalUsd?: number;
   mae: number; // max adverse excursion (USD, <=0)
   mfe: number; // max favorable excursion (USD, >=0)
   flags: TradeFlag[];

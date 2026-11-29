@@ -75,7 +75,7 @@ export interface CotRow {
   reading?: string | null;
 }
 
-export type CotFreshnessStatus = 'current' | 'delayed-by-holiday' | 'stale';
+export type CotFreshnessStatus = 'current' | 'delayed-by-holiday' | 'stale' | 'unavailable';
 
 /** Whether the report date is the one that should be public by `now`. Computed at read time, not cached. */
 export interface CotFreshness {
@@ -457,10 +457,12 @@ const clock = (iso: string) => `${iso} 15:30 America/New_York`;
  * (its normal Friday has arrived, the delayed release has not).
  * `stale` — the Tuesday that should be public is still missing. A holiday does not excuse it.
  */
-export function cotFreshness(asOf: string | null, now: Date): CotFreshness {
+export function cotFreshness(asOf: string | null, now: Date, fetchError?: string | null): CotFreshness {
   const sch = cotSchedule(now);
   const asOfDay = asOf ? asOf.slice(0, 10) : '';
   const base = { expected: sch.expected.tuesday, releaseAt: new Date(sch.expected.at * 1000).toISOString() };
+  // the fetch failed: that is an outage, not an old report, and says so
+  if (!asOfDay && fetchError) return { ...base, status: 'unavailable', note: `CFTC fetch failed (${fetchError}); no report to date. The latest expected Tuesday is ${sch.expected.tuesday}, released ${clock(sch.expected.date)}.` };
   if (!asOfDay) {
     return { ...base, status: 'stale', note: `CFTC report date is missing. The latest expected Tuesday is ${sch.expected.tuesday}, released ${clock(sch.expected.date)}.` };
   }
@@ -689,8 +691,8 @@ export function partitionEdge(data: EdgeData, symbols: string[]): { relevantTo: 
 
 /** Attach freshness and the book split. Freshness uses `now`, so it is not part of the cached payload. */
 export function presentEdge(data: EdgeData, symbols: string[], now = new Date()) {
-  const cotFresh = cotFreshness(data.cot.asOf, now);
-  const tffFresh = cotFreshness(data.tff?.asOf ?? null, now);
+  const cotFresh = cotFreshness(data.cot.asOf, now, data.cot.error ?? null);
+  const tffFresh = cotFreshness(data.tff?.asOf ?? null, now, data.tff?.error ?? null);
   const cot = { ...data.cot, freshness: cotFresh };
   const tff = { asOf: data.tff?.asOf ?? null, rows: data.tff?.rows ?? [], error: data.tff?.error ?? null, freshness: tffFresh };
   const view = partitionEdge({ ...data, cot, tff }, symbols);

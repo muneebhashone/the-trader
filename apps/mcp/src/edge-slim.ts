@@ -60,6 +60,10 @@ export function slimEdgePayload(data: any): any {
       : withoutRows(data.psx, ['indices', 'stats']);
   }
 
+  // the relevant rows now sit in the top-level tables: keep only what `relevant` adds (its symbols), not a second copy
+  const copied = ['cot', 'tff', 'etfFlows', 'threshold', 'ftd', 'psx'];
+  out.relevant = Object.fromEntries(Object.entries(relevant).filter(([k]) => !copied.includes(k)));
+  out.relevant.note = 'the rows for these markets are in the top-level cot / tff / etfFlows / threshold / ftd / psx tables';
   out.other = {
     cot: counted(other.cot, (row) => row.label || row.key),
     tff: counted(other.tff, (row) => row.label || row.key),

@@ -69,6 +69,8 @@ export interface OptionFill {
   iv?: number;
   /** true when the account's rules were checked before this fill (fills before 2026-11-29 predate rules on options) */
   ruleChecked?: boolean;
+  /** Shared by all legs executed on the same package ticket. */
+  packageId?: string;
 }
 
 export interface OptionsState {
@@ -110,6 +112,27 @@ export interface OptionsBookOptions {
 }
 
 const EPS = 1e-9;
+
+/**
+ * Proposed option legs netted against the held ones, contract by contract, so a fix that buys back a held short
+ * shows as that leg gone (not as the short plus a long), and legs that net to zero drop out. Risk is linear in units,
+ * so the numbers do not change; only the book a reader sees does.
+ */
+export function netOptionLegs(held: OptionRiskLeg[], proposed: OptionRiskLeg[]) {
+  const base = (s: string) => s.replace(/ \(proposed\)$/, '');
+  const by = new Map<string, OptionRiskLeg & { heldUnits: number; proposedUnits: number }>();
+  for (const [l, kind] of [...held.map((l) => [l, 'held'] as const), ...proposed.map((l) => [l, 'proposed'] as const)]) {
+    const k = base(l.symbol);
+    const x = by.get(k) ?? { ...l, symbol: k, units: 0, heldUnits: 0, proposedUnits: 0 };
+    x.units += l.units;
+    if (kind === 'held') x.heldUnits += l.units;
+    else x.proposedUnits += l.units;
+    by.set(k, x);
+  }
+  const legs = [...by.values()].filter((l) => Math.abs(l.units) > 1e-9);
+  const changes = [...by.values()].filter((l) => Math.abs(l.proposedUnits) > 1e-9).map((l) => ({ symbol: l.symbol, held: l.heldUnits, proposed: l.proposedUnits, after: l.units, ...(Math.abs(l.units) < 1e-9 ? { closed: true } : {}) }));
+  return { legs: legs.map(({ heldUnits, proposedUnits, ...l }) => l as OptionRiskLeg), changes };
+}
 
 export interface ComboPreview {
   ok: boolean;
@@ -660,7 +683,7 @@ export class OptionsBook {
    * (premium paid + fees, net of any credit). Returns up to `top` fixes with the max loss, % of equity and greeks
    * change after each, or why none was found.
    */
-  hedgeToRule(underlying: string, contracts: OptionContract[], top = 3) {
+  hedgeToRule(underlying: string, contracts: OptionContract[], top = 3, opts: { minDelta?: number; maxDelta?: number } = {}) {
     const status = this.ruleStatus(underlying);
     if (!status) return { status: null, fixes: [], note: 'rules are off: nothing to fix against' };
     if (status.within) return { status, fixes: [], note: 'already within the rules' };
@@ -726,18 +749,88 @@ export class OptionsBook {
         const ms = [best[i].ms[0], best[j].ms[0]];
         pairs.push({ ms, st: score(ms) });
       }
+    // three legs from the 12 most improving single moves (a wing plus a roll of a short leg is three trades), each
+    // symbol once; with the pairs and singles this covers the restructures a PM reaches for on one expiry
+    const triples: typeof pairs = [];
+    const top12 = best.slice(0, 12);
+    for (let i = 0; i < top12.length; i++)
+      for (let j = i + 1; j < top12.length; j++)
+        for (let k = j + 1; k < top12.length; k++) {
+          const ms = [top12[i].ms[0], top12[j].ms[0], top12[k].ms[0]];
+          if (new Set(ms.map((m) => m.symbol)).size < 3) continue;
+          triples.push({ ms, st: score(ms) });
+        }
+    // rolls: buy back a short leg and sell another strike of the same type and size (alone the new short can look
+    // unbounded, so it never ranks as a single); each roll on its own and with each of the 8 best protective buys
+    const closeOf = (p: OptionPosition) => moves.find((m) => m.symbol === p.symbol && m.side === 'buy' && Math.abs(m.qty - Math.abs(p.qty)) < EPS);
+    const wingsPool = singles.filter((x) => x.ms[0].side === 'buy' && x.st?.maxLossUsd != null).sort((a, b) => (b.st!.maxLossUsd ?? -Infinity) - (a.st!.maxLossUsd ?? -Infinity)).slice(0, 8);
+    for (const h of held.filter((p) => p.qty < 0)) {
+      const back = closeOf(h);
+      if (!back) continue;
+      for (const m of moves) {
+        if (m.side !== 'sell' || m.symbol === h.symbol || m.contract.type !== h.contract.type || Math.abs(m.qty - Math.abs(h.qty)) > EPS) continue;
+        const roll = [back, m];
+        triples.push({ ms: roll, st: score(roll) });
+        for (const w of wingsPool) {
+          if (w.ms[0].symbol === back.symbol || w.ms[0].symbol === m.symbol) continue;
+          const ms = [...roll, w.ms[0]];
+          triples.push({ ms, st: score(ms) });
+        }
+      }
+    }
     // one entry per distinct set of legs (closing a leg and buying the same size on it are the same trade)
     const keyOf = (ms: Move[]) => ms.map((m) => `${m.side}:${m.qty}:${m.symbol}`).sort().join('|');
     const uniq = <T extends { ms: Move[] }>(xs: T[]) => {
       const seen = new Set<string>();
       return xs.filter((x) => (seen.has(keyOf(x.ms)) ? false : (seen.add(keyOf(x.ms)), true)));
     };
-    const ok = [...singles, ...pairs].filter((x) => x.st?.within);
+    const ok = [...singles, ...pairs, ...triples].filter((x) => x.st?.within);
+    // delta in units of the underlying (BSM at each leg's mark IV): a fix that flips its sign is a change of view
+    const nowT = this.broker.now();
+    const deltaOf = (ps: OptionPosition[]) =>
+      ps
+        .filter((p) => p.contract.underlying === underlying)
+        .reduce((a, p) => {
+          const q = this.market.quote(p.contract.symbol);
+          const S = this.spotFor(p.contract, q);
+          if (!S) return a;
+          const crypto = p.contract.style === 'crypto';
+          const r = crypto ? 0 : this.o.rate;
+          return a + p.qty * p.contract.multiplier * bsm({ S, K: p.contract.strike, T: yearsTo(p.contract.expiry, nowT), r, b: crypto ? 0 : r, sigma: q?.markIv ?? this.o.fallbackVol, type: p.contract.type }).delta;
+        }, 0);
+    const deltaBefore = deltaOf([...this.positions.values()]);
+    const withDelta = <T extends { legs: unknown[] }>(v: T, ms: Move[]) => {
+      const after = deltaOf(apply(ms));
+      const flips = Math.abs(deltaBefore) > 0.05 && Math.sign(after) !== Math.sign(deltaBefore) && Math.abs(after) > 0.05;
+      // keeping less than a quarter of the directional exposure is giving up the view, even without a sign flip
+      const removes = !flips && Math.abs(deltaBefore) > 0.05 && Math.abs(after) < 0.25 * Math.abs(deltaBefore);
+      const viewChange = flips ? `flips the book's delta from ${deltaBefore.toFixed(2)} to ${after.toFixed(2)}: a change of view, not a hedge` : removes ? `takes the book's delta from ${deltaBefore.toFixed(2)} to ${after.toFixed(2)}: it gives up the view (keeps under a quarter of it), not just the tail` : undefined;
+      const outside = (opts.minDelta !== undefined && after < opts.minDelta - 1e-9) || (opts.maxDelta !== undefined && after > opts.maxDelta + 1e-9);
+      return { ...v, deltaBefore, deltaAfter: after, ...(viewChange ? { viewChange } : {}), ...(outside ? { outsideDeltaBounds: true } : {}) };
+    };
+    // all in: the structure's max loss plus what closing held legs realises at the touch and every fee of the fix,
+    // so a fix that looks inside the limit on the structure alone is not generous by the cost of getting there
+    const eqNow = this.broker.summary().equity;
+    const allIn = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => {
+      let realised = 0;
+      for (const m of x.ms) {
+        const h = held.find((p) => p.symbol === m.symbol);
+        if (!h || (m.side === 'buy') === h.qty > 0) continue;
+        const closed = Math.min(m.qty, Math.abs(h.qty));
+        realised += Math.sign(h.qty) * closed * h.contract.multiplier * (m.price - h.avgPrice);
+      }
+      const fees = x.ms.reduce((a, m) => a + m.fee, 0);
+      const total = x.st!.maxLossUsd == null ? null : x.st!.maxLossUsd + realised - fees;
+      const pct = total == null || !(eqNow > 0) ? null : -total / eqNow;
+      return { allInMaxLossUsd: total, allInPctEquity: pct, realisedOnClosesUsd: realised, feesUsd: fees, ...(pct != null && pct > status.limitPct + 1e-9 ? { allInOverLimit: `all in (structure max loss ${(-(x.st!.maxLossUsd ?? 0)).toFixed(0)} + ${(-realised).toFixed(0)} realised on the legs closed + ${fees.toFixed(0)} fees) it is ${(pct * 100).toFixed(2)}% of equity, above the ${(status.limitPct * 100).toFixed(2)}% limit the rule checks on the structure` } : {}) };
+    };
+    const view = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => withDelta({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, maxLossFromMarkAfterUsd: x.st!.maxLossFromMarkUsd ?? null, pctEquityAfter: x.st!.pctEquity, ...allIn(x) }, x.ms);
     const fixes = uniq(ok)
-      .map((x) => ({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, maxLossFromMarkAfterUsd: x.st!.maxLossFromMarkUsd ?? null, pctEquityAfter: x.st!.pctEquity }))
-      .sort((a, b) => a.cashOutUsd - b.cashOutUsd || (b.maxLossAfterUsd ?? 0) - (a.maxLossAfterUsd ?? 0))
+      .map(view)
+      .filter((f: any) => !f.outsideDeltaBounds)
+      // fixes that keep the book's view first (a hedge), then the ones that flip its delta; each group by cash out
+      .sort((a, b) => Number(!!(a as any).viewChange) - Number(!!(b as any).viewChange) || Number(!!(a as any).allInOverLimit) - Number(!!(b as any).allInOverLimit) || a.cashOutUsd - b.cashOutUsd || (b.maxLossAfterUsd ?? 0) - (a.maxLossAfterUsd ?? 0))
       .slice(0, top);
-    const view = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => ({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, maxLossFromMarkAfterUsd: x.st!.maxLossFromMarkUsd ?? null, pctEquityAfter: x.st!.pctEquity });
     // closing every leg at the touch: always a fix, and the yardstick for the others
     const closeMoves = held.map((p) => moves.find((m) => m.symbol === p.symbol && m.qty === Number(Math.abs(p.qty).toFixed(8)) && m.side === (p.qty > 0 ? 'sell' : 'buy'))).filter((m): m is Move => !!m);
     const closeAll = closeMoves.length === held.length ? { legs: closeMoves.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(closeMoves) } : null;
@@ -753,28 +846,31 @@ export class OptionsBook {
     const shockBefore = atShock([...this.positions.values()]);
     const shockCut = (x: { ms: Move[] }) => atShock(apply(x.ms)) - shockBefore;
     const efficiency = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => shockCut(x) / Math.max(1, cash(x.ms));
-    const partial = uniq([...singles, ...pairs].filter((x) => x.st?.maxLossUsd != null && cut(x) > 0 && shockCut(x) > 0 && cash(x.ms) > 0));
+    const partial = uniq([...singles, ...pairs, ...triples].filter((x) => x.st?.maxLossUsd != null && cut(x) > 0 && shockCut(x) > 0));
     const tag = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => ({ ...view(x), lossCutUsd: cut(x), shockCutUsd: shockCut(x), shockCutPerUsd: efficiency(x) });
-    const closest = fixes.length ? [] : [...partial].sort((a, b) => efficiency(b) - efficiency(a)).slice(0, top).map(tag);
+    const inBounds = (f: { outsideDeltaBounds?: boolean }) => !f.outsideDeltaBounds;
+    const closest = fixes.length ? [] : [...partial].sort((a, b) => efficiency(b) - efficiency(a)).map(tag).filter(inBounds).slice(0, top);
     // the wings a PM reaches for first: buy a put below each short put (or a call above each short call), same size
     const shortLegs = held.filter((p) => p.qty < 0);
     const wings = uniq(
       singles.filter((x) => {
         const m = x.ms[0];
-        return m.side === 'buy' && x.st?.maxLossUsd != null && shortLegs.some((sh) => sh.contract.type === m.contract.type && Math.abs(m.qty - Math.abs(sh.qty)) < EPS && (m.contract.type === 'put' ? m.contract.strike < sh.contract.strike : m.contract.strike > sh.contract.strike));
+        return m.side === 'buy' && x.st?.maxLossUsd != null && cut(x) > 0 && shortLegs.some((sh) => sh.contract.type === m.contract.type && Math.abs(m.qty - Math.abs(sh.qty)) < EPS && (m.contract.type === 'put' ? m.contract.strike < sh.contract.strike : m.contract.strike > sh.contract.strike));
       }),
     )
       .sort((a, b) => efficiency(b) - efficiency(a))
-      .slice(0, top)
-      .map(tag);
+      .map(tag)
+      .filter(inBounds)
+      .slice(0, top);
     return {
       status,
       fixes,
       closeAll,
       ...(closest.length ? { closest } : {}),
       ...(wings.length ? { wings } : {}),
-      method: 'single legs and pairs on the given expiry at the touch, with fees; maxLossAfterUsd is on the same basis as the rules and exec_combo_preview (held legs at their fills, new legs at the touch), maxLossFromMarkAfterUsd from today’s marks; fixes ranked by cash out, partial fixes and wings by loss removed at −30% per dollar',
-      ...(fixes.length ? {} : { note: `no one- or two-leg trade on this expiry brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity: closeAll is the fix that fits${closest.length ? '; closest and wings are ranked by the loss they remove with the underlying 30% lower at expiry, per dollar spent (shockCutPerUsd), with max loss after shown too' : ''}` }),
+      method: 'single legs, pairs, three-leg combinations of the 12 most improving moves, and rolls of each short leg (alone and with a protective buy) on the given expiry at the touch, with fees; maxLossAfterUsd is on the same basis as the rules and exec_combo_preview (held legs at their fills, new legs at the touch), maxLossFromMarkAfterUsd from today’s marks; fixes ranked by cash out, partial fixes and wings by loss removed at −30% per dollar',
+      ...(opts.minDelta !== undefined || opts.maxDelta !== undefined ? { deltaBounds: { min: opts.minDelta ?? null, max: opts.maxDelta ?? null, note: 'fixes, closest and wings whose delta after falls outside these bounds are left out' } } : {}),
+      ...(fixes.length ? {} : opts.minDelta !== undefined || opts.maxDelta !== undefined ? { note: `no trade on this expiry both brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity and keeps delta inside your bounds: relax the bounds, add size on another expiry, or close (closeAll, which goes flat)` } : { note: `no one-, two- or three-leg trade on this expiry brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity: closeAll is the fix that fits${closest.length ? '; closest and wings are ranked by the loss they remove with the underlying 30% lower at expiry, per dollar spent (shockCutPerUsd), with max loss after shown too' : ''}` }),
     };
   }
 
@@ -846,12 +942,13 @@ export class OptionsBook {
     const ordered = [...p.legs].sort((a, b) => (a.side === b.side ? 0 : a.side === 'buy' ? -1 : 1));
     const orders: OptionOrder[] = [];
     const now = this.broker.now();
+    const packageId = this.o.idGen('op_');
     this.packageChecked = true;
     try {
       for (const l of ordered) {
         const c = parseOption(l.symbol)!;
         const o: OptionOrder = { id: this.o.idGen('oo_'), symbol: c.symbol, side: l.side, qty: l.qty, type: 'market', status: 'open', createdAt: now, updatedAt: now };
-        this.execute(o, c, l.price, 'trade', true);
+        this.execute(o, c, l.price, 'trade', true, packageId);
         orders.push(o);
       }
     } finally {
@@ -882,7 +979,7 @@ export class OptionsBook {
   /** set while a package already checked as a whole is filling: its legs skip the per-leg margin check */
   private packageChecked = false;
 
-  private execute(o: OptionOrder, c: OptionContract, price: number, kind: OptionFill['kind'], sync = false) {
+  private execute(o: OptionOrder, c: OptionContract, price: number, kind: OptionFill['kind'], sync = false, packageId?: string) {
     const now = this.broker.now();
     try {
       if (kind === 'trade' && !this.packageChecked) this.checkMargin(c, o.side, o.qty, price);
@@ -905,7 +1002,7 @@ export class OptionsBook {
     const q = this.market.quote(c.symbol);
     const mid = q?.bid != null && q?.ask != null && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : q?.mark ?? undefined;
     const spot = this.spotFor(c, q) ?? undefined;
-    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side: o.side, qty: o.qty, price, fee, realized, time: now, kind, ...(kind === 'trade' ? { mid: mid ?? undefined, spot, iv: q?.markIv ?? undefined, ruleChecked: true } : {}) });
+    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side: o.side, qty: o.qty, price, fee, realized, time: now, kind, packageId, ...(kind === 'trade' ? { mid: mid ?? undefined, spot, iv: q?.markIv ?? undefined, ruleChecked: true } : {}) });
     this.emit({ type: 'option_order', order: o });
   }
 

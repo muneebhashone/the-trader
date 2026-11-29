@@ -48,7 +48,7 @@ export function resolveRequestedDesk(query: { deskDir?: unknown; root?: unknown;
 export function deskSourceNote(source: string): string {
   switch (source) {
     case 'TRADER_ROOT':
-      return 'Scored the coach desk under TRADER_ROOT.';
+      return "Scored the coach desk under TRADER_ROOT. The plugin sets TRADER_ROOT for its own MCP server to the plugin's data folder (CLAUDE_PLUGIN_DATA), so it is not in your shell; the path is the one shown.";
     case 'CLAUDE_PLUGIN_DATA':
       return 'Scored the coach desk under CLAUDE_PLUGIN_DATA.';
     case 'repo':

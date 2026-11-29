@@ -7,14 +7,16 @@ const usd = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en
 const date = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
 
 /** One-line judgement of a single backtest, worst problem first. */
-export function backtestVerdict(r: BacktestResult): string {
+export function backtestVerdict(r: Pick<BacktestResult, 'metrics'>): string {
   const m = r.metrics;
-  if (m.trades < 30) return `Inconclusive: ${m.trades} trades is not a sample.`;
   if (m.totalReturn <= 0) return 'Loses money after costs.';
-  if (m.psr !== null && m.psr < 0.9) return `Profitable, but a ${pct(1 - m.psr, 0)} chance the true Sharpe is ≤ 0 — not distinguishable from luck yet.`;
-  if (m.totalReturn < m.holdReturn && m.maxDrawdown >= m.holdMaxDrawdown) return 'Profitable but worse than buy-and-hold on both return and drawdown.';
-  if (m.expectancyRCI && m.expectancyRCI.lo <= 0) return 'Profitable, but the 95% interval of expectancy includes zero.';
-  return 'Positive, statistically supported edge in this sample. Now run walk-forward to check it survives unseen data.';
+  const alpha = m.vsHold;
+  const relative = m.totalReturn <= m.holdReturn ? 'Beats cash, not the asset on total return.' : 'Beat buy-and-hold on total return.';
+  if (!alpha || !Number.isFinite(alpha.alphaT) || !Number.isFinite(alpha.alphaAnn)) return `${relative} Benchmark-adjusted alpha is unavailable. Edge is inconclusive.`;
+  const alphaText = `Buy-and-hold-adjusted annualized alpha ${pct(alpha.alphaAnn, 2)} (Newey–West t = ${num(alpha.alphaT, 2)}).`;
+  if (alpha.alphaAnn <= 0 || alpha.alphaT < 2) return `${relative} ${alphaText} Positive alpha is not established.`;
+  if (m.trades < 30) return `${relative} ${alphaText} Inconclusive with only ${m.trades} trades.`;
+  return `${relative} ${alphaText} There is statistically supported positive alpha in this full sample. Check whether it holds out of sample.`;
 }
 
 export function formatBacktest(r: BacktestResult): string {
@@ -36,11 +38,11 @@ export function formatBacktest(r: BacktestResult): string {
   L.push(`  Avg win/loss ${num(m.avgWinR)}R / ${num(m.avgLossR)}R   avg hold ${num(m.avgHoldBars, 1)} bars   worst losing streak ${m.longestLossStreak}`);
   L.push(`  Costs       fees ${usd(m.fees)}  financing ${usd(m.financing)}${m.rejectedOrders ? `   rejected orders ${m.rejectedOrders}` : ''}`);
   L.push(`  PSR         ${pct(m.psr, 0)} probability the true Sharpe is above 0`);
-  if (m.monteCarlo) {
+  if (m.monteCarlo?.reliable) {
     const mc = m.monteCarlo;
-    L.push(`  Monte Carlo (${mc.sims} reshuffles of the trades): return p5 ${pct(mc.finalReturn.p5)} / p50 ${pct(mc.finalReturn.p50)} / p95 ${pct(mc.finalReturn.p95)}`);
-    L.push(`              closed-trade max DD p50 ${pct(mc.maxDrawdown.p50)} / p95 ${pct(mc.maxDrawdown.p95)} · P(loss) ${pct(mc.probLoss, 0)} · P(DD ≥ ${pct(mc.ruinDrawdown, 0)}) ${pct(mc.probRuin, 0)}`);
-  }
+    L.push(`  Monte Carlo (${mc.sims} trade block resamples): CAGR p5 ${pct(mc.cagr.p5)} / p50 ${pct(mc.cagr.p50)} / p95 ${pct(mc.cagr.p95)}`);
+    L.push(`              closed-trade max DD p5 ${pct(mc.maxDrawdown.p5)} / p50 ${pct(mc.maxDrawdown.p50)} / p95 ${pct(mc.maxDrawdown.p95)} · P(loss) ${pct(mc.probLoss, 0)} · P(DD ≥ ${pct(mc.ruinDrawdown, 0)}) ${pct(mc.probRuin, 0)}`);
+  } else if (m.monteCarlo) L.push(`  ${m.monteCarlo.note}`);
   L.push('');
   L.push(`Verdict: ${backtestVerdict(r)}`);
   for (const w of r.warnings) L.push(`  ! ${w}`);

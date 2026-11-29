@@ -35,6 +35,15 @@ function series(n: number, drift: number, seed: number, start = 0): Candle[] {
   });
 }
 
+it('uses benchmark alpha for the plain backtest verdict even with a high cash PSR', async () => {
+  const { backtestVerdict } = await import('../src/index.ts');
+  const metrics = { totalReturn: 0.2, holdReturn: 0.3, trades: 150, psr: 0.99, vsHold: { alphaAnn: -0.001, alphaT: -0.01 } };
+  const verdict = () => backtestVerdict({ metrics } as Parameters<typeof backtestVerdict>[0]);
+  expect(verdict()).toMatch(/beats cash, not the asset.*-0.01.*positive alpha is not established/i);
+  metrics.vsHold = { alphaAnn: 0.02, alphaT: 2.5 };
+  expect(verdict()).toMatch(/statistically supported positive alpha.*full sample/i);
+});
+
 describe('point-in-time membership', () => {
   const csv = ['ticker,start_date,end_date', `AAA,${d(0)},${d(100)}`, `BBB,${d(0)},`, `CCC,${d(50)},`, `AAA,${d(150)},`, `DDD,${d(0)},${d(20)}`].join('\n');
   const m = parseMembershipCsv(csv, 'test');
@@ -191,6 +200,17 @@ describe('multiple-testing ledger', () => {
     expect(again.runOnlyDeflatedSharpe?.label).toMatch(/global ledger by design/);
     if (fresh.deflatedSharpe !== null && again.deflatedSharpe !== null) expect(again.deflatedSharpe).toBeLessThanOrEqual(fresh.deflatedSharpe);
     expect(again.verdict).toMatch(/all \d+ trials run on this data so far/);
+  });
+
+  it('bootstraps OOS Sharpe with whole fold blocks and labels insufficient folds', async () => {
+    const { foldSharpeBootstrap } = await import('../src/index.ts');
+    const blocks = [[0.01, 0.03], [-0.04, -0.02]];
+    const result = foldSharpeBootstrap(blocks, 252);
+    expect(result).toEqual(foldSharpeBootstrap(blocks, 252));
+    expect(result.sharpeCI?.low).toBeLessThan(0);
+    expect(result.sharpeCI?.high).toBeGreaterThan(0);
+    expect(result).toMatchObject({ folds: 2, warning: expect.stringContaining('fragile') });
+    expect(foldSharpeBootstrap([blocks[0]], 252).sharpeCI).toBeNull();
   });
 
   it('reports rolling and anchored fold setup including effective windows and search filters', () => {

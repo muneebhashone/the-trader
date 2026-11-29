@@ -177,6 +177,21 @@ export interface SpaResult {
   best: number;
 }
 
+/**
+ * Holm step-down adjusted p-values, returned in input order. Accepts p-values
+ * already adjusted within each hypothesis, for an additional family correction.
+ */
+export function holmAdjustedPValues(pValues: number[]): number[] {
+  const sorted = pValues.map((p, index) => ({ p, index })).sort((a, b) => a.p - b.p);
+  const adjusted = new Array<number>(sorted.length);
+  let previous = 0;
+  for (const [rank, { p, index }] of sorted.entries()) {
+    previous = Math.max(previous, Math.min(1, p * (sorted.length - rank)));
+    adjusted[index] = previous;
+  }
+  return adjusted;
+}
+
 /** Stationary-bootstrap indices (Politis & Romano): blocks of geometric length with mean `blockLen`, wrapping. */
 function stationaryIndices(T: number, blockLen: number, rnd: () => number): Int32Array {
   const idx = new Int32Array(T);
@@ -187,6 +202,38 @@ function stationaryIndices(T: number, blockLen: number, rnd: () => number): Int3
     idx[t] = cur;
   }
   return idx;
+}
+
+/**
+ * Paired daily stationary bootstrap for the OLS intercept against buy-and-hold.
+ * Refit beta in every draw and center the draw's alpha under the zero-alpha null.
+ */
+export function betaMatchedAlphaBootstrap(strategy: number[], hold: number[], blockLength: number, seed = 7, samples = 1999) {
+  const n = strategy.length;
+  if (hold.length !== n || !Number.isFinite(blockLength) || blockLength < 1 || n < Math.max(30, 2 * blockLength) ||
+      !strategy.every(Number.isFinite) || !hold.every(Number.isFinite)) return null;
+  const fit = (indices: Int32Array) => {
+    let x = 0, y = 0, xx = 0, xy = 0;
+    for (const i of indices) {
+      x += hold[i]; y += strategy[i]; xx += hold[i] ** 2; xy += hold[i] * strategy[i];
+    }
+    const variance = xx - x * x / n;
+    if (!(variance > 0)) return null;
+    const beta = (xy - x * y / n) / variance;
+    return { beta, dailyAlpha: (y - beta * x) / n };
+  };
+  const observed = fit(Int32Array.from({ length: n }, (_, i) => i));
+  if (!observed) return null;
+  const rnd = seededRng(seed);
+  let valid = 0, extreme = 0;
+  for (let i = 0; i < samples; i++) {
+    const draw = fit(stationaryIndices(n, blockLength, rnd));
+    if (!draw) continue;
+    valid++;
+    if (draw.dailyAlpha - observed.dailyAlpha >= observed.dailyAlpha) extreme++;
+  }
+  if (valid < samples * 0.9) return null;
+  return { ...observed, pValue: (extreme + 1) / (valid + 1), samples: valid };
 }
 
 /**

@@ -70,7 +70,7 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
                                 blocks is a test set, the train-best config is scored on it, and the pieces make
                                 k/N·C(N,k) full out-of-sample paths. Plus PBO (how often the in-sample winner is below
                                 median out of sample), Deflated Sharpe vs the trials ledger, MinBTL and Hansen's SPA,
-                                and one verdict: likely-real | inconclusive | likely-overfit.`;
+                                and one verdict: likely-real | inconclusive | likely-overfit | no-edge.`;
 
 type Flags = Record<string, string | boolean>;
 
@@ -181,9 +181,8 @@ async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Fla
   const limit = num(flags, 'limit') ?? (from === undefined ? 5000 : undefined);
   if (flags.data === true) throw new Error('--data requires a CSV file path');
   const own = typeof flags.data === 'string' ? loadCsv(flags.data, tf) : undefined;
-  const loaded = own ? { candles: own.candles.filter(c => (from === undefined || c.time >= from) && (to === undefined || c.time <= to)), sources: [own.source] } : await loadHistory(fetch, symbol, tf, { from, to, limit });
-  const { candles, sources } = loaded;
-  const warnings = own?.warnings ?? [];
+  const loaded = own ? { candles: own.candles.filter(c => (from === undefined || c.time >= from) && (to === undefined || c.time <= to)), sources: [own.source], feeds: [], warnings: own.warnings } : await loadHistory(fetch, symbol, tf, { from, to, limit });
+  const { candles, sources, feeds: candleFeeds, warnings } = loaded;
   if (candles.length < (own ? 2 : 50)) throw new Error(`only ${candles.length} ${tf} bars of ${symbol} available — try a longer range or a higher timeframe`);
   let magnifier: Candle[] | undefined;
   if (flags.magnify && flags.magnify !== true) {
@@ -206,7 +205,7 @@ async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Fla
     process.stderr.write(`tick replay: ${r.tape.length.toLocaleString()} print steps over ${r.days.length} day(s)\n`);
     ticks = r.tape;
   }
-  return { candles, sources, magnifier, ticks, warnings };
+  return { candles, sources, candleFeeds, magnifier, ticks, warnings };
 }
 
 function writeCsv(file: string, r: BacktestResult) {
@@ -239,7 +238,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const [name, symbol, tf] = strategyArgs(pos, flags);
       if (!name || !symbol) throw new Error('usage: backtest <STRATEGY> <SYMBOL> <tf>  (see `strategies`)');
       const strategy = await findStrategy(name, STRATEGY_DIR);
-      const { candles, sources, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
+      const { candles, sources, candleFeeds, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
       const inst = resolveInstrument(symbol);
       const params = parseSet(flags.set);
       const unknown = Object.keys(params).filter((k) => !(k in strategy.params));
@@ -253,7 +252,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       if (flags.csv && flags.csv !== true) writeCsv(String(flags.csv), r);
       const showTrades = num(flags, 'trades') ?? 0;
       return (
-        out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, audit, equity: flags.full ? r.equity : undefined, signals: undefined }, () => {
+        out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, candleFeeds, audit, equity: flags.full ? r.equity : undefined, signals: undefined }, () => {
           console.log(formatBacktest(r));
           console.log(`  data: ${sources.join(', ')}${fin.financing ? ` · financing: ${fin.financing.source}` : ''}${Object.keys(fin.fx).length ? ` · fx ${Object.keys(fin.fx).join(', ')}` : ''}`);
           if (audit) {
@@ -284,7 +283,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
         return portfolioCommand('portfolio-cpcv', pos, flags, fetch, out);
       }
       const strategy = await findStrategy(name, STRATEGY_DIR);
-      const { candles, sources, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
+      const { candles, sources, candleFeeds, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
       for (const warning of warnings) process.stderr.write(`${warning}\n`);
       const inst = resolveInstrument(symbol);
       const fixed = parseSet(flags.set);
@@ -323,14 +322,14 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
         const r = cpcv(candles, strategy, { ...opts, minTrades: num(flags, 'min-trades'), priorTrials: prior.stats, groups: num(flags, 'groups'), testGroups: num(flags, 'test'), purge: num(flags, 'purge'), embargo: num(flags, 'embargo') });
         recordTrials([inst.symbol], tf, strategy.name, 'cpcv', ...range, r.trialStats);
         process.stderr.write('\n');
-        return (out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, warnings: [...r.warnings, ...warnings] }, () => console.log(formatCpcv(r))), true);
+        return (out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, candleFeeds, warnings: [...r.warnings, ...warnings] }, () => console.log(formatCpcv(r))), true);
       }
       if (cmd === 'optimize') {
         const o = optimize(candles, strategy, { ...opts, priorTrials: prior.stats });
         recordTrials([inst.symbol], tf, strategy.name, 'optimize', ...range, o.trialStats);
         process.stderr.write('\n');
         return (
-          out({ ...o, source: sources.length === 1 ? sources[0] : undefined, sources, warnings, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, signals: undefined } : null, trials: o.trials.slice(0, num(flags, 'top') ?? 50) }, () => {
+          out({ ...o, source: sources.length === 1 ? sources[0] : undefined, sources, candleFeeds, warnings, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, signals: undefined } : null, trials: o.trials.slice(0, num(flags, 'top') ?? 50) }, () => {
             console.log(formatOptimize(o, num(flags, 'top') ?? 10));
             if (o.bestResult) console.log('\nBest set, full report:\n' + formatBacktest(o.bestResult));
           }),
@@ -340,7 +339,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const w = walkForward(candles, strategy, { ...opts, folds: num(flags, 'folds') ?? 5, oosFraction: num(flags, 'oos') ?? 0.25, anchored: !!flags.anchored });
       recordTrials([inst.symbol], tf, strategy.name, 'walkforward', ...range, w.trialStats);
       process.stderr.write('\n');
-      return (out({ ...w, source: sources.length === 1 ? sources[0] : undefined, sources, warnings }, () => console.log(formatWalkForward(w))), true);
+      return (out({ ...w, source: sources.length === 1 ? sources[0] : undefined, sources, candleFeeds, warnings }, () => console.log(formatWalkForward(w))), true);
     }
   }
   return false;
@@ -369,12 +368,12 @@ export function formatCpcv(r: CpcvResult): string {
     `  Selection          ${r.selectionRule.explanation}`,
     `  ${r.requestedConfig.label}: ${JSON.stringify(r.requestedConfig.params)} · Sharpe ${r.requestedConfig.metrics?.sharpe.toFixed(2) ?? 'n/a'} · trades ${r.requestedConfig.activity ?? 'n/a'}`,
     `  Effective counts   configEffectiveN ${r.configEffectiveN.toFixed(2)} (this run); ledgerEffectiveTrials ${r.ledgerEffectiveTrials ?? 'n/a'} (DSR/MinBTL across runs)`,
-    `  PBO                ${pct(r.pbo?.pbo)}${r.pbo ? `   degradation slope ${r.pbo.degradationSlope.toFixed(2)}   P(OOS loss) ${pct(r.pbo.probLoss)}   (${r.pbo.combinations} CSCV splits)` : ''}`,
-    `  Deflated Sharpe    ${pct(r.deflatedSharpe)}   best full-sample SR ${r.best?.sharpe.toFixed(2) ?? 'n/a'} vs luck ${r.luckSharpe.toFixed(2)} over ${r.cumulativeTrials} trials`,
-    r.runOnlyDeflatedSharpe ? `  This-run DSR       ${pct(r.runOnlyDeflatedSharpe.value)} (${r.runOnlyDeflatedSharpe.rawTrials} raw, ${r.runOnlyDeflatedSharpe.effectiveTrials} effective); headline uses global ledger` : '',
+    `  PBO                ${pct(r.pbo?.pbo)} [${h.pboAssessment.status}]${r.pbo ? `   degradation slope ${r.pbo.degradationSlope.toFixed(2)}   P(OOS loss) ${pct(r.pbo.probLoss)}   (${r.pbo.combinations} CSCV splits)` : ''}`,
+    `  Desk-ledger DSR    ${pct(h.deflation.deskLedger.value)} (${h.deflation.deskLedger.rawTrials} raw, ${h.deflation.deskLedger.effectiveTrials ?? 'n/a'} effective, ${h.deflation.inheritedTrials} inherited)`,
+    `  Run-only DSR       ${pct(h.deflation.runOnly.value)} (${h.deflation.runOnly.rawTrials} raw, ${h.deflation.runOnly.effectiveTrials ?? 'n/a'} effective), sensitivity only`,
     r.minBtl ? `  MinBTL             ${r.minBtl.years.toFixed(1)} years needed for ${r.minBtl.effectiveTrials} effective trials (${r.effectiveConfigs.toFixed(1)} independent of ${r.configs} configs), ${r.minBtl.haveYears.toFixed(1)} available ${r.minBtl.ok ? '✓' : '✗'}` : '  MinBTL             n/a (best Sharpe ≤ 0)',
     r.spa ? `  Hansen SPA         p = ${r.spa.pValue.toFixed(3)} (bounds ${r.spa.pLower.toFixed(3)}…${r.spa.pUpper.toFixed(3)}) for "some config beats cash"` : '',
-    r.vsHold ? `  vs buy & hold      hold Sharpe ${r.vsHold.holdSharpe.toFixed(2)}   best β ${r.vsHold.beta.toFixed(2)}${r.vsHold.alphaSpaPValue !== null ? `   SPA on alpha p = ${r.vsHold.alphaSpaPValue.toFixed(3)}` : ''}   ${r.vsHold.beats ? 'significant alpha ✓' : 'no significant alpha ✗'}` : '',
+    r.vsHold ? `  vs buy & hold      hold Sharpe ${r.vsHold.holdSharpe.toFixed(2)}   best β ${r.vsHold.beta.toFixed(2)}${r.vsHold.adjustedPValue !== null ? `   search-adjusted alpha SPA p = ${r.vsHold.adjustedPValue.toFixed(3)}` : ''}   ${r.vsHold.beats ? 'OOS and alpha hurdles cleared' : 'OOS and alpha hurdles not both cleared'}` : '',
     `  Most chosen        ${r.chosen.slice(0, 3).map((c) => `${JSON.stringify(c.params)} ×${c.times}`).join('  ')}`,
     '',
     `VERDICT: ${h.verdict.toUpperCase()}`,

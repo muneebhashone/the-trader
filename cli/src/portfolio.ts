@@ -4,6 +4,7 @@ import { formatCpcv } from './backtest.ts';
  */
 import {
   type CandleFetcher,
+  type HistoryFeed,
   type Objective,
   OBJECTIVES,
   type PortfolioResult,
@@ -74,12 +75,16 @@ async function loadUniverse(fetch: CandleFetcher, symbols: string[], tf: string,
   const data: Record<string, Candle[]> = {};
   const skipped: string[] = [];
   const sources = new Set<string>();
+  const candleFeeds: HistoryFeed[] = [];
+  const dataWarnings: string[] = [];
   await pool(symbols, 4, async (s) => {
     try {
       const r = await loadHistory(fetch, s, tf, { from, to, limit: from === undefined ? 3000 : undefined });
       if (r.candles.length < 30) throw new Error(`${r.candles.length} bars`);
       data[resolveInstrument(s).symbol] = r.candles;
       r.sources.forEach((x) => sources.add(x));
+      candleFeeds.push(...r.feeds);
+      dataWarnings.push(...r.warnings);
       if (!flags.json) process.stderr.write(`\r  loaded ${Object.keys(data).length}/${symbols.length}   `);
     } catch (e) {
       skipped.push(`${s} (${(e as Error).message.slice(0, 60)})`);
@@ -114,7 +119,7 @@ async function loadUniverse(fetch: CandleFetcher, symbols: string[], tf: string,
       const d = await dividendsFor(resolveInstrument(s), cs[0].time, cs[cs.length - 1].time + 86400);
       if (d.length) dividends[s] = d;
     });
-  return { data, fx, financing, dividends, skipped, sources: [...sources], notes };
+  return { data, fx, financing, dividends, skipped, sources: [...sources], candleFeeds, dataWarnings, notes };
 }
 
 function pct(v: number | null | undefined, d = 1) {
@@ -133,7 +138,8 @@ export function formatPortfolio(r: PortfolioResult): string {
     `  Max drawdown ${pct(m.maxDrawdown)}  longest underwater ${m.maxDrawdownBars} bars  avg gross exposure ${pct(r.equity.reduce((a, e) => a + e.exposure, 0) / Math.max(1, r.equity.length), 0)}`,
     `  Trades ${m.trades}  win ${pct(m.winRate, 0)}  fees ${m.fees.toFixed(2)}  financing ${m.financing.toFixed(2)}`,
   ];
-  if (m.monteCarlo) lines.push(`  Monte Carlo (trade order): closed-trade max DD p95 ${pct(m.monteCarlo.maxDrawdown.p95)}, P(loss) ${pct(m.monteCarlo.probLoss, 0)}`);
+  if (m.monteCarlo?.reliable) lines.push(`  Monte Carlo (trade blocks): CAGR p5 / p50 / p95 ${pct(m.monteCarlo.cagr.p5)} / ${pct(m.monteCarlo.cagr.p50)} / ${pct(m.monteCarlo.cagr.p95)}; closed-trade max DD p5 / p50 / p95 ${pct(m.monteCarlo.maxDrawdown.p5)} / ${pct(m.monteCarlo.maxDrawdown.p50)} / ${pct(m.monteCarlo.maxDrawdown.p95)}`);
+  else if (m.monteCarlo) lines.push(`  ${m.monteCarlo.note}`);
   if (r.survivorship) {
     lines.push('', `  Delisting sensitivity (retrospective; ${r.survivorship.affectedMemberDays} affected member-days):`, `    Names: ${r.survivorship.affectedNames.join(', ') || '(none)'}`, '    Assumption     CAGR       Sharpe    max DD');
     for (const s of r.survivorship.scenarios) lines.push(`    ${(s.assumption === 'last' ? 'last price' : s.assumption === 'haircut30' ? '-30%' : '-100%').padEnd(14)} ${pct(s.cagr).padStart(8)}  ${s.sharpe.toFixed(2).padStart(8)}  ${pct(s.maxDrawdown).padStart(8)}  (${s.affectedMemberDays} member-days; ${s.affectedNames.join(', ') || 'none'})`);
@@ -181,7 +187,7 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
       const pit = pitSpec ? await resolvePitUniverse(uni, ...window) : undefined;
       if (pit) process.stderr.write(`${pit.everMembers} tickers were S&P 500 members between ${flags.from} and ${new Date(window[1] * 1000).toISOString().slice(0, 10)}; loading ${pit.symbols.length}\n`);
       const symbols = pit ? pit.symbols : resolveUniverse(uni);
-      const { data, fx, financing, dividends, skipped, sources, notes } = await loadUniverse(fetch(), symbols, tf, flags);
+      const { data, fx, financing, dividends, skipped, sources, candleFeeds, dataWarnings, notes } = await loadUniverse(fetch(), symbols, tf, flags);
       const coverage = pit ? membershipCoverage(pit.mem, pit.symbols, data, ...window) : undefined;
       const slip = flags.slippage as 'off' | 'realistic' | 'harsh' | undefined;
       const base = {
@@ -196,6 +202,7 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
       };
       const header = () => {
         console.log(`data: ${sources.join(', ')}${Object.keys(fx).length ? ` · fx ${Object.keys(fx).join(', ')}` : ''}`);
+        for (const warning of dataWarnings) console.log(warning);
         if (skipped.length) console.log(`skipped: ${skipped.join('; ')}`);
         if (coverage) {
           console.log(`point-in-time: ${pit!.mem.source}`);
@@ -210,7 +217,7 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
         const r = pit ? runPortfolioBacktestWithSurvivorship(data, strategy, base) : runPortfolioBacktest(data, strategy, base);
         const audit = flags.audit ? portfolioLookaheadAudit(data, strategy, base) : undefined;
         return (
-          out({ ...r, equity: flags.full ? r.equity : undefined, weights: flags.full ? r.weights : r.weights.slice(-1), audit, skipped, coverage }, () => {
+          out({ ...r, equity: flags.full ? r.equity : undefined, weights: flags.full ? r.weights : r.weights.slice(-1), audit, skipped, coverage, sources, candleFeeds, dataWarnings }, () => {
             header();
             console.log(formatPortfolio(r));
             if (audit) {
@@ -242,14 +249,14 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
       if (cmd === 'portfolio-cpcv') {
         const r = cpcvPortfolio(data, strategy, { ...sopts, priorTrials: prior.stats, groups: num(flags, 'groups'), testGroups: num(flags, 'test'), purge: num(flags, 'purge'), embargo: num(flags, 'embargo') });
         recordTrials(syms, tf, strategy.name, 'cpcv', ...range, r.trialStats);
-        return (out(r, () => (header(), console.log(formatCpcv(r)))), true);
+        return (out({ ...r, sources, candleFeeds, dataWarnings }, () => (header(), console.log(formatCpcv(r)))), true);
       }
       if (cmd === 'portfolio-optimize') {
         const o = optimizePortfolio(data, strategy, { ...sopts, priorTrials: prior.stats });
         recordTrials(syms, tf, strategy.name, 'portfolio-optimize', ...range, o.trialStats);
         process.stderr.write('\n');
         return (
-          out({ ...o, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, weights: undefined } : null, trials: o.trials.slice(0, 30) }, () => {
+          out({ ...o, sources, candleFeeds, dataWarnings, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, weights: undefined } : null, trials: o.trials.slice(0, 30) }, () => {
             header();
             console.log(`Tested ${o.tested} of ${o.gridSize} sets by ${objective}. Luck Sharpe for this many tries: ${o.luckSharpe.toFixed(2)}.`);
             for (const t of o.trials.slice(0, num(flags, 'top') ?? 10)) console.log(`  ${JSON.stringify(t.params).padEnd(50)} sharpe ${t.sharpe.toFixed(2).padStart(6)}  ret ${pct(t.totalReturn).padStart(8)}  dd ${pct(t.maxDrawdown).padStart(6)}  trades ${t.trades}${t.valid ? '' : '  (filtered)'}`);
@@ -263,7 +270,7 @@ export async function portfolioCommand(cmd: string, pos: string[], flags: Flags,
       const w = walkForwardPortfolio(data, strategy, { ...sopts, folds: num(flags, 'folds') ?? 4, oosFraction: num(flags, 'oos') ?? 0.25, anchored: !!flags.anchored });
       recordTrials(syms, tf, strategy.name, 'portfolio-walkforward', ...range, w.trialStats);
       process.stderr.write('\n');
-      return (out(w, () => (header(), console.log(formatWalkForward(w)))), true);
+      return (out({ ...w, sources, candleFeeds, dataWarnings }, () => (header(), console.log(formatWalkForward(w)))), true);
     }
   }
   return false;

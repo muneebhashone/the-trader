@@ -19,14 +19,12 @@ import { HistoryTab } from './components/bottom/HistoryTab';
 import { JournalTab } from './components/bottom/JournalTab';
 import { StatsTab } from './components/bottom/StatsTab';
 import { AccountTab } from './components/bottom/AccountTab';
-import { LearnPanel } from './components/learn/LearnPanel';
 import { EdgeLibrary } from './components/edge/EdgeLibrary';
 import { BacktestPanel } from './components/backtest/BacktestPanel';
 import { OptionsPanel } from './components/options/OptionsPanel';
-import { CoachPanel } from './components/learn/CoachPanel';
-import { ensureGlossary } from './components/learn/Term';
 import { Icons } from './components/icons';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { DeskView } from './components/desk/DeskView';
 
 const TOOL_KEYS: Record<string, Tool> = { t: 'trend', h: 'hline', j: 'hray', v: 'vline', r: 'rect', c: 'channel', f: 'fib', l: 'long', s: 'short', x: 'text', m: 'measure' };
 const GAP = 6;
@@ -42,19 +40,15 @@ export function App() {
   const connected = useStore((s) => s.connected);
   const positions = useStore((s) => s.accounts[effectiveAccountId(s)]?.positions.length ?? 0);
   const orders = useStore((s) => s.accounts[effectiveAccountId(s)]?.orders.length ?? 0);
-  const unread = useStore((s) => s.coach.messages.filter((m) => !m.read).length);
   const edgeOpen = useStore((s) => s.edgeOpen);
   const backtestOpen = useStore((s) => s.backtestOpen);
   const optionsOpen = useStore((s) => s.optionsOpen);
+  const view = useStore((s) => s.view);
   const [search, setSearch] = useState<string | null>(null);
 
   useEffect(() => {
     pushWatch();
   }, [charts.map((c) => c.symbol).join(), layout]);
-
-  useEffect(() => {
-    ensureGlossary();
-  }, []);
 
   // hotkeys
   useEffect(() => {
@@ -123,6 +117,12 @@ export function App() {
       {!connected && ready && <Banner tone="down">Lost connection to the local server — reconnecting…</Banner>}
       {!ready && !connected && <Banner tone="warn">Connecting to the local server… (is `npm run dev` running?)</Banner>}
 
+      {view === 'desk' && (
+        <ErrorBoundary label="Desk">
+          <DeskView />
+        </ErrorBoundary>
+      )}
+      {view === 'chart' && (
       <div className="flex min-h-0 flex-1 px-1.5" style={{ gap: GAP }}>
         <DrawingToolbar />
 
@@ -198,32 +198,24 @@ export function App() {
                   [
                     ['trade', 'Trade'],
                     ['book', 'Book'],
-                    ['learn', 'Learn'],
-                    ['coach', 'Coach'],
                   ] as [RightTab, string][]
                 ).map(([k, label]) => (
                   <button key={k} className={`tab flex-1 ${rightTab === k ? 'active' : ''}`} onClick={() => setRight(k)}>
                     {label}
-                    {k === 'coach' && unread > 0 && (
-                      <span className="count num" style={{ background: 'var(--coach-soft)', color: 'var(--coach)' }}>
-                        {unread}
-                      </span>
-                    )}
                   </button>
                 ))}
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto">
                 <ErrorBoundary key={rightTab} label="Panel">
-                  {rightTab === 'trade' && <OrderPanel />}
+                  {rightTab !== 'book' && <OrderPanel />}
                   {rightTab === 'book' && <OrderBook />}
-                  {rightTab === 'learn' && <LearnPanel />}
-                  {rightTab === 'coach' && <CoachPanel />}
                 </ErrorBoundary>
               </div>
             </div>
           </div>
         )}
       </div>
+      )}
 
       <StatusBar />
       {search !== null && <SymbolSearch initial={search} onClose={() => setSearch(null)} />}

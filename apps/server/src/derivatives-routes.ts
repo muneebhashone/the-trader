@@ -3,15 +3,15 @@
  * months), a payoff calculator, and paper options trading on live accounts through the engine's OptionsBook.
  */
 import type { FastifyInstance } from 'fastify';
-import { deribitSettlement, estimatedNextDividend, futuresCurve, optionChain } from '@trader/data';
+import { cryptoDerivsSnapshot, deribitSettlement, estimatedNextDividend, futuresCurve, optionChain } from '@trader/data';
 import { OptionsBook, OrderError, type OptionsState } from '@trader/engine';
-import { type FuturesQuote, type OptionContract, type OptionQuote, buildSmile, parseLegs, parseOption, payoff, realizedVol, termSummary, volSurface } from '@trader/shared';
+import { candleFeed, type FuturesQuote, type OptionContract, type OptionQuote, buildSmile, parseLegs, parseOption, payoff, realizedVol, termSummary, volSurface } from '@trader/shared';
 import { chainPageAsked, pageChainQuotes, readChainPage } from './chain-page.ts';
 import type { MarketHub } from '@trader/data';
 import type { BrokerManager } from './brokers.ts';
 import type { Bus } from './bus.ts';
 import * as repo from './repo.ts';
-import { optionsJournal } from './options-journal.ts';
+import { archiveLegacyOptionFills, optionPackagesByRun } from './options-journal.ts';
 
 type Chain = Awaited<ReturnType<typeof optionChain>>;
 
@@ -24,20 +24,31 @@ export interface DerivativesDeps {
 
 const ymd = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
 
-/** Daily bars of the underlying. A failed read leaves the RV fields null and does not fail the chain. Crypto bars include weekends, so they annualise by 365. */
-async function realizedFor(hub: MarketHub, c: Chain, now: number) {
-  const term = termSummary(c.quotes, now, c.rate);
-  const underlying = c.quotes[0]?.contract.underlying || (c.source === 'deribit' ? `${c.root}USDT` : c.root);
-  const annualization = c.source === 'deribit' ? 365 : 252;
-  try {
-    const { candles, source } = await hub.getCandles(underlying, '1d', { limit: 90 });
-    return realizedVol({ candles, smiles: term, annualization, source });
-  } catch (e) {
-    return realizedVol({ candles: [], smiles: term, annualization, source: null, unavailable: (e as Error).message });
-  }
-}
-
 export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
+  // Chain and surface use the same underlying snapshot, including during concurrent requests.
+  const rvBars = new Map<string, { expires: number; venue?: string; result: ReturnType<MarketHub['getCandles']> }>();
+  const realizedFor = async (c: Chain, now: number) => {
+    const smiles = termSummary(c.quotes, now, c.rate);
+    const underlying = c.quotes[0]?.contract.underlying || (c.source === 'deribit' ? `${c.root}USDT` : c.root);
+    const annualization = c.source === 'deribit' ? 365 : 252;
+    let entry = rvBars.get(underlying);
+    if (!entry || Date.now() >= entry.expires) {
+      const venue = entry?.venue;
+      const result = d.hub.getCandles(underlying, '1d', { limit: 90, ...(venue ? { prefer: venue } : {}) });
+      entry = { expires: Date.now() + 60_000, venue, result };
+      if (rvBars.size >= 64 && !rvBars.has(underlying)) rvBars.delete(rvBars.keys().next().value!);
+      rvBars.set(underlying, entry);
+    }
+    try {
+      const result = await entry.result;
+      const feed = candleFeed(result, underlying);
+      if (result.candles.length) entry.venue ??= feed?.venue ?? undefined;
+      return { ...realizedVol({ candles: result.candles, smiles, annualization, source: result.source }), ...feed, underlying };
+    } catch (e) {
+      entry.expires = 0;
+      return { ...realizedVol({ candles: [], smiles, annualization, source: null, unavailable: (e as Error).message }), venue: null, transport: null, underlying };
+    }
+  };
   // ------------------------------------------------------------ market data caches
   const chains = new Map<string, { at: number; data?: Chain; loading?: Promise<Chain> }>();
   const ttl = (root: string) => (/^(BTC|ETH|SOL|XRP)$/.test(root) ? 30_000 : 90_000);
@@ -91,9 +102,11 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     if (hit) return hit;
     const broker = d.brokers.get(accountId);
     if (broker.account.mode !== 'live') throw new OrderError('Options trade on live (paper) accounts only — replay has no historical option chains.');
-    const state = repo.kvGet<OptionsState | null>(`options:${accountId}`, null) ?? {};
+    const state: Partial<OptionsState> = repo.kvGet<OptionsState | null>(`options:${accountId}`, null) ?? {};
+    archiveLegacyOptionFills(accountId, d.brokers.run(accountId), state.fills ?? []);
     const book = new OptionsBook(broker, { quote: quoteOf, spot: spotOf, settlementTwap: (c: OptionContract) => settlements.get(c.symbol), nextExDividend: (root: string) => dividends.get(root), settlement: (c: OptionContract) => (c.style === 'crypto' ? chains.get(c.root)?.data?.spot : undefined) ?? spotOf(c.underlying) }, state);
     book.on((e) => {
+      if (e.type === 'option_fill') repo.insertOptionJournalFill(accountId, d.brokers.run(accountId), e.fill);
       save(accountId);
       d.brokers.markDirty(accountId);
       d.bus.broadcast({ t: 'event', accountId, e: e.type === 'notice' ? e : { type: 'notice', level: 'info', message: describe(e) } });
@@ -132,6 +145,16 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
   const timer = setInterval(() => void tick().catch(() => {}), 15_000);
   app.addHook('onClose', async () => clearInterval(timer));
 
+  const journalMarks = (accountId: string) => {
+    const book = books.get(accountId);
+    if (!book) return undefined;
+    return [...book.positions.values()].map(p => {
+      const q = quoteOf(p.symbol);
+      const canMark = (q?.mark != null && q.mark >= 0) || (q?.bid != null && q.ask != null) || !!q?.underlyingPrice || !!q?.indexPrice || !!spotOf(p.contract.underlying);
+      return { symbol: p.symbol, qty: p.qty, mark: canMark ? book.mark(p.contract) : null };
+    });
+  };
+
   const bookView = (id: string) => {
     const book = bookFor(id);
     const positions = [...book.positions.values()].map((p) => {
@@ -150,7 +173,7 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     if (want === undefined) throw new OrderError(`no expiry ${req.query.expiry ?? ''} for ${c.root}`);
     const quotes = c.quotes.filter((q) => q.contract.expiry === want);
     const smile = buildSmile(c.quotes, want, now, c.rate);
-    const realized = await realizedFor(d.hub, c, now);
+    const realized = await realizedFor(c, now);
     const body = {
       root: c.root,
       source: c.source,
@@ -178,7 +201,33 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     const now = Date.now() / 1000;
     // Same term summary the chain returns, so ATM IV, 25Δ RR, 25Δ BF and the expected move agree.
     const term = termSummary(c.quotes, now, c.rate);
-    return { root: c.root, source: c.source, spot: c.spot, term, realized: await realizedFor(d.hub, c, now), ...volSurface(c.quotes, now, undefined, c.rate) };
+    const surface = volSurface(c.quotes, now, undefined, c.rate);
+    const warnings = surface.rows.flatMap(row => (row.qualityWarnings ?? []).map(w => `${ymd(row.expiry)}: ${w}`));
+    return { root: c.root, source: c.source, spot: c.spot, term, realized: await realizedFor(c, now), ...surface, warnings };
+  });
+  // one crypto-derivatives line for the brief: funding, DVOL percentile, perp OI, and option OI from the Deribit chain
+  const derivsCache = new Map<string, { at: number; data: unknown }>();
+  app.get('/api/crypto/derivs', async (req: any) => {
+    const root = String(req.query.root ?? 'BTC').toUpperCase().replace(/USDT?$/, '');
+    const hit = derivsCache.get(root);
+    if (hit && Date.now() - hit.at < 120_000) return hit.data;
+    const snap = await cryptoDerivsSnapshot(root);
+    let options: Record<string, unknown> | undefined;
+    try {
+      const c = await chain(root);
+      const qs = c.quotes.filter((q) => q.openInterest > 0);
+      const oi = (t: 'call' | 'put') => qs.filter((q) => q.contract.type === t).reduce((a, q) => a + q.openInterest, 0);
+      const byStrike = new Map<string, number>();
+      for (const q of qs) byStrike.set(`${q.contract.strike}${q.contract.type === 'call' ? 'C' : 'P'}`, (byStrike.get(`${q.contract.strike}${q.contract.type === 'call' ? 'C' : 'P'}`) ?? 0) + q.openInterest);
+      const top = [...byStrike.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => ({ strike: k, contracts: v }));
+      options = { venue: c.source, putCallOiRatio: oi('call') > 0 ? oi('put') / oi('call') : null, callOi: oi('call'), putOi: oi('put'), topStrikesByOi: top, expiriesCovered: new Set(c.quotes.map((q) => q.contract.expiry)).size, units: 'contracts (1 coin each on Deribit)', note: 'summed over the expiries loaded (the nearest 10), not the whole board' };
+      if (snap.perpOpenInterest && c.spot) snap.perpOpenInterest.usd = snap.perpOpenInterest.coins * c.spot;
+    } catch (e) {
+      snap.unavailable.push({ piece: 'options open interest deribit', error: (e as Error).message });
+    }
+    const data = { ...snap, ...(options ? { options } : {}), note: 'funding: per interval and annualised (simple, + = longs pay); DVOL percentile over the last year of daily closes; venues named per piece' };
+    derivsCache.set(root, { at: Date.now(), data });
+    return data;
   });
   app.get('/api/futures/curve', async (req: any) => ({ root: String(req.query.root ?? 'BTC').toUpperCase(), curve: await curve(String(req.query.root ?? 'BTC')) }));
   app.post('/api/options/payoff', async (req: any) => {
@@ -244,7 +293,8 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
       const c = await chain(root, true);
       const expiries = new Set(legs.map((p) => p.contract.expiry));
       const contracts = c.quotes.map((q) => q.contract).filter((k) => expiries.has(k.expiry));
-      out.push({ underlying: u, ...book.hedgeToRule(u, contracts, Number(req.query.top) || 3) });
+      const num = (x: unknown) => (x === undefined || x === '' ? undefined : Number(x));
+      out.push({ underlying: u, ...book.hedgeToRule(u, contracts, Number(req.query.top) || 3, { minDelta: num(req.query.minDelta), maxDelta: num(req.query.maxDelta) }) });
     }
     return { accountId: id, results: out };
   });
@@ -314,12 +364,9 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
      * marks and P&L, net greeks per underlying, and what options realised and paid in fees since the last reset
      * (from the cash ledger, so it is the same money the balance moved by). null when the account never traded one.
      */
-    optionsJournal: (accountId: string, since = 0, includePreviousRuns = false) => {
-      const book = bookFor(accountId);
-      const resets = repo.ledger(accountId, 5000).filter((r: any) => r.reason === 'reset');
-      const reset = includePreviousRuns ? 0 : Math.max(0, ...resets.map((r: any) => r.time));
-      const positions = [...book.positions.values()].map(p => { const q = quoteOf(p.symbol); const canMark = (q?.mark != null && q.mark >= 0) || (q?.bid != null && q.ask != null) || !!q?.underlyingPrice || !!q?.indexPrice || !!spotOf(p.contract.underlying); return { symbol: p.symbol, qty: p.qty, mark: canMark ? book.mark(p.contract) : null }; });
-      return optionsJournal(book.fills, positions, { since, reset });
+    journalMarks,
+    optionsJournal: (accountId: string, since = 0, run?: number) => {
+      return optionPackagesByRun(accountId, run, journalMarks(accountId), since);
     },
     optionsSummary: (accountId: string, since = 0) => {
       const hasState = books.has(accountId) || !!repo.kvGet<OptionsState | null>(`options:${accountId}`, null);

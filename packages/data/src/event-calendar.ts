@@ -21,6 +21,11 @@ const FTSE_GEIS = 'https://www.lseg.com/content/dam/ftse-russell/en_us/documents
 const SPX_REBALANCE = 'https://press.spglobal.com/2026-09-04-Bloom-Energy,-Illumina,-and-Everpure-Set-to-Join-S-P-500-Others-to-Join-S-P-100,-S-P-MidCap-400,-and-S-P-SmallCap-600';
 const FRED_API = 'https://api.stlouisfed.org/fred/release/dates';
 const FRED_PAGE = 'https://fred.stlouisfed.org/releases/calendar';
+const TREASURY_AUCTIONS = 'https://www.treasurydirect.gov/TA_WS/securities/announced?format=json';
+const JOLTS_BLS = 'https://www.bls.gov/schedule/news_release/jolts.htm';
+const ISM = 'https://www.ismworld.org/supply-management-news-and-reports/reports/rob-report-calendar/';
+// Published ISM Manufacturing and Services PMI day numbers by month, checked 2026-11-29.
+const ISM_2026 = [[5,7],[2,4],[2,4],[1,6],[1,5],[1,3],[1,6],[3,5],[1,3],[1,5],[2,4],[1,3]];
 // 41st ONOMM press statement, dated 7 June 2026. Point 8 schedules the 42nd on 29 November 2026. Point 3 says the JMMC meets every two months and gives no dates. Checked 2026-11-29.
 const OPEC_PR = 'https://www.opec.org/pr-detail/605-7-june-2026.html';
 const AS_OF = '2026-11-29';
@@ -66,6 +71,7 @@ const FRED_SERIES = [
   { id: 50, kind: 'employment', title: 'Employment Situation' },
   { id: 53, kind: 'gdp', title: 'Gross Domestic Product' },
   { id: 54, kind: 'pce', title: 'Personal Income and Outlays' },
+  { id: 192, kind: 'jolts', title: 'Job Openings and Labor Turnover Survey (JOLTS)' },
 ] as const;
 type MacroKind = (typeof FRED_SERIES)[number]['kind'];
 const MONTHS: Record<string, string> = { january: '01', february: '02', march: '03', april: '04', may: '05', june: '06', july: '07', august: '08', september: '09', october: '10', november: '11', december: '12' };
@@ -133,6 +139,8 @@ export interface CalendarEvent {
   publishedAt?: number;
   /** `effective` when `time` was read from the title or body. `publication` when no effective date was found and `time` is `publishedAt`. */
   timeIs?: 'effective' | 'publication';
+  /** date only, no published clock: `time` is 00:00 UTC of that day and the event lasts the whole day */
+  allDay?: boolean;
 }
 export interface EventCalendar { from: number; to: number; events: CalendarEvent[]; sources: string[]; coverage: { source: string; status: 'answered' | 'fallback' | 'unavailable'; detail?: string }[]; warnings: string[] }
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -239,7 +247,7 @@ export function parseFredReleaseDates(body: unknown): { releaseId: number; date:
 
 const clockOf = (text: string) => {
   const tm = /(\d{1,2}):(\d{2})\s*(am|pm)/i.exec(text);
-  if (!tm) return null;
+  if (!tm || Number(tm[1]) < 1 || Number(tm[1]) > 12 || Number(tm[2]) > 59) return null;
   const hour = (Number(tm[1]) % 12) + (tm[3].toLowerCase() === 'pm' ? 12 : 0);
   return `${String(hour).padStart(2, '0')}${tm[2]}`;
 };
@@ -269,6 +277,60 @@ export function parseFredCalendarPage(html: string): { releaseId: number; date: 
   }
   if (!out.length && /\/release\?rid=\d+/i.test(html)) throw new Error('FRED calendar page had release links but no parseable rows');
   return out;
+}
+
+function ismEvent(date: string, services: boolean, source: string): CalendarEvent {
+  return { time: ny(date, '1000'), kind: services ? 'ism-services' : 'ism-manufacturing', source,
+    title: `ISM ${services ? 'Services' : 'Manufacturing'} PMI`, estimated: false, importance: 'high', tz: 'America/New_York' };
+}
+
+/** The ISM publishes specific day numbers, including holiday exceptions. */
+export function parseIsmCalendar(html: string): CalendarEvent[] {
+  const events: CalendarEvent[] = [];
+  for (const row of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const cells = [...row[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)];
+    const monthYear = /^([A-Za-z]+)\s+(20\d\d)$/.exec(strip(cells[0]?.[1] ?? ''));
+    const month = monthYear && MONTH_INDEX[monthYear[1].toLowerCase()];
+    if (!month || !monthYear) continue;
+    for (const [index, cell] of cells.slice(1, 3).entries()) {
+      const d = /^(\d{1,2})(?:\s*\*+)?$/.exec(strip(cell[1]));
+      if (d && Number(d[1]) > 0 && Number(d[1]) <= 31) events.push(ismEvent(isoDate(Number(monthYear[2]), month, Number(d[1])), index === 1, ISM));
+    }
+  }
+  if (!events.length) throw new Error('no published PMI dates found on ISM calendar');
+  return events;
+}
+
+export function parseTreasuryAuctions(body: unknown): CalendarEvent[] {
+  if (!Array.isArray(body)) throw new Error('invalid TreasuryDirect announced auctions payload');
+  const events: CalendarEvent[] = [];
+  for (const row of body) {
+    const date = String(row?.competitiveAuctionCloseDate ?? '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(day(date))) continue;
+    const time = clockOf(String(row.competitiveAuctionCloseTime ?? ''));
+    const description = row.securityDescription || [row.securityTerm, row.securityType].filter(Boolean).join(' ');
+    if (!description || !row.cusip) continue;
+    events.push({ time: time ? ny(date, time) : day(date), kind: 'treasury-auction', source: TREASURY_AUCTIONS,
+      title: `US Treasury auction: ${description} (${row.cusip})${time ? ', competitive bidding closes' : ', date only'}`,
+      estimated: false, importance: row.securityType === 'Bill' ? 'medium' : 'high',
+      ...(time ? { tz: 'America/New_York' } : { allDay: true, tz: 'UTC' }) });
+  }
+  if (body.length && !events.length) throw new Error('no valid TreasuryDirect auction rows');
+  return events;
+}
+
+function parseBlsJolts(html: string): CalendarEvent[] {
+  const rows: CalendarEvent[] = [];
+  for (const row of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const cells = [...row[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(c => strip(c[1]));
+    const label = /^([A-Za-z]+)\.?\s+(\d{1,2}),\s+(20\d{2})$/.exec(cells[1] ?? '');
+    const month = label && MONTH_INDEX[label[1].toLowerCase()];
+    const date = label && month ? isoDate(Number(label[3]), month, Number(label[2])) : dateOf(cells[1] ?? '');
+    const clock = clockOf(cells[2] ?? '');
+    if (date && clock) rows.push({ time: ny(date, clock), kind: 'jolts', title: 'Job Openings and Labor Turnover Survey (JOLTS)', source: JOLTS_BLS, importance: 'high', estimated: false, tz: 'America/New_York' });
+  }
+  if (!rows.length) throw new Error('no published JOLTS dates found on BLS calendar');
+  return rows;
 }
 
 /** Parse BEA's public schedule table; its heading supplies the release year. */
@@ -441,6 +503,7 @@ export function parseTokenUnlocks(html: string): CalendarEvent[] {
     const type = /cliff|linear/i.test(typeCell) ? typeCell : '';
     events.push({
       time: day(date),
+      allDay: true,
       kind: 'token-unlock',
       title: `${ticker ?? 'Token'} unlock${type ? ` (${type})` : ''} (NinjaTools; DefiLlama emissions subset)`,
       ...(ticker ? { symbol: ticker } : {}),
@@ -590,13 +653,13 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
   const events: CalendarEvent[] = [], warnings: string[] = [];
   const coverage: EventCalendar['coverage'] = [];
   const openOnDay = new Set(['fomc', 'boj', 'opec']);
-  const add = (e: CalendarEvent) => { if ((e.time >= from || (openOnDay.has(e.kind) && e.time + 86400 > from)) && e.time <= to) events.push(e); };
+  const add = (e: CalendarEvent) => { if ((e.time >= from || ((e.allDay || openOnDay.has(e.kind)) && e.time + 86400 > from)) && e.time <= to) events.push(e); };
   const get = async (url: string) => { const r = await f(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return r; };
   const at = (date: string, hhmm: string, tz: string) => calendarDateTime(date.replace(/-/g, '') + 'T' + hhmm + '00', tz)!;
   const dated = (url: string) => `${url} (dated fallback, as of ${AS_OF})`;
   const taken = (kind: string, date: string) => events.some((e) => e.kind === kind && isoDay(e.time) === date);
   // FOMC, BoJ, ECB and BoE are fetched below (24h cache, dated constants only when the page fails).
-  for (const m of OPEC_MEETINGS) add({ time: day(m.date), kind: 'opec', title: `${m.title} (dated fallback)`, source: dated(OPEC_PR), asOf: AS_OF, estimated: false, importance: 'high' });
+  for (const m of OPEC_MEETINGS) add({ time: day(m.date), allDay: true, kind: 'opec', title: `${m.title} (dated fallback)`, source: dated(OPEC_PR), asOf: AS_OF, estimated: false, importance: 'high' });
   coverage.push({ source: OPEC_PR, status: 'fallback', detail: `Dated ONOMM schedule as of ${AS_OF}: 41st on 2026-06-07 (the press statement of that meeting) and 42nd on 2026-11-29 (point 8 of that statement). No clock is published, so the time is the meeting date only. JMMC is described only as every two months, so no JMMC dates are listed.` });
   if (from < day('2026-06-07') || to >= day('2026-11-30')) warnings.push('OPEC fallback does not cover the entire requested period.');
   for (const m of MSCI_REVIEWS) {
@@ -615,6 +678,37 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
   }
   coverage.push({ source: SPX_REBALANCE, status: 'fallback', detail: `Only the 21 Sep 2026 effective open was verified on an S&P Global press release (changes effective prior to the open on Monday 21 Sep 2026). The rest of the S&P quarterly series was not verified and was not added. A Dow Jones Global Indices methodology note about third-Friday closes is not an S&P 500 calendar.` });
   const tasks: Promise<void>[] = [];
+  tasks.push((async () => {
+    try {
+      const rows = parseTreasuryAuctions(await (await get(TREASURY_AUCTIONS)).json());
+      for (const e of rows) add(e);
+      const latest = rows.reduce((max, e) => Math.max(max, e.time), 0);
+      coverage.push({ source: TREASURY_AUCTIONS, status: 'answered', detail: `Announced auctions only. Times are competitive bidding deadlines in New York. Latest announced auction: ${latest ? isoDay(latest) : 'none'}.` });
+      if (!latest || isoDay(to) > isoDay(latest)) warnings.push('TreasuryDirect announcements do not cover the entire requested window. Unannounced auctions are not covered.');
+    } catch (e) {
+      coverage.push({ source: TREASURY_AUCTIONS, status: 'unavailable', detail: (e as Error).message });
+      warnings.push(`Treasury auctions not covered: ${(e as Error).message}.`);
+    }
+  })());
+  tasks.push((async () => {
+    let rows: CalendarEvent[];
+    try {
+      rows = parseIsmCalendar(await (await get(ISM)).text());
+      coverage.push({ source: ISM, status: 'answered', detail: 'Official dated Manufacturing and Services PMI tables at 10:00 New York time.' });
+    } catch (e) {
+      rows = ISM_2026.flatMap((dates, i) => dates.map((d, j) => ({ ...ismEvent(isoDate(2026, i + 1, d), j === 1, dated(ISM)), asOf: AS_OF })));
+      coverage.push({ source: ISM, status: 'fallback', detail: `2026 official PMI schedule as of ${AS_OF}; live page failed: ${(e as Error).message}.` });
+    }
+    for (const e of rows) add(e);
+    const byKind = (kind: string) => new Set(rows.filter(e => e.kind === kind).map(e => isoDay(e.time).slice(0, 7)));
+    const manufacturing = byKind('ism-manufacturing'), services = byKind('ism-services');
+    let month = new Date(`${isoDay(from).slice(0, 7)}-01T00:00:00Z`);
+    while (month.getTime() / 1000 <= to) {
+      const key = month.toISOString().slice(0, 7);
+      if (!manufacturing.has(key) || !services.has(key)) { warnings.push('ISM PMI dates are not covered for the entire requested window.'); break; }
+      month.setUTCMonth(month.getUTCMonth() + 1);
+    }
+  })());
   const spanWarn = (dates: string[]) => {
     if (!dates.length) return true;
     const sorted = [...dates].sort();
@@ -633,7 +727,7 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
     try {
       const { rows, ageMs } = await use();
       for (const m of rows) {
-        if (m.strategy) add({ time: day(m.date), kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source: FED, estimated: false, importance: 'high' });
+        if (m.strategy) add({ time: day(m.date), allDay: true, kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source: FED, estimated: false, importance: 'high' });
         else {
           add({ time: at(m.date, '1400', 'America/New_York'), kind: 'fomc', title: 'FOMC statement (second day, 14:00 America/New_York)', source: FED, estimated: false, importance: 'high' });
           add({ time: at(m.date, '1430', 'America/New_York'), kind: 'fomc', title: 'FOMC press conference (second day, 14:30 America/New_York)', source: FED, estimated: false, importance: 'high' });
@@ -645,7 +739,7 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
     } catch (e) {
       const source = (d: string) => (d >= '2027' ? 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm' : FED) + ` (dated constant, as of ${AS_OF}; 2027 tentative)`;
       for (const d of FOMC) {
-        if (FOMC_STRATEGY.has(d)) add({ time: day(d), kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source: source(d), asOf: AS_OF, estimated: false, importance: 'high' });
+        if (FOMC_STRATEGY.has(d)) add({ time: day(d), allDay: true, kind: 'fomc', title: 'FOMC strategy meeting (date only; no policy decision scheduled)', source: source(d), asOf: AS_OF, estimated: false, importance: 'high' });
         else {
           add({ time: at(d, '1400', 'America/New_York'), kind: 'fomc', title: 'FOMC statement (second day, 14:00 America/New_York)', source: source(d), asOf: AS_OF, estimated: false, importance: 'high' });
           add({ time: at(d, '1430', 'America/New_York'), kind: 'fomc', title: 'FOMC press conference (second day, 14:30 America/New_York)', source: source(d), asOf: AS_OF, estimated: false, importance: 'high' });
@@ -866,7 +960,7 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
   })());
   await Promise.all(tasks);
   warnings.push(...annWarnings, ...unlockWarnings);
-  const need: MacroKind[] = [];
+  const need: MacroKind[] = ['jolts'];
   if (blsError) need.push('cpi', 'employment');
   if (beaFailures.length) need.push('pce', 'gdp');
   if (need.length) {
@@ -891,7 +985,7 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
           if (rows.length) fredGood.set(series.kind, { at: Date.now(), via: 'api', endpoint, rows: rows.map((row) => ({ date: row.date })) });
           for (const row of rows) {
             if (taken(series.kind, row.date)) continue;
-            add({ time: ny(row.date), kind: series.kind, title: `${series.title} (FRED)`, source: `${endpoint} (FRED API; 8:30 America/New_York — the date feed has no clock)`, estimated: false, importance: 'high' });
+            add({ time: ny(row.date, series.kind === 'jolts' ? '1000' : '0830'), kind: series.kind, title: `${series.title} (FRED)`, source: `${endpoint} (FRED API; ${series.kind === 'jolts' ? '10:00' : '08:30'} America/New_York — the date feed has no clock)`, estimated: false, importance: 'high' });
           }
           apiGot.push(series.kind);
           fredGot.add(series.kind);
@@ -935,7 +1029,7 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
         if (!last || ageMs < 0 || ageMs > CACHE_MS) { still.push(series.kind); continue; }
         for (const row of last.rows) {
           if (taken(series.kind, row.date)) continue;
-          if (last.via === 'api') add({ time: ny(row.date), kind: series.kind, title: `${series.title} (FRED)`, source: `${last.endpoint} (FRED API last-good, age ${ageLabel(ageMs)}; 8:30 America/New_York — the date feed has no clock)`, estimated: false, importance: 'high' });
+          if (last.via === 'api') add({ time: ny(row.date, series.kind === 'jolts' ? '1000' : '0830'), kind: series.kind, title: `${series.title} (FRED)`, source: `${last.endpoint} (FRED API last-good, age ${ageLabel(ageMs)}; ${series.kind === 'jolts' ? '10:00' : '08:30'} America/New_York — the date feed has no clock)`, estimated: false, importance: 'high' });
           else add({ time: at(row.date, row.hhmm ?? '0830', 'America/Chicago'), kind: series.kind, title: `${series.title} (FRED)`, source: `${last.endpoint} (FRED public release calendar last-good, age ${ageLabel(ageMs)}, US Central Time)`, estimated: false, importance: 'high' });
         }
         fredGot.add(series.kind);
@@ -951,6 +1045,17 @@ export async function eventCalendar({ from, to, symbols, now: nowArg }: { from: 
     if (apiGot.length) coverage.push({ source: FRED_API, status: 'answered', detail: `FRED API (FRED_API_KEY) answered for ${names(apiGot)}.` });
     if (pageGot.length) coverage.push({ source: FRED_PAGE, status: 'answered', detail: `FRED public release calendar page answered for ${names(pageGot)}.` });
     if (pending.length) coverage.push({ source: key ? FRED_API : FRED_PAGE, status: 'unavailable', detail: `FRED did not answer for ${names(pending)}: ${errors.join('; ') || 'no dates'}.` });
+  }
+  if (!events.some(e => e.kind === 'jolts')) {
+    try {
+      const rows = parseBlsJolts(await (await get(JOLTS_BLS)).text());
+      for (const e of rows) add(e);
+      coverage.push({ source: JOLTS_BLS, status: 'fallback', detail: 'Official BLS dates, used when the FRED calendar had no matching JOLTS entry.' });
+      if (isoDay(to) > isoDay(rows.at(-1)!.time)) warnings.push('JOLTS schedule only covers published dates; the requested end extends beyond the latest BLS date.');
+    } catch (e) {
+      coverage.push({ source: JOLTS_BLS, status: 'unavailable', detail: (e as Error).message });
+      if (!fredGot.has('jolts')) warnings.push(`JOLTS not covered: ${(e as Error).message}.`);
+    }
   }
   if (blsError) {
     const missing = (['cpi', 'employment'] as const).filter((k) => !fredGot.has(k));
