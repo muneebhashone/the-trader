@@ -15,6 +15,8 @@ import { isMarketOpen, lastSessionClose, resolveInstrument } from '@trader/share
 import { z } from 'zod';
 import { TraderApi, TraderHttpError, TraderOffline } from './api.ts';
 import { ConfirmStore } from './confirm.ts';
+import { coachDeskDir, resolveDataRoot } from './desk-files.ts';
+import { slimEdgePayload } from './edge-slim.ts';
 import { envelope } from './provenance.ts';
 
 const FX_MAJORS = new Set(['EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD']);
@@ -132,7 +134,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   });
   tool(
     'market_positioning',
-    'Positioning and plumbing from public sources, no API key and no credentials: CFTC COT (gold, silver, WTI, BTC, ES) and Traders in Financial Futures (CME bitcoin and ether: asset managers, leveraged funds, dealers) with crowding percentiles, CFTC freshness (current, delayed-by-holiday, or stale), spot crypto ETF daily net flows in US$ millions, the Reg SHO threshold list, SEC fails-to-deliver, and the PSX snapshot. relevant is the book and the watchlist; other is the rest. Same payload as edge-live, from any folder. Cite cot.freshness (Tuesday data, normally released Friday 15:30 America/New_York; a federal holiday delays it). Legacy non-commercial is not managed money.',
+    'Positioning and plumbing from public sources, no API key and no credentials: CFTC COT (gold, silver, WTI, BTC, ES) and Traders in Financial Futures (CME bitcoin and ether: asset managers, leveraged funds, dealers) with crowding percentiles, CFTC freshness (current, delayed-by-holiday, or stale), spot crypto ETF daily net flows in US$ millions, the Reg SHO threshold list, SEC fails-to-deliver, and the PSX snapshot. relevant is the book and stays as full rows. other is a count and one line per unrelated feed, not the full PSX snapshot, Reg SHO list or fails-to-deliver file. Pass relevantTo to pull another market in full. Cite cot.freshness (Tuesday data, normally released Friday 15:30 America/New_York; a federal holiday delays it). Legacy non-commercial is not managed money.',
     {
       refresh: z.boolean().optional().describe('Bypass the 6h cache'),
       relevantTo: z.array(z.string()).optional().describe('Symbols to rank first. Omit for the active book plus the watchlist'),
@@ -142,7 +144,8 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       const query: Record<string, string | number> = {};
       if (refresh) query.refresh = 1;
       if (relevantTo?.length) query.relevantTo = relevantTo.join(',');
-      return text(envelope('GET /api/edge-data', await api.get('edge-data', Object.keys(query).length ? query : undefined, 120_000)));
+      const data = slimEdgePayload(await api.get('edge-data', Object.keys(query).length ? query : undefined, 120_000));
+      return text(envelope('GET /api/edge-data', data));
     },
   );
   tool('account_state', 'The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, the options book (legs, marks, greeks, realised P&L and fees since the last reset), the last reset, and the trading rules in force. mode is the label: paper (live market data) or replay. storedMode is the database value and is never real money. Start here.', { accountId: acctId }, RO, async ({ accountId }) => {
@@ -662,9 +665,11 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   );
 
   // ------------------------------------------------------------------ desk
-  tool('desk_snapshot', "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. deskDir is the folder those calls are read from; write calls and views there. Each call's feeds names the feed that scored it and the board's feed for the same instrument, and mismatch is true when the venues differ (they can differ by spread or basis). contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).", { fresh: z.boolean().default(false) }, RO, async ({ fresh }) =>
-    text(envelope('GET /api/desk', await api.get('desk', { fresh: fresh ? 1 : undefined }, 120_000))),
-  );
+  tool('desk_snapshot', "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. This process resolves the desk as TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo's coach desk only when the working directory is this repo, else ~/.the-trader, and asks the shared server to score that folder. deskDir is the folder those calls were read from and deskSource says which of those roots it was. Write calls and views there. Do not use this repo's coach desk from any other folder. Each call's feeds names the feed that scored it and the board's feed for the same instrument, and mismatch is true when the venues differ (they can differ by spread or basis). contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).", { fresh: z.boolean().default(false) }, RO, async ({ fresh }) => {
+    const { root, source } = resolveDataRoot();
+    const deskDir = coachDeskDir(root);
+    return text(envelope('GET /api/desk', await api.get('desk', { fresh: fresh ? 1 : undefined, deskDir, deskSource: source }, 120_000)));
+  });
   tool('desk_app_state', 'What the trader is looking at in the app right now (symbol, timeframe, drawings, indicators, open panels), as the bridge state.', {}, RO, async () => text(envelope('GET /api/state', await api.get('state'))));
 
   return { api, store };

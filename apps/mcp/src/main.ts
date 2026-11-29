@@ -8,24 +8,15 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { TraderApi } from './api.ts';
 import { ConfirmStore } from './confirm.ts';
-import { coachDeskDir, dataRoot, ensureCoachDesk } from './desk-files.ts';
+import { coachDeskDir, ensureCoachDesk, resolveDataRoot } from './desk-files.ts';
 import { type PendingExec, registerTools } from './tools.ts';
 
-/** bridge/desk/: pending confirmations (read by the PreToolUse hook) and the log of orders placed through Claude */
-// the desk folder: TRADER_ROOT, the plugin's data dir, this repo when run from it, else ~/.the-trader (a bundled copy
-// outside the repo must never write next to whatever folder it happens to sit in)
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const inRepo = (() => {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).name === 'the-trader';
-  } catch {
-    return false;
-  }
-})();
-const ROOT_DIR = dataRoot(repoRoot, inRepo);
+/** bridge/desk/: pending confirmations (read by the PreToolUse hook) and the log of orders placed through Claude.
+ *  TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo when the working directory is this repo, else ~/.the-trader.
+ *  The coach desk under that root is separate; desk_snapshot asks the server to score it. */
+const { root: ROOT_DIR } = resolveDataRoot();
 const DESK = path.join(ROOT_DIR, 'bridge', 'desk');
 fs.mkdirSync(DESK, { recursive: true });
 // Coach memory stays in the repository desk when that folder already exists. A fresh plugin data dir gets bridge/desk.

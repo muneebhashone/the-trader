@@ -10,11 +10,29 @@
  *  3. route_kill is always allowed. A kill switch that asks first is not a kill switch.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-// the desk folder: TRADER_ROOT, else the plugin's data dir when installed as a plugin, else this repo
-const ROOT = process.env.TRADER_ROOT ?? process.env.CLAUDE_PLUGIN_DATA ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+// Pending confirmations live in <data root>/bridge/desk, the same folder the MCP writes.
+// TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo when the working directory is this repo, else ~/.the-trader.
+function findTraderRepo(start) {
+  let dir = path.resolve(start);
+  for (let i = 0; i < 8; i++) {
+    try {
+      if (JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).name === 'the-trader') return dir;
+    } catch { /* keep walking */ }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+function traderDataRoot(cwd = process.cwd()) {
+  if (process.env.TRADER_ROOT) return process.env.TRADER_ROOT;
+  if (process.env.CLAUDE_PLUGIN_DATA) return process.env.CLAUDE_PLUGIN_DATA;
+  return findTraderRepo(cwd) ?? path.join(os.homedir(), '.the-trader');
+}
+const ROOT = traderDataRoot();
 const decide = (permissionDecision, permissionDecisionReason) => {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } }));
   process.exit(0);

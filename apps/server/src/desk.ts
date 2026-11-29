@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { MACRO_SYMBOLS, macroSnapshot, staticMacroInstants, type MarketHub } from '@trader/data';
 import { compareFeeds, deadlineEnd, describeScoringFeed, deskContradictions, resolveInstrument, scoreCall, scorecard, type BoardPrint, type CallScore, type DeskCall, type DeskContradiction, type DeskView, type FeedCompare } from '@trader/shared';
-import { DESK_DIR } from './paths.ts';
+import { DESK_DIR, deskSourceNote } from './paths.ts';
 
 export const CALLS_FILE = path.join(DESK_DIR, 'calls.json');
 export const VIEWS_FILE = path.join(DESK_DIR, 'views.json');
@@ -15,8 +15,8 @@ function readJson<T>(file: string, fallback: T): T {
   }
 }
 
-export const loadCalls = () => readJson<DeskCall[]>(CALLS_FILE, []);
-export const loadViews = () => readJson<DeskView[]>(VIEWS_FILE, []);
+export const loadCalls = (dir = DESK_DIR) => readJson<DeskCall[]>(path.join(dir, 'calls.json'), []);
+export const loadViews = (dir = DESK_DIR) => readJson<DeskView[]>(path.join(dir, 'views.json'), []);
 
 export type ScoredCall = DeskCall & { score: CallScore };
 /** Scored call plus the provider id of the candles. Null when the call was not re-fetched. */
@@ -57,9 +57,10 @@ export async function scoreAll(hub: MarketHub, calls = loadCalls()): Promise<Sco
   return out;
 }
 
-/** Persist newly resolved results into calls.json. Returns the ids that changed. */
-export function saveResolutions(scored: ScoredCall[]): number[] {
-  const calls = loadCalls();
+/** Persist newly resolved results into that desk's calls.json. Returns the ids that changed. */
+export function saveResolutions(scored: ScoredCall[], dir = DESK_DIR): number[] {
+  const file = path.join(dir, 'calls.json');
+  const calls = readJson<DeskCall[]>(file, []);
   const changed: number[] = [];
   for (const c of calls) {
     const s = scored.find((x) => x.id === c.id)?.score;
@@ -69,7 +70,7 @@ export function saveResolutions(scored: ScoredCall[]): number[] {
     c.resolution = s.resolution;
     changed.push(c.id);
   }
-  if (changed.length) fs.writeFileSync(CALLS_FILE, JSON.stringify(calls, null, 2) + '\n');
+  if (changed.length) fs.writeFileSync(file, JSON.stringify(calls, null, 2) + '\n');
   return changed;
 }
 
@@ -108,13 +109,15 @@ function feedsFor(call: ScoredLive): FeedCompare {
   return compareFeeds(scoring, boardFeedFor(call.symbol), { resolved: stored, failed });
 }
 
-export async function deskSnapshot(hub: MarketHub) {
-  const [scored, board] = await Promise.all([scoreAll(hub), loadBoard(hub).catch(() => [] as BoardPrint[])]);
+export async function deskSnapshot(hub: MarketHub, opts: { dir?: string; source?: string } = {}) {
+  const dir = opts.dir ? path.resolve(opts.dir) : DESK_DIR;
+  const source = opts.source || (opts.dir ? 'deskDir' : 'server');
+  const [scored, board] = await Promise.all([scoreAll(hub, loadCalls(dir)), loadBoard(hub).catch(() => [] as BoardPrint[])]);
   const calls = scored.map(({ scoringSource: _source, ...call }) => ({ ...call, feeds: feedsFor({ ...call, scoringSource: _source }) }));
-  const views = loadViews();
+  const views = loadViews(dir);
   const effective = calls.map((c) => ({ ...c, status: c.score.status }));
   let contradictions: DeskContradiction[] = [];
   try { contradictions = deskContradictions({ views, calls: effective, board, events: staticMacroInstants(), zone: 'Asia/Karachi' }); }
   catch { /* a bad sentence must not take down the snapshot */ }
-  return { deskDir: DESK_DIR, views, calls, scorecard: scorecard(effective), contradictions };
+  return { deskDir: dir, deskSource: source, deskNote: deskSourceNote(source), views, calls, scorecard: scorecard(effective), contradictions };
 }

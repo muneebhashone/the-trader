@@ -1,13 +1,15 @@
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const GUARD = path.resolve(__dirname, '../../../.claude/hooks/desk-guard.mjs');
 const BRIEF = path.resolve(__dirname, '../../../.claude/hooks/desk-brief.mjs');
 
-function guard(ev: unknown, env: Record<string, string> = {}) {
-  const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify(ev), encoding: 'utf8', env: { ...process.env, TRADER_ALLOW_ROUTE: '', TRADER_DESK_AUTOCONFIRM: '', ...env } });
+function guard(ev: unknown, env: Record<string, string> = {}, cwd?: string) {
+  const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify(ev), encoding: 'utf8', cwd, env: { ...process.env, TRADER_ALLOW_ROUTE: '', TRADER_DESK_AUTOCONFIRM: '', ...env } });
   expect(r.status).toBe(0);
   return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
 }
@@ -61,6 +63,24 @@ describe('desk guard (PreToolUse hook)', () => {
 
   it('never stands between Claude and the kill switch', () => {
     expect(guard({ tool_name: 'mcp__trader__route_kill', tool_input: {} })).toBeNull();
+  });
+
+  it('reads the pending order from the caller root, and from ~/.the-trader when that root is not this repo', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-hook-home-'));
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-hook-repo-'));
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-hook-else-'));
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'the-trader' }));
+    const repoPending = path.join(repo, 'bridge', 'desk');
+    fs.mkdirSync(repoPending, { recursive: true });
+    fs.writeFileSync(path.join(repoPending, 'pending.json'), JSON.stringify([{ token: 'tok-repo', summary: 'REPO-DESK-ORDER', expiresAt: Math.floor(Date.now() / 1000) + 120 }]));
+    const homePending = path.join(home, '.the-trader', 'bridge', 'desk');
+    fs.mkdirSync(homePending, { recursive: true });
+    fs.writeFileSync(path.join(homePending, 'pending.json'), JSON.stringify([{ token: 'tok-home', summary: 'HOME-DESK-ORDER', expiresAt: Math.floor(Date.now() / 1000) + 120 }]));
+    const env = { TRADER_ROOT: '', CLAUDE_PLUGIN_DATA: '', USERPROFILE: home, HOME: home };
+    const fromRepo = guard({ tool_name: 'mcp__trader__exec_place', tool_input: { token: 'tok-repo' } }, env, repo);
+    expect(fromRepo?.permissionDecisionReason).toContain('REPO-DESK-ORDER');
+    const fromHome = guard({ tool_name: 'mcp__trader__exec_place', tool_input: { token: 'tok-home' } }, env, elsewhere);
+    expect(fromHome?.permissionDecisionReason).toContain('HOME-DESK-ORDER');
   });
 });
 

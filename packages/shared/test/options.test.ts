@@ -236,6 +236,54 @@ describe('smile, term structure, carry, margin', () => {
     expect(adjacent.points[3].suspect).toBeUndefined();
   });
 
+  it('flags a 0.33-day ATM hole in total variance, takes ATM from the fit, and notes thin 0DTE quotes', () => {
+    const exp0 = now + 0.33 * 86400;
+    const ks = [-0.2, -0.1, -0.05, -0.02, 0, 0.02, 0.05, 0.1, 0.2];
+    // w = 0.49 + 56.8 k² is 70% at the money and 79.5% at 5% moneyness. Huge wings, smooth in total variance.
+    const smoothIv = (k: number) => Math.sqrt(0.49 + 56.8 * k * k);
+    const quote = (k: number, iv: number): OptionQuote => {
+      const strike = 100 * Math.exp(k);
+      const type = k < 0 ? 'put' : 'call';
+      return {
+        ...row(type, strike, iv),
+        contract: { ...row(type, strike, iv).contract, expiry: exp0 },
+      };
+    };
+    const cleanQ = ks.map((k) => quote(k, smoothIv(k)));
+    const clean = buildSmile(cleanQ, exp0, now)!;
+    expect(clean.days).toBeCloseTo(0.33, 8);
+    expect(clean.excluded).toBe(0);
+    expect(clean.atmSource).toBeUndefined();
+    expect(clean.atmIv).toBeCloseTo(0.7, 2);
+    expect(clean.points.find((p) => Math.abs(p.logMoneyness + 0.05) < 1e-9)!.iv).toBeCloseTo(0.795, 3);
+    expect(clean.note).toBe('0DTE quotes are thin');
+
+    // The bottom is a hole: 31.5% at the money, with the ±2% quotes pulled down so the neighbour-band test stays quiet.
+    // The −5% wing stays on the smooth curve at 79.5%.
+    const hole = new Set([-0.02, 0, 0.02]);
+    const holedQ = ks.map((k) => quote(k, hole.has(k) ? (k === 0 ? 0.315 : 0.4) : smoothIv(k)));
+    const s = buildSmile(holedQ, exp0, now)!;
+    const atm = s.points.find((p) => Math.abs(p.logMoneyness) < 1e-9)!;
+    const wing = s.points.find((p) => Math.abs(p.logMoneyness + 0.05) < 1e-9)!;
+    expect(atm.iv).toBeCloseTo(0.315, 6);
+    expect(wing.iv).toBeCloseTo(0.795, 3);
+    expect(wing.suspect).toBeUndefined();
+    expect(atm.suspect).toBe(true);
+    expect(atm.reason).toMatch(/31\.5%/);
+    expect(atm.reason).toMatch(/local fit/);
+    expect(s.excluded).toBeGreaterThan(0);
+    expect(s.atmSource).toBe('atmFromFit');
+    expect(s.atmIv).toBeGreaterThan(0.55);
+    expect(s.atmIv).toBeLessThan(0.9);
+    expect(s.atmIv).not.toBeCloseTo(0.315, 2);
+    expect(s.note).toBe('0DTE quotes are thin');
+    expect(s.expectedMove).toBeCloseTo(s.atmIv! * Math.sqrt(s.days / 365), 12);
+    const surface = volSurface(holedQ, now, [0, -0.05], 0);
+    expect(surface.rows[0].atmSource).toBe('atmFromFit');
+    expect(surface.rows[0].iv[0]).toBeCloseTo(s.atmIv!, 8);
+    expect(surface.rows[0].note).toBe('0DTE quotes are thin');
+  });
+
   it('gives the surface the same ATM, 25Δ and expected move as the chain term, per expiry', () => {
     const later = now + 120 * 86400;
     const wing = (expiry: number, atm: number) => [70, 80, 90, 95, 100, 105, 110, 120, 140].flatMap((K) => [

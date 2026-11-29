@@ -83,10 +83,10 @@ var require_code = __commonJS({
       }
       get names() {
         var _a3;
-        return (_a3 = this._names) !== null && _a3 !== void 0 ? _a3 : this._names = this._items.reduce((names, c) => {
+        return (_a3 = this._names) !== null && _a3 !== void 0 ? _a3 : this._names = this._items.reduce((names2, c) => {
           if (c instanceof Name)
-            names[c.str] = (names[c.str] || 0) + 1;
-          return names;
+            names2[c.str] = (names2[c.str] || 0) + 1;
+          return names2;
         }, {});
       }
     };
@@ -412,11 +412,11 @@ var require_codegen = __commonJS({
         const rhs = this.rhs === void 0 ? "" : ` = ${this.rhs}`;
         return `${varKind} ${this.name}${rhs};` + _n;
       }
-      optimizeNames(names, constants) {
-        if (!names[this.name.str])
+      optimizeNames(names2, constants) {
+        if (!names2[this.name.str])
           return;
         if (this.rhs)
-          this.rhs = optimizeExpr(this.rhs, names, constants);
+          this.rhs = optimizeExpr(this.rhs, names2, constants);
         return this;
       }
       get names() {
@@ -433,15 +433,15 @@ var require_codegen = __commonJS({
       render({ _n }) {
         return `${this.lhs} = ${this.rhs};` + _n;
       }
-      optimizeNames(names, constants) {
-        if (this.lhs instanceof code_1.Name && !names[this.lhs.str] && !this.sideEffects)
+      optimizeNames(names2, constants) {
+        if (this.lhs instanceof code_1.Name && !names2[this.lhs.str] && !this.sideEffects)
           return;
-        this.rhs = optimizeExpr(this.rhs, names, constants);
+        this.rhs = optimizeExpr(this.rhs, names2, constants);
         return this;
       }
       get names() {
-        const names = this.lhs instanceof code_1.Name ? {} : { ...this.lhs.names };
-        return addExprNames(names, this.rhs);
+        const names2 = this.lhs instanceof code_1.Name ? {} : { ...this.lhs.names };
+        return addExprNames(names2, this.rhs);
       }
     };
     var AssignOp = class extends Assign {
@@ -497,8 +497,8 @@ var require_codegen = __commonJS({
       optimizeNodes() {
         return `${this.code}` ? this : void 0;
       }
-      optimizeNames(names, constants) {
-        this.code = optimizeExpr(this.code, names, constants);
+      optimizeNames(names2, constants) {
+        this.code = optimizeExpr(this.code, names2, constants);
         return this;
       }
       get names() {
@@ -527,20 +527,20 @@ var require_codegen = __commonJS({
         }
         return nodes.length > 0 ? this : void 0;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names2, constants) {
         const { nodes } = this;
         let i = nodes.length;
         while (i--) {
           const n = nodes[i];
-          if (n.optimizeNames(names, constants))
+          if (n.optimizeNames(names2, constants))
             continue;
-          subtractNames(names, n.names);
+          subtractNames(names2, n.names);
           nodes.splice(i, 1);
         }
         return nodes.length > 0 ? this : void 0;
       }
       get names() {
-        return this.nodes.reduce((names, n) => addNames(names, n.names), {});
+        return this.nodes.reduce((names2, n) => addNames(names2, n.names), {});
       }
     };
     var BlockNode = class extends ParentNode {
@@ -585,20 +585,20 @@ var require_codegen = __commonJS({
           return void 0;
         return this;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names2, constants) {
         var _a3;
-        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants);
-        if (!(super.optimizeNames(names, constants) || this.else))
+        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names2, constants);
+        if (!(super.optimizeNames(names2, constants) || this.else))
           return;
-        this.condition = optimizeExpr(this.condition, names, constants);
+        this.condition = optimizeExpr(this.condition, names2, constants);
         return this;
       }
       get names() {
-        const names = super.names;
-        addExprNames(names, this.condition);
+        const names2 = super.names;
+        addExprNames(names2, this.condition);
         if (this.else)
-          addNames(names, this.else.names);
-        return names;
+          addNames(names2, this.else.names);
+        return names2;
       }
     };
     If.kind = "if";
@@ -613,10 +613,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.iteration})` + super.render(opts);
       }
-      optimizeNames(names, constants) {
-        if (!super.optimizeNames(names, constants))
+      optimizeNames(names2, constants) {
+        if (!super.optimizeNames(names2, constants))
           return;
-        this.iteration = optimizeExpr(this.iteration, names, constants);
+        this.iteration = optimizeExpr(this.iteration, names2, constants);
         return this;
       }
       get names() {
@@ -637,8 +637,8 @@ var require_codegen = __commonJS({
         return `for(${varKind} ${name}=${from}; ${name}<${to}; ${name}++)` + super.render(opts);
       }
       get names() {
-        const names = addExprNames(super.names, this.from);
-        return addExprNames(names, this.to);
+        const names2 = addExprNames(super.names, this.from);
+        return addExprNames(names2, this.to);
       }
     };
     var ForIter = class extends For {
@@ -652,10 +652,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
       }
-      optimizeNames(names, constants) {
-        if (!super.optimizeNames(names, constants))
+      optimizeNames(names2, constants) {
+        if (!super.optimizeNames(names2, constants))
           return;
-        this.iterable = optimizeExpr(this.iterable, names, constants);
+        this.iterable = optimizeExpr(this.iterable, names2, constants);
         return this;
       }
       get names() {
@@ -697,20 +697,20 @@ var require_codegen = __commonJS({
         (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNodes();
         return this;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names2, constants) {
         var _a3, _b;
-        super.optimizeNames(names, constants);
-        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants);
-        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants);
+        super.optimizeNames(names2, constants);
+        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names2, constants);
+        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names2, constants);
         return this;
       }
       get names() {
-        const names = super.names;
+        const names2 = super.names;
         if (this.catch)
-          addNames(names, this.catch.names);
+          addNames(names2, this.catch.names);
         if (this.finally)
-          addNames(names, this.finally.names);
-        return names;
+          addNames(names2, this.finally.names);
+        return names2;
       }
     };
     var Catch = class extends BlockNode {
@@ -994,15 +994,15 @@ var require_codegen = __commonJS({
       }
     };
     exports.CodeGen = CodeGen;
-    function addNames(names, from) {
+    function addNames(names2, from) {
       for (const n in from)
-        names[n] = (names[n] || 0) + (from[n] || 0);
-      return names;
+        names2[n] = (names2[n] || 0) + (from[n] || 0);
+      return names2;
     }
-    function addExprNames(names, from) {
-      return from instanceof code_1._CodeOrName ? addNames(names, from.names) : names;
+    function addExprNames(names2, from) {
+      return from instanceof code_1._CodeOrName ? addNames(names2, from.names) : names2;
     }
-    function optimizeExpr(expr, names, constants) {
+    function optimizeExpr(expr, names2, constants) {
       if (expr instanceof code_1.Name)
         return replaceName(expr);
       if (!canOptimize(expr))
@@ -1018,18 +1018,18 @@ var require_codegen = __commonJS({
       }, []));
       function replaceName(n) {
         const c = constants[n.str];
-        if (c === void 0 || names[n.str] !== 1)
+        if (c === void 0 || names2[n.str] !== 1)
           return n;
-        delete names[n.str];
+        delete names2[n.str];
         return c;
       }
       function canOptimize(e) {
-        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants[c.str] !== void 0);
+        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names2[c.str] === 1 && constants[c.str] !== void 0);
       }
     }
-    function subtractNames(names, from) {
+    function subtractNames(names2, from) {
       for (const n in from)
-        names[n] = (names[n] || 0) - (from[n] || 0);
+        names2[n] = (names2[n] || 0) - (from[n] || 0);
     }
     function not(x) {
       return typeof x == "boolean" || typeof x == "number" || x === null ? !x : (0, code_1._)`!${par(x)}`;
@@ -1227,7 +1227,7 @@ var require_names = __commonJS({
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
-    var names = {
+    var names2 = {
       // validation function arguments
       data: new codegen_1.Name("data"),
       // data passed to validation function
@@ -1256,7 +1256,7 @@ var require_names = __commonJS({
       jsonLen: new codegen_1.Name("jsonLen"),
       jsonPart: new codegen_1.Name("jsonPart")
     };
-    exports.default = names;
+    exports.default = names2;
   }
 });
 
@@ -21401,7 +21401,6 @@ var StdioServerTransport = class {
 // apps/mcp/src/main.ts
 import fs2 from "node:fs";
 import path2 from "node:path";
-import { fileURLToPath } from "node:url";
 
 // apps/mcp/src/api.ts
 var TraderOffline = class extends Error {
@@ -21516,13 +21515,13 @@ var STARTERS = {
   "views.json": "[]\n",
   "calls.json": "[]\n"
 };
-function coachDeskDir(dataRoot2) {
-  const legacy = path.join(dataRoot2, ".claude", "skills", "trading-coach", "desk");
+function coachDeskDir(dataRoot) {
+  const legacy = path.join(dataRoot, ".claude", "skills", "trading-coach", "desk");
   try {
     if (fs.existsSync(path.join(legacy, "lessons.md")) || fs.existsSync(path.join(legacy, "calls.json"))) return legacy;
   } catch {
   }
-  return path.join(dataRoot2, "bridge", "desk");
+  return path.join(dataRoot, "bridge", "desk");
 }
 function ensureCoachDesk(dir) {
   try {
@@ -21535,8 +21534,25 @@ function ensureCoachDesk(dir) {
   } catch {
   }
 }
-function dataRoot(repoRoot2, inRepo2) {
-  return process.env.TRADER_ROOT || process.env.CLAUDE_PLUGIN_DATA || (inRepo2 ? repoRoot2 : path.join(os.homedir(), ".the-trader"));
+function findTraderRepo(start) {
+  let dir = path.resolve(start);
+  for (let i = 0; i < 8; i++) {
+    try {
+      if (JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).name === "the-trader") return dir;
+    } catch {
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+function resolveDataRoot(cwd = process.cwd()) {
+  if (process.env.TRADER_ROOT) return { root: process.env.TRADER_ROOT, source: "TRADER_ROOT" };
+  if (process.env.CLAUDE_PLUGIN_DATA) return { root: process.env.CLAUDE_PLUGIN_DATA, source: "CLAUDE_PLUGIN_DATA" };
+  const repo = findTraderRepo(cwd);
+  if (repo) return { root: repo, source: "repo" };
+  return { root: path.join(os.homedir(), ".the-trader"), source: "home" };
 }
 
 // packages/shared/src/psx-kse100.ts
@@ -38810,12 +38826,12 @@ function rewriteKeyNames(ctx) {
   const rewrites = /* @__PURE__ */ new Map();
   for (const record3 of pendingRecords.get(ctx) ?? []) {
     const seen = ctx.seen.get(record3);
-    const names = (seen?.def ?? seen?.schema)?.propertyNames;
-    if (!names || names === true || rewrites.has(names))
+    const names2 = (seen?.def ?? seen?.schema)?.propertyNames;
+    if (!names2 || names2 === true || rewrites.has(names2))
       continue;
-    const rewritten = stringifyKeyNames(bySchema, names, /* @__PURE__ */ new Set());
-    if (rewritten !== names)
-      rewrites.set(names, rewritten);
+    const rewritten = stringifyKeyNames(bySchema, names2, /* @__PURE__ */ new Set());
+    if (rewritten !== names2)
+      rewrites.set(names2, rewritten);
   }
   if (!rewrites.size)
     return;
@@ -41872,6 +41888,58 @@ function date6(params) {
   return _coercedDate(ZodDate2, params);
 }
 
+// apps/mcp/src/edge-slim.ts
+function names(rows, pick3) {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((row) => pick3(row)).filter((name) => typeof name === "string" && name.length > 0);
+}
+function counted(rows, pick3) {
+  const line = names(rows, pick3);
+  return { count: line.length, line: line.length ? line.join(", ") : "none" };
+}
+function psxCount(psx) {
+  if (!psx) return { count: 0, line: "none" };
+  const indices = Array.isArray(psx.indices) ? psx.indices : [];
+  if (indices.length) return { count: indices.length, line: names(indices, (row) => row?.name).join(", ") || "PSX snapshot" };
+  if (Array.isArray(psx.stats) && psx.stats.length) return { count: 1, line: "PSX snapshot" };
+  return { count: 0, line: "none" };
+}
+function withoutRows(block, keys) {
+  const out = { ...block };
+  for (const key of keys) delete out[key];
+  return out;
+}
+function slimEdgePayload(data) {
+  if (!data || typeof data !== "object" || !data.relevant || !data.other) return data;
+  const relevant = data.relevant;
+  const other = data.other;
+  const out = { ...data, relevant };
+  if (data.cot && Array.isArray(data.cot.rows)) out.cot = { ...data.cot, rows: relevant.cot ?? [] };
+  if (data.tff && Array.isArray(data.tff.rows)) out.tff = { ...data.tff, rows: relevant.tff ?? [] };
+  if (data.etfFlows && Array.isArray(data.etfFlows.tables)) out.etfFlows = { ...data.etfFlows, tables: relevant.etfFlows ?? [] };
+  if (data.threshold && typeof data.threshold === "object") {
+    const rows = Array.isArray(relevant.threshold) ? relevant.threshold : [];
+    out.threshold = rows.length ? { ...data.threshold, watchlist: rows, sample: rows, count: rows.length } : withoutRows(data.threshold, ["watchlist", "sample"]);
+  }
+  if (data.ftd && typeof data.ftd === "object") {
+    const rows = Array.isArray(relevant.ftd) ? relevant.ftd : [];
+    out.ftd = rows.length ? { ...data.ftd, watchlist: rows, top: rows } : withoutRows(data.ftd, ["watchlist", "top"]);
+  }
+  if (data.psx && typeof data.psx === "object") {
+    out.psx = relevant.psx ? { ...data.psx, indices: relevant.psx.indices ?? [], stats: relevant.psx.stats ?? [] } : withoutRows(data.psx, ["indices", "stats"]);
+  }
+  out.other = {
+    cot: counted(other.cot, (row) => row.label || row.key),
+    tff: counted(other.tff, (row) => row.label || row.key),
+    threshold: counted(other.threshold, (row) => row.symbol),
+    ftd: counted(other.ftd, (row) => row.symbol),
+    psx: psxCount(other.psx),
+    etfFlows: counted(other.etfFlows, (row) => row.asset),
+    note: "Full rows for markets outside this book are omitted. Pass those symbols as relevantTo to get them in full. other is a count and one line per feed."
+  };
+  return out;
+}
+
 // apps/mcp/src/provenance.ts
 var STALE_SEC = 300;
 var MAX_NODES = 2e4;
@@ -42095,7 +42163,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   });
   tool(
     "market_positioning",
-    "Positioning and plumbing from public sources, no API key and no credentials: CFTC COT (gold, silver, WTI, BTC, ES) and Traders in Financial Futures (CME bitcoin and ether: asset managers, leveraged funds, dealers) with crowding percentiles, CFTC freshness (current, delayed-by-holiday, or stale), spot crypto ETF daily net flows in US$ millions, the Reg SHO threshold list, SEC fails-to-deliver, and the PSX snapshot. relevant is the book and the watchlist; other is the rest. Same payload as edge-live, from any folder. Cite cot.freshness (Tuesday data, normally released Friday 15:30 America/New_York; a federal holiday delays it). Legacy non-commercial is not managed money.",
+    "Positioning and plumbing from public sources, no API key and no credentials: CFTC COT (gold, silver, WTI, BTC, ES) and Traders in Financial Futures (CME bitcoin and ether: asset managers, leveraged funds, dealers) with crowding percentiles, CFTC freshness (current, delayed-by-holiday, or stale), spot crypto ETF daily net flows in US$ millions, the Reg SHO threshold list, SEC fails-to-deliver, and the PSX snapshot. relevant is the book and stays as full rows. other is a count and one line per unrelated feed, not the full PSX snapshot, Reg SHO list or fails-to-deliver file. Pass relevantTo to pull another market in full. Cite cot.freshness (Tuesday data, normally released Friday 15:30 America/New_York; a federal holiday delays it). Legacy non-commercial is not managed money.",
     {
       refresh: external_exports.boolean().optional().describe("Bypass the 6h cache"),
       relevantTo: external_exports.array(external_exports.string()).optional().describe("Symbols to rank first. Omit for the active book plus the watchlist")
@@ -42105,7 +42173,8 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
       const query = {};
       if (refresh) query.refresh = 1;
       if (relevantTo?.length) query.relevantTo = relevantTo.join(",");
-      return text(envelope("GET /api/edge-data", await api.get("edge-data", Object.keys(query).length ? query : void 0, 12e4)));
+      const data = slimEdgePayload(await api.get("edge-data", Object.keys(query).length ? query : void 0, 12e4));
+      return text(envelope("GET /api/edge-data", data));
     }
   );
   tool("account_state", "The active paper account: balance, equity, margin, open positions with P&L and stops, working orders, the options book (legs, marks, greeks, realised P&L and fees since the last reset), the last reset, and the trading rules in force. mode is the label: paper (live market data) or replay. storedMode is the database value and is never real money. Start here.", { accountId: acctId }, RO, async ({ accountId }) => {
@@ -42664,27 +42733,17 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     async ({ reason }) => text(envelope("POST /api/route/kill", await api.post("route/kill", { reason })))
   );
-  tool(
-    "desk_snapshot",
-    "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. deskDir is the folder those calls are read from; write calls and views there. Each call's feeds names the feed that scored it and the board's feed for the same instrument, and mismatch is true when the venues differ (they can differ by spread or basis). contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).",
-    { fresh: external_exports.boolean().default(false) },
-    RO,
-    async ({ fresh }) => text(envelope("GET /api/desk", await api.get("desk", { fresh: fresh ? 1 : void 0 }, 12e4)))
-  );
+  tool("desk_snapshot", "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. This process resolves the desk as TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo's coach desk only when the working directory is this repo, else ~/.the-trader, and asks the shared server to score that folder. deskDir is the folder those calls were read from and deskSource says which of those roots it was. Write calls and views there. Do not use this repo's coach desk from any other folder. Each call's feeds names the feed that scored it and the board's feed for the same instrument, and mismatch is true when the venues differ (they can differ by spread or basis). contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).", { fresh: external_exports.boolean().default(false) }, RO, async ({ fresh }) => {
+    const { root, source } = resolveDataRoot();
+    const deskDir = coachDeskDir(root);
+    return text(envelope("GET /api/desk", await api.get("desk", { fresh: fresh ? 1 : void 0, deskDir, deskSource: source }, 12e4)));
+  });
   tool("desk_app_state", "What the trader is looking at in the app right now (symbol, timeframe, drawings, indicators, open panels), as the bridge state.", {}, RO, async () => text(envelope("GET /api/state", await api.get("state"))));
   return { api, store: store2 };
 }
 
 // apps/mcp/src/main.ts
-var repoRoot = path2.resolve(path2.dirname(fileURLToPath(import.meta.url)), "../../..");
-var inRepo = (() => {
-  try {
-    return JSON.parse(fs2.readFileSync(path2.join(repoRoot, "package.json"), "utf8")).name === "the-trader";
-  } catch {
-    return false;
-  }
-})();
-var ROOT_DIR = dataRoot(repoRoot, inRepo);
+var { root: ROOT_DIR } = resolveDataRoot();
 var DESK = path2.join(ROOT_DIR, "bridge", "desk");
 fs2.mkdirSync(DESK, { recursive: true });
 ensureCoachDesk(coachDeskDir(ROOT_DIR));

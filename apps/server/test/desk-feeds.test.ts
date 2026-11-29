@@ -17,7 +17,7 @@ fs.writeFileSync(path.join(desk, 'calls.json'), JSON.stringify([
   { id: 3, made: '2026-10-01T00:00:00.000Z', symbol: 'XAUUSD', ref: 3800, kind: 'close_at', claim: 'Gold already resolved', prob: 0.5, level: 3700, side: 'above', deadline: '2026-10-15', status: 'hit', resolvedAt: '2026-10-15T00:00:00.000Z', resolution: 'hit' },
 ], null, 2));
 
-const { deskSnapshot } = await import('../src/desk.ts');
+const { deskSnapshot, saveResolutions } = await import('../src/desk.ts');
 
 describe('desk snapshot feeds and folder', () => {
   it('names the scoring feed and the board feed, and flags an OKX gold call against OANDA', async () => {
@@ -41,5 +41,28 @@ describe('desk snapshot feeds and folder', () => {
     expect(stored.feeds).toMatchObject({ scoring: null, board: 'tradingview OANDA:XAUUSD', mismatch: false });
     expect(stored.feeds.note).toMatch(/Not re-scored/);
     expect(seen).toEqual(['XAUUSD', 'BTCUSDT']);
+    expect(snap.deskSource).toBe('server');
+  });
+
+  it('scores a caller desk and writes a resolution there, not into the server desk', async () => {
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-desk-other-'));
+    const call = { id: 42, made: '2026-11-01T00:00:00.000Z', symbol: 'BTCUSDT', ref: 90000, kind: 'close_at' as const, claim: 'Foreign desk only', prob: 0.55, level: 80000, side: 'above' as const, deadline: '2026-12-31', status: 'open' as const };
+    fs.writeFileSync(path.join(other, 'calls.json'), JSON.stringify([call], null, 2));
+    fs.writeFileSync(path.join(other, 'views.json'), '[]\n');
+    const hub = {
+      allQuotes: () => [],
+      getCandles: async () => ({ candles: [{ time: Math.floor(Date.now() / 1000) - 86400, open: 95000, high: 95000, low: 95000, close: 95000, volume: 1 }], source: 'binance' }),
+    } as unknown as MarketHub;
+    const snap = await deskSnapshot(hub, { dir: other, source: 'home' });
+    expect(snap.deskDir).toBe(path.resolve(other));
+    expect(snap.deskSource).toBe('home');
+    expect(snap.deskNote).toMatch(/not this repo/);
+    expect(snap.calls.map((c) => c.id)).toEqual([42]);
+    expect(snap.calls.some((c) => c.id === 1)).toBe(false);
+    saveResolutions([{ ...call, score: { status: 'hit', resolvedAt: '2026-11-29T00:00:00.000Z', resolution: 'hit' } }], other);
+    expect(JSON.parse(fs.readFileSync(path.join(other, 'calls.json'), 'utf8'))[0].status).toBe('hit');
+    const serverCalls = JSON.parse(fs.readFileSync(path.join(desk, 'calls.json'), 'utf8'));
+    expect(serverCalls.find((c: { id: number }) => c.id === 42)).toBeUndefined();
+    expect(serverCalls.find((c: { id: number }) => c.id === 1).status).toBe('open');
   });
 });
