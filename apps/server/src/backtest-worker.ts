@@ -66,7 +66,7 @@ async function portfolio() {
     const audit = job.audit ? portfolioLookaheadAudit(data, strategy, base) : undefined;
     return { kind: 'portfolio', result: r, audit, financingSources: Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, f.source])) };
   }
-  const turnoverPrecheck = job.mode === 'portfolio-optimize' || job.mode === 'cpcv' ? turnoverCheck(runPortfolioBacktest(data, strategy, { ...base, params: {}, config: { ...base.config, fast: true } }).activity, Object.values(data).reduce((a, b) => a.length >= b.length ? a : b), 'orders') : undefined;
+  const turnoverPrecheck = job.mode === 'portfolio-optimize' || job.mode === 'cpcv' ? turnoverCheck(runPortfolioBacktest(data, strategy, { ...base, params: {}, config: { ...base.config, fast: true } }).activity, [...new Set(Object.values(data).flatMap(cs => cs.map(c => c.time)).filter(t => t >= (job.config.tradeFrom ?? 0)))].sort((a, b) => a - b).map(time => ({ time })), 'orders') : undefined;
   const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, priorTrials: job.priorTrials, onProgress: progress };
   if (job.mode === 'cpcv') {
     const bars = Math.max(...Object.values(data).map(c => c.length));
@@ -109,7 +109,7 @@ async function main() {
     const audit = job.audit ? lookaheadAudit(job.candles, strategy, base) : undefined;
     return { kind: 'backtest', result: { ...r, signals: undefined }, verdict: backtestVerdict(r), audit };
   }
-  const turnoverPrecheck = job.mode === 'optimize' || job.mode === 'cpcv' ? turnoverCheck(runBacktest(job.candles, strategy, { ...base, params: {}, config: { ...base.config, fast: true } }).metrics.trades, job.candles) : undefined;
+  const turnoverPrecheck = job.mode === 'optimize' || job.mode === 'cpcv' ? turnoverCheck(runBacktest(job.candles, strategy, { ...base, params: {}, config: { ...base.config, fast: true } }).metrics.trades, job.candles.slice(job.config.tradeFrom ?? 0)) : undefined;
   const progress = (d: number, t: number) => parentPort?.postMessage({ progress: { done: d, total: t } });
   const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, priorTrials: job.priorTrials, onProgress: progress };
   if (job.mode === 'optimize') {

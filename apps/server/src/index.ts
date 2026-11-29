@@ -454,8 +454,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const trades = repo.queryTrades({ accountId, run, since, mode: req.query.mode });
     const notes = repo.allNotes();
     const extras = accountExtras(accountId);
-    const options = extras.options ? { realized: extras.options.realizedSinceReset, fees: extras.options.feesSinceReset, fills: extras.options.fillsSinceReset, openLegs: extras.options.positions.length, unrealized: extras.options.unrealized, attribution: extras.options.attribution, note: 'options are not trades in this journal (no R or stops); their realised P&L and fees since the last reset are here and are in the balance' } : null;
-    return { accountId, asOf: new Date().toISOString(), run, options, lastReset: extras.lastReset, acrossResets: extras.acrossResets, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
+    const options = extras.options ? { ...derivatives.optionsJournal(accountId, since, req.query.run === 'all'), realized: extras.options.realizedSinceReset, fees: extras.options.feesSinceReset, fills: extras.options.fillsSinceReset, openLegs: extras.options.positions.length, unrealized: extras.options.unrealized, attribution: extras.options.attribution, ruleBreaches: extras.options.ruleBreaches } : null;
+    return { accountId, asOf: new Date().toISOString(), run, options, lastReset: extras.lastReset, acrossResets: extras.acrossResets, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance, { ruleBreaches: extras.options?.ruleBreaches.length ?? 0 }), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
   });
 
   // TCA, benchmark, factor attribution, tax lots, crisis stress (analytics-routes.ts)

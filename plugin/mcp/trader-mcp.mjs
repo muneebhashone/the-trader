@@ -42511,7 +42511,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   tool("journal_trade", "One trade in full: fills, note, feedback and entry/exit snapshots.", { id: external_exports.string() }, RO, async ({ id }) => text(envelope("GET /api/trades/:id", await api.get(`trades/${encodeURIComponent(id)}`))));
   tool(
     "journal_stats",
-    "Performance and the live-money readiness checks: win rate, expectancy (R and $), profit factor, drawdown, breakdowns by setup/symbol/hour, and PSX after-tax P&L. Options are reported in their own `options` block (realised, fees, fills since the last reset, and a greeks attribution of each open leg: delta / gamma / vega / theta / residual), not as trades.",
+    "Performance and the live-money readiness checks: win rate, expectancy (R and $), profit factor, drawdown, breakdowns by setup/symbol/hour, and PSX after-tax P&L. Options are grouped into packages in `options`, with entry max-loss R, realised and marked P&L, expectancy and premium excursions when recorded. Check ruleBreaches before trading; missing marks and incomplete fill history are disclosed.",
     { accountId: acctId, days: external_exports.number().optional() },
     RO,
     async (q) => text(envelope("GET /api/stats", await api.get("stats", q)))
