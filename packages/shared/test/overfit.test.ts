@@ -1,3 +1,4 @@
+import { holmAdjustedPValues } from '../src/overfit.ts';
 import { describe, expect, it } from 'vitest';
 import { choose, cpcvPaths, cpcvSplits, hansenSpa, minBacktestLength, pbo, seededRng } from '../src/index.ts';
 
@@ -51,6 +52,17 @@ describe('MinBTL', () => {
     expect(y).toBeGreaterThan(4.5);
     expect(y).toBeLessThan(5.5);
     expect(minBacktestLength(1, 1)).toBe(0);
+  });
+});
+
+describe('Holm adjusted p-values', () => {
+  it('steps down across hypotheses and keeps adjustments monotone by rank', () => {
+    const out = holmAdjustedPValues([0.04, 0.01, 0.02, 0.8]);
+    expect(out[0]).toBeCloseTo(0.08);
+    expect(out[1]).toBeCloseTo(0.04);
+    expect(out[2]).toBeCloseTo(0.06);
+    expect(out[3]).toBeCloseTo(0.8);
+    expect(holmAdjustedPValues([0.04, 0.05, 0.06])).toEqual([0.12, 0.12, 0.12]);
   });
 });
 
