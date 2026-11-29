@@ -67,8 +67,7 @@ These are labelled in the tool, not hidden:
 
 ## Known issues (open, as of 2026-11-29)
 
-- **Venue per instrument:** the venue a desk call is scored on can fall over between Binance and Bybit, and a silent Binance stream shows as "silent" while its REST bars are still used. The venue is labelled in every result, but it is not yet locked per call.
-- **`risk_hedge` searches the held expiry only** (single legs, pairs, three-leg combinations and rolls of a short leg); other expiries and calendars you build yourself and check with `exec_combo_preview`. Its quoted prices are the touch at that moment; the package preview re-prices at its own time.
+- **`risk_hedge` searches the held expiry only** (pass `minDelta` to keep only fixes that keep your view) (single legs, pairs, three-leg combinations and rolls of a short leg); other expiries and calendars you build yourself and check with `exec_combo_preview`. Its quoted prices are the touch at that moment; the package preview re-prices at its own time.
 - **Trade-resampling Monte Carlo is a diagnostic.** It shows CAGR and closed-trade drawdown from blocks of trades sized at or below observed fractions. It suppresses percentiles below 30 usable trades or three months of history. CPCV and Deflated Sharpe remain the research headline.
 - **One-day VaR on a short-option book:** VaR is 1-day; for a book whose risk is at expiry, read it beside the max loss, the crisis replays (held and rolled) and the scenarios, as the risk-officer skill does.
 - **Large outputs:** some tools still return long arrays (option chains, bars); payoff curves are cut to ~25 points (`full: true` for all) and positioning rows appear once.
