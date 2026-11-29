@@ -618,6 +618,10 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
   if (equity.length) equity[equity.length - 1].equity = broker.summary().equity;
 
   const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast);
+  metrics.positionSizing = {
+    method: 'portfolio-weights', peakNotionalToEquity: metrics.maxExposure,
+    note: 'Strategy target weights allocate notional as fractions of equity. A stop can exit a position, but weights determine its size.',
+  };
   if (metrics.trades < 30) warnings.unshift(`Only ${metrics.trades} trades — too few to separate skill from luck.`);
   const nTimes = Math.max(1, equity.length);
   const bySymbol = symbols.map((s) => {
