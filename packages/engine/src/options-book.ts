@@ -109,6 +109,23 @@ export interface OptionsBookOptions {
 
 const EPS = 1e-9;
 
+export interface ComboPreview {
+  ok: boolean;
+  error?: string;
+  legs: { symbol: string; side: Side; qty: number; price: number; mid: number | null; feeUsd: number; premiumUsd: number; quoteTime: number | null }[];
+  /** cash now from all legs: negative = paid */
+  premiumUsd?: number;
+  feesUsd?: number;
+  /** half-spread paid vs the mid across legs (what a mid fill would have saved) */
+  spreadVsMidUsd?: number;
+  /** what the package costs (positive) or brings in (negative), before fees */
+  netPerPackageUsd?: number;
+  marginNeededUsd?: number;
+  freeMarginUsd?: number;
+  structures?: { underlying: string; legs: { symbol: string; qty: number }[]; maxLossUsd: number | null; maxGainUsd: number | null; definedRisk: boolean; note?: string; rule: ReturnType<OptionsBook['ruleStatus']> }[];
+  order?: string;
+}
+
 export interface OptionPreview {
   ok: boolean;
   error?: string;
@@ -720,6 +737,88 @@ export class OptionsBook {
     };
   }
 
+  /**
+   * A multi-leg structure checked and priced as one package: every leg at the touch, net premium and fees, margin
+   * after the whole package vs free, max loss/gain at expiry of the final structure, and the rules judged on the
+   * final structure (not leg by leg, so a seagull or condor is not refused for the order its legs are typed in).
+   * `netLimit` is the worst net price per package unit the trader accepts (USD; positive = pay, negative = receive).
+   */
+  previewCombo(legs: { symbol: string; side: Side; qty: number }[], netLimit?: number): ComboPreview {
+    const fail = (error: string, extra: Partial<ComboPreview> = {}): ComboPreview => ({ ok: false, error, legs: [], ...extra });
+    if (!legs.length || legs.length > 6) return fail('A package takes 1 to 6 legs');
+    const now = this.broker.now();
+    const priced: ComboPreview['legs'] = [];
+    let ps = [...this.positions.values()].map((p) => ({ ...p }));
+    const unds = new Set<string>();
+    for (const l of legs) {
+      const c = parseOption(l.symbol);
+      if (!c) return fail(`${l.symbol} is not an option symbol`);
+      if (c.expiry <= now) return fail(`${c.symbol} has expired`);
+      const step = c.style === 'equity' ? 1 : 0.1;
+      const qty = Number((Math.round(l.qty / step) * step).toFixed(8));
+      if (!(qty >= step - EPS)) return fail(`${c.symbol}: minimum is ${step} contract${step === 1 ? '' : 's'}`);
+      const q = this.market.quote(c.symbol);
+      const price = l.side === 'buy' ? q?.ask : q?.bid;
+      if (price == null || !(price > 0)) return fail(`${c.symbol}: no ${l.side === 'buy' ? 'offer' : 'bid'} to trade against right now`);
+      const mid = q?.bid != null && q?.ask != null && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : null;
+      const fee = this.fee(c, qty, price);
+      priced.push({ symbol: c.symbol, side: l.side, qty, price, mid, feeUsd: fee, premiumUsd: (l.side === 'buy' ? -1 : 1) * qty * c.multiplier * price, quoteTime: q?.time ?? null });
+      unds.add(c.underlying);
+      const signed = l.side === 'buy' ? qty : -qty;
+      const x = ps.find((p) => p.symbol === c.symbol);
+      if (x) x.qty += signed;
+      else ps.push({ symbol: c.symbol, contract: c, qty: signed, avgPrice: price, openedAt: 0, realized: 0, fees: 0 });
+    }
+    ps = ps.filter((p) => Math.abs(p.qty) > EPS);
+    const premiumUsd = priced.reduce((a, l) => a + l.premiumUsd, 0);
+    const feesUsd = priced.reduce((a, l) => a + l.feeUsd, 0);
+    const spreadUsd = priced.reduce((a, l) => a + (l.mid == null ? 0 : Math.abs(l.price - l.mid) * l.qty * (parseOption(l.symbol)!.multiplier)), 0);
+    const marginBefore = this.margin();
+    const marginAfter = this.margin(ps);
+    const free = this.broker.summary().freeMargin;
+    const need = marginAfter - marginBefore + feesUsd - Math.max(0, premiumUsd);
+    const structures = [...unds].map((u) => {
+      const group = ps.filter((p) => p.contract.underlying === u);
+      const c = group[0]?.contract;
+      return { underlying: u, legs: group.map((p) => ({ symbol: p.symbol, qty: p.qty })), ...(group.length ? expiryPayoff(group, this.spotOf(c!) ?? c!.strike) : { maxLossUsd: 0, maxGainUsd: 0, definedRisk: true }), rule: this.ruleStatus(u, ps) };
+    });
+    const out: ComboPreview = { ok: true, legs: priced, premiumUsd, feesUsd, spreadVsMidUsd: spreadUsd, netPerPackageUsd: -premiumUsd, marginNeededUsd: need, freeMarginUsd: free, structures, order: 'protective (buy) legs fill first, then the sells, all at the touch in one step' };
+    if (netLimit !== undefined && Number.isFinite(netLimit) && -premiumUsd > netLimit + 1e-6)
+      return { ...out, ok: false, error: `Net ${(-premiumUsd).toFixed(2)} USD is worse than your limit ${netLimit.toFixed(2)} USD at the touch; packages do not rest here, so nothing is placed` };
+    // rules on the final structure, compared with the book before (a package that reduces risk always passes)
+    const r = this.broker.account.settings.rules;
+    if (r?.enabled) {
+      for (const s of structures) {
+        const before = this.ruleStatus(s.underlying);
+        const worse = !s.rule!.within && (before?.within || (s.rule!.maxLossUsd ?? -Infinity) < (before?.maxLossUsd ?? -Infinity) - 1e-6 || (!s.definedRisk && before?.maxLossUsd != null));
+        if (worse) return { ...out, ok: false, error: `Rule: the ${s.underlying} options after this package ${s.rule!.reason ? `have ${s.rule!.reason}` : `lose up to ${(-(s.rule!.maxLossUsd ?? 0)).toFixed(0)} USD at expiry (${((s.rule!.pctEquity ?? 0) * 100).toFixed(2)}% of equity) vs your ${(r.maxRiskPct * 100).toFixed(2)}% per-trade limit`}. Add a wing or size down.` };
+      }
+    }
+    if (need > EPS && need > free + 1e-6) return { ...out, ok: false, error: `Insufficient margin for the package: need ${need.toFixed(2)} USD, free ${free.toFixed(2)} USD` };
+    return out;
+  }
+
+  /** Places a package checked by previewCombo: all legs fill now, protective legs first; nothing fills if the check fails. */
+  placeCombo(legs: { symbol: string; side: Side; qty: number }[], netLimit?: number): { preview: ComboPreview; orders: OptionOrder[] } {
+    const p = this.previewCombo(legs, netLimit);
+    if (!p.ok) throw new OrderError(p.error ?? 'package refused');
+    const ordered = [...p.legs].sort((a, b) => (a.side === b.side ? 0 : a.side === 'buy' ? -1 : 1));
+    const orders: OptionOrder[] = [];
+    const now = this.broker.now();
+    this.packageChecked = true;
+    try {
+      for (const l of ordered) {
+        const c = parseOption(l.symbol)!;
+        const o: OptionOrder = { id: this.o.idGen('oo_'), symbol: c.symbol, side: l.side, qty: l.qty, type: 'market', status: 'open', createdAt: now, updatedAt: now };
+        this.execute(o, c, l.price, 'trade', true);
+        orders.push(o);
+      }
+    } finally {
+      this.packageChecked = false;
+    }
+    return { preview: p, orders };
+  }
+
   /** Throws when the trade would take free margin below zero. */
   private checkMargin(c: OptionContract, side: Side, qty: number, price: number) {
     const before = this.margin();
@@ -739,10 +838,13 @@ export class OptionsBook {
     return all;
   }
 
+  /** set while a package already checked as a whole is filling: its legs skip the per-leg margin check */
+  private packageChecked = false;
+
   private execute(o: OptionOrder, c: OptionContract, price: number, kind: OptionFill['kind'], sync = false) {
     const now = this.broker.now();
     try {
-      if (kind === 'trade') this.checkMargin(c, o.side, o.qty, price);
+      if (kind === 'trade' && !this.packageChecked) this.checkMargin(c, o.side, o.qty, price);
     } catch (e) {
       o.status = 'rejected';
       o.reason = (e as Error).message;

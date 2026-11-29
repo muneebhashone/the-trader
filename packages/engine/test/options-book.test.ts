@@ -386,6 +386,25 @@ describe('options book: account rules', () => {
     const q = book.previewOrder({ symbol: 'BTC-25DEC26-50000-P', side: 'buy', qty: 1 });
     expect(q.ruleAfter).toMatch(/within the rules/);
   });
+  it('a package is judged on the final structure: a put spread typed short-leg-first passes, the naked short alone does not', () => {
+    const { book } = ruled(0.05);
+    // leg by leg the short is refused first
+    expect(book.previewOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 }).ok).toBe(false);
+    const legs = [
+      { symbol: 'BTC-25DEC26-54000-P', side: 'sell' as const, qty: 1 },
+      { symbol: 'BTC-25DEC26-50000-P', side: 'buy' as const, qty: 1 },
+    ];
+    const p = book.previewCombo(legs);
+    expect(p.ok).toBe(true);
+    expect(p.netPerPackageUsd).toBeCloseTo(650 - 900, 6);
+    expect(p.structures![0].maxLossUsd).toBeCloseTo(-(4000 - 250), 6);
+    expect(book.previewCombo([legs[0]]).error).toMatch(/per-trade limit/);
+    // a net limit worse than the touch refuses (packages do not rest)
+    expect(book.previewCombo(legs, -300).error).toMatch(/worse than your limit/);
+    const r = book.placeCombo(legs);
+    expect(r.orders.map((o) => o.side)).toEqual(['buy', 'sell']);
+    expect(book.positions.size).toBe(2);
+  });
   it('a held structure that breaches the current rules is reported (not closed)', () => {
     const { book, broker } = ruled(1);
     book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });

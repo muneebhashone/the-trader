@@ -42458,6 +42458,64 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     algo: external_exports.object({ style: external_exports.enum(["twap", "vwap"]), minutes: external_exports.number().min(1), limit: external_exports.number().optional(), slices: external_exports.number().int().optional() }).optional().describe("work the order over time instead")
   };
   tool(
+    "exec_combo_preview",
+    "Step 1 of 2 for a multi-leg option structure (spread, collar, seagull, condor: up to 6 legs) as ONE package: every leg priced at the touch, net premium, fees and spread vs mid, margin after the whole package, max loss/gain at expiry of the final structure, and the account rules judged on the final structure, not leg by leg. The book is re-risked with all legs added (VaR, ES, worst crisis before/after). netLimit is the worst net USD you accept (positive = pay, negative = receive); packages fill now or not at all. Protective (buy) legs fill first. Returns a token for exec_place.",
+    {
+      accountId: acctId,
+      legs: external_exports.array(external_exports.object({ symbol: external_exports.string(), side: external_exports.enum(["buy", "sell"]), qty: external_exports.number().positive().describe("contracts") })).min(1).max(6),
+      netLimit: external_exports.number().optional()
+    },
+    { readOnlyHint: true, openWorldHint: false },
+    async ({ accountId, legs, netLimit }) => {
+      const body = { accountId, legs, netLimit };
+      const p = await api.post("options/combo/preview", body);
+      const flags = [];
+      const route = await api.get("route/status").catch(() => null);
+      if (route?.killed) flags.push("Kill switch ENGAGED: it blocks routing to real brokers. This is a paper package on the simulator and is not affected.");
+      if (!p.ok) flags.push(`REFUSED: ${p.error}`);
+      for (const st of p.structures ?? []) {
+        if (!st.definedRisk) flags.push(`UNDEFINED RISK on ${st.underlying}: ${st.note ?? "max loss not bounded"}.`);
+        else if (st.maxLossUsd != null) flags.push(`${st.underlying} after the package: max loss at expiry ${(-st.maxLossUsd).toFixed(0)} USD${st.rule?.pctEquity != null ? ` (${(st.rule.pctEquity * 100).toFixed(2)}% of equity)` : ""}, max gain ${st.maxGainUsd == null ? "unlimited" : st.maxGainUsd.toFixed(0) + " USD"}.`);
+        if (st.rule && !st.rule.within) flags.push(`STILL IN BREACH after the package (${st.underlying}); risk_hedge gives the cheapest fix.`);
+      }
+      const old = (p.legs ?? []).filter((l) => l.quoteTime && Date.now() / 1e3 - l.quoteTime > 120).map((l) => l.symbol);
+      if (old.length) flags.push(`Quotes over 120 s old: ${old.join(", ")}.`);
+      let risk;
+      if (p.ok) {
+        const addOptions = p.legs.map((l) => `${l.symbol}:${(l.side === "buy" ? 1 : -1) * l.qty}`).join(",");
+        try {
+          const [before, after, sBefore, sAfter] = await Promise.all([
+            api.get("risk", { accountId }, 12e4),
+            api.get("risk", { accountId, addOptions }, 12e4),
+            api.get("stress", { accountId }, 18e4),
+            api.get("stress", { accountId, addOptions }, 18e4)
+          ]);
+          const worst = (s) => (s?.results ?? []).filter((r) => r.complete !== false && r.pnl != null).reduce((w, r) => !w || r.pnl < w.pnl ? r : w, null);
+          const wb = worst(sBefore);
+          const wa = worst(sAfter);
+          risk = {
+            model: `${after.quoted?.model ?? "HS"} (the backtest-recommended model, same as risk_book)`,
+            var95: { before: before.quoted?.var95 ?? before.var95, after: after.quoted?.var95 ?? after.var95 },
+            var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
+            es975: { before: before.es975, after: after.es975 },
+            worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } }
+          };
+        } catch (e) {
+          risk = { error: `risk check unavailable: ${e.message}` };
+        }
+      }
+      const result = { preview: p, risk, flags };
+      if (p.ok) {
+        const summary = `package: ${p.legs.map((l) => `${l.side} ${l.qty} ${l.symbol}`).join(", ")} (net ${p.netPerPackageUsd >= 0 ? "pay" : "receive"} ${Math.abs(p.netPerPackageUsd).toFixed(2)} USD, fees ${p.feesUsd.toFixed(2)} USD)`;
+        const protectedBody = netLimit === void 0 ? { ...body, netLimit: p.netPerPackageUsd + Math.max(5, Math.abs(p.netPerPackageUsd) * 0.02) } : body;
+        const pending = store2.issue({ kind: "combo", body: protectedBody }, summary);
+        result.priceProtection = `fills only if the net is no worse than ${protectedBody.netLimit.toFixed(2)} USD`;
+        result.confirm = { token: pending.token, expiresInSec: 120, summary, next: "Ask the trader to confirm, then call exec_place with this token." };
+      }
+      return text(envelope("POST /api/options/combo/preview", result));
+    }
+  );
+  tool(
     "exec_preview",
     [
       "Step 1 of 2 for any new paper order. The broker runs every check it would run on the real order (size, margin, brackets, trading rules, PSX rules, the volume cap) without placing it, and the book is re-risked with the trade added.",
@@ -42583,10 +42641,11 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async ({ token }) => {
       const p = store2.take(token);
-      const r = p.payload.kind === "algo" ? await api.post("algos", p.payload.body) : p.payload.kind === "option" ? await api.post("options/orders", p.payload.body) : await api.post("orders", p.payload.body);
+      const path3 = p.payload.kind === "algo" ? "algos" : p.payload.kind === "option" ? "options/orders" : p.payload.kind === "combo" ? "options/combo" : "orders";
+      const r = await api.post(path3, p.payload.body);
       const placed = r?.order ?? r?.algo;
       logOrder2({ via: "claude", kind: p.payload.kind, summary: p.summary, id: placed?.id, status: placed?.status, warning: r?.warning, request: p.payload.body });
-      return text(envelope(p.payload.kind === "algo" ? "POST /api/algos" : p.payload.kind === "option" ? "POST /api/options/orders" : "POST /api/orders", { placed: p.summary, ...r }));
+      return text(envelope(`POST /api/${path3}`, { placed: p.summary, ...r }));
     }
   );
   tool(

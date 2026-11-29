@@ -246,6 +246,24 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     }
     return { accountId: id, results: out };
   });
+  const comboLegs = async (body: any) => {
+    const legs = Array.isArray(body?.legs) ? body.legs.map((l: any) => ({ symbol: String(l.symbol ?? '').toUpperCase(), side: l.side === 'sell' ? 'sell' : 'buy', qty: Number(l.qty) })) : [];
+    for (const root of new Set(legs.map((l: any) => parseOption(l.symbol)?.root).filter(Boolean) as string[])) await chain(root, true);
+    return legs as { symbol: string; side: 'buy' | 'sell'; qty: number }[];
+  };
+  app.post('/api/options/combo/preview', async (req: any) => {
+    const id = d.acct(req.body?.accountId);
+    const legs = await comboLegs(req.body);
+    return bookFor(id).previewCombo(legs, req.body?.netLimit === undefined ? undefined : Number(req.body.netLimit));
+  });
+  app.post('/api/options/combo', async (req: any) => {
+    const id = d.acct(req.body?.accountId);
+    const legs = await comboLegs(req.body);
+    const r = bookFor(id).placeCombo(legs, req.body?.netLimit === undefined ? undefined : Number(req.body.netLimit));
+    save(id);
+    d.brokers.markDirty(id);
+    return { ...r, book: bookView(id) };
+  });
   app.post('/api/options/orders/preview', async (req: any) => {
     const { accountId, symbol, side, qty, type, limitPrice } = req.body ?? {};
     const id = d.acct(accountId);

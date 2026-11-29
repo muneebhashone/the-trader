@@ -26,7 +26,7 @@ Paper only: these tools never reach a real broker. Output: a short execution pla
 | 0.5–10% ADV | `algo`: VWAP over the session (stocks) or TWAP over 30–120 min (24/7 markets), with a limit if there's a price you won't pay |
 | > 10% ADV | refused by the broker. Split across days or don't trade it |
 | Market closed | say so: a market order waits for the open and can gap. Prefer a limit or wait |
-3. `exec_preview`, show the trader: size, risk at the stop, estimated cost (spread + fee) and how it compares to the risk, flags. Then **ask**.
+3. `exec_preview`, show the trader: size, risk at the stop, estimated cost (spread + fee) and how it compares to the risk, flags. Then **ask**. For a multi-leg option structure use `exec_combo_preview` (one package, one token) instead of legging in.
 4. On a yes: `exec_place` with the token (the desk guard will show the order once more). On a no or a change: preview again.
 
 ## After the fill
