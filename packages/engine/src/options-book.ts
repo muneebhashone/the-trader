@@ -811,7 +811,8 @@ export class OptionsBook {
     const efficiency = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => shockCut(x) / Math.max(1, cash(x.ms));
     const partial = uniq([...singles, ...pairs, ...triples].filter((x) => x.st?.maxLossUsd != null && cut(x) > 0 && shockCut(x) > 0));
     const tag = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => ({ ...view(x), lossCutUsd: cut(x), shockCutUsd: shockCut(x), shockCutPerUsd: efficiency(x) });
-    const closest = fixes.length ? [] : [...partial].sort((a, b) => efficiency(b) - efficiency(a)).slice(0, top).map(tag);
+    const inBounds = (f: { outsideDeltaBounds?: boolean }) => !f.outsideDeltaBounds;
+    const closest = fixes.length ? [] : [...partial].sort((a, b) => efficiency(b) - efficiency(a)).map(tag).filter(inBounds).slice(0, top);
     // the wings a PM reaches for first: buy a put below each short put (or a call above each short call), same size
     const shortLegs = held.filter((p) => p.qty < 0);
     const wings = uniq(
@@ -821,8 +822,9 @@ export class OptionsBook {
       }),
     )
       .sort((a, b) => efficiency(b) - efficiency(a))
-      .slice(0, top)
-      .map(tag);
+      .map(tag)
+      .filter(inBounds)
+      .slice(0, top);
     return {
       status,
       fixes,
@@ -830,7 +832,7 @@ export class OptionsBook {
       ...(closest.length ? { closest } : {}),
       ...(wings.length ? { wings } : {}),
       method: 'single legs, pairs, three-leg combinations of the 12 most improving moves, and rolls of each short leg (alone and with a protective buy) on the given expiry at the touch, with fees; maxLossAfterUsd is on the same basis as the rules and exec_combo_preview (held legs at their fills, new legs at the touch), maxLossFromMarkAfterUsd from today’s marks; fixes ranked by cash out, partial fixes and wings by loss removed at −30% per dollar',
-      ...(opts.minDelta !== undefined || opts.maxDelta !== undefined ? { deltaBounds: { min: opts.minDelta ?? null, max: opts.maxDelta ?? null, note: 'fixes whose delta after falls outside these bounds are left out' } } : {}),
+      ...(opts.minDelta !== undefined || opts.maxDelta !== undefined ? { deltaBounds: { min: opts.minDelta ?? null, max: opts.maxDelta ?? null, note: 'fixes, closest and wings whose delta after falls outside these bounds are left out' } } : {}),
       ...(fixes.length ? {} : opts.minDelta !== undefined || opts.maxDelta !== undefined ? { note: `no trade on this expiry both brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity and keeps delta inside your bounds: relax the bounds, add size on another expiry, or close (closeAll, which goes flat)` } : { note: `no one-, two- or three-leg trade on this expiry brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity: closeAll is the fix that fits${closest.length ? '; closest and wings are ranked by the loss they remove with the underlying 30% lower at expiry, per dollar spent (shockCutPerUsd), with max loss after shown too' : ''}` }),
     };
   }

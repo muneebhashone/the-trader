@@ -435,6 +435,8 @@ describe('options book: account rules', () => {
     // view-keeping fixes rank before view-flipping ones
     const firstFlip = (h.fixes as any[]).findIndex((f) => f.viewChange);
     if (firstFlip >= 0) expect((h.fixes as any[]).slice(firstFlip).every((f) => f.viewChange)).toBe(true);
+    const b = book.hedgeToRule('BTCUSDT', contracts, 20, { minDelta: 0.3 });
+    for (const k of ['fixes', 'closest', 'wings'] as const) for (const f of ((b as any)[k] ?? []) as any[]) expect(f.deltaAfter).toBeGreaterThanOrEqual(0.3 - 1e-9);
   });
   it('a held structure that breaches the current rules is reported (not closed)', () => {
     const { book, broker } = ruled(1);

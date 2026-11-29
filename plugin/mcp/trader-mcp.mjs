@@ -42342,6 +42342,13 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     async ({ root, expiry, pct = 25, page = 1, limit = 40, fields = "compact" }) => text(envelope("GET /api/options/chain", await api.get("options/chain", { root, expiry, pct, page, limit, fields }), { max: 200 }))
   );
   tool(
+    "market_crypto_derivs",
+    "Crypto derivatives in one line for the brief: perp funding now (Bybit, OKX; per interval and annualised, + = longs pay) and its 30-day mean and percentile, Deribit DVOL level with its 1-year percentile and 7-day change, Bybit perp open interest (coins, USD, 7-day change), and Deribit option open interest (put/call ratio, top strikes). Each piece names its venue and time; a piece that failed is listed in unavailable.",
+    { root: external_exports.string().optional().describe("BTC (default) or ETH; SOL/XRP have funding and OI but no DVOL") },
+    RO,
+    async ({ root }) => text(envelope("GET /api/crypto/derivs", await api.get("crypto/derivs", { root }, 6e4)))
+  );
+  tool(
     "deriv_surface",
     "Smile per expiry (ATM IV, 25\u0394 risk reversal and butterfly, expected move), term structure and the vol surface. Each expiry has excluded: suspect smile points left out of those numbers. realized is RV10/RV20/RV60 (close-to-close), Parkinson RV20, ATM 30-day IV and IV\u2212RV (atm30 minus rv20), with the daily bars venue, source, transport, as-of and annualization.",
     { root: external_exports.string() },
