@@ -283,6 +283,8 @@ export interface Trade {
   initialRisk?: number; // USD
   rMultiple?: number;
   equityAtOpen: number;
+  /** Largest entry notional observed at an opening or sizing fill, in USD. */
+  maxEntryNotionalUsd?: number;
   mae: number; // max adverse excursion (USD, <=0)
   mfe: number; // max favorable excursion (USD, >=0)
   flags: TradeFlag[];

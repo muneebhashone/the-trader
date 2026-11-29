@@ -133,7 +133,8 @@ export function formatPortfolio(r: PortfolioResult): string {
     `  Max drawdown ${pct(m.maxDrawdown)}  longest underwater ${m.maxDrawdownBars} bars  avg gross exposure ${pct(r.equity.reduce((a, e) => a + e.exposure, 0) / Math.max(1, r.equity.length), 0)}`,
     `  Trades ${m.trades}  win ${pct(m.winRate, 0)}  fees ${m.fees.toFixed(2)}  financing ${m.financing.toFixed(2)}`,
   ];
-  if (m.monteCarlo) lines.push(`  Monte Carlo (trade order): closed-trade max DD p95 ${pct(m.monteCarlo.maxDrawdown.p95)}, P(loss) ${pct(m.monteCarlo.probLoss, 0)}`);
+  if (m.monteCarlo?.reliable) lines.push(`  Monte Carlo (trade blocks): CAGR p5 / p50 / p95 ${pct(m.monteCarlo.cagr.p5)} / ${pct(m.monteCarlo.cagr.p50)} / ${pct(m.monteCarlo.cagr.p95)}; closed-trade max DD p5 / p50 / p95 ${pct(m.monteCarlo.maxDrawdown.p5)} / ${pct(m.monteCarlo.maxDrawdown.p50)} / ${pct(m.monteCarlo.maxDrawdown.p95)}`);
+  else if (m.monteCarlo) lines.push(`  ${m.monteCarlo.note}`);
   if (r.survivorship) {
     lines.push('', `  Delisting sensitivity (retrospective; ${r.survivorship.affectedMemberDays} affected member-days):`, `    Names: ${r.survivorship.affectedNames.join(', ') || '(none)'}`, '    Assumption     CAGR       Sharpe    max DD');
     for (const s of r.survivorship.scenarios) lines.push(`    ${(s.assumption === 'last' ? 'last price' : s.assumption === 'haircut30' ? '-30%' : '-100%').padEnd(14)} ${pct(s.cagr).padStart(8)}  ${s.sharpe.toFixed(2).padStart(8)}  ${pct(s.maxDrawdown).padStart(8)}  (${s.affectedMemberDays} member-days; ${s.affectedNames.join(', ') || 'none'})`);

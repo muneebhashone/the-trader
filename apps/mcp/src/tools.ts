@@ -473,7 +473,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   // ------------------------------------------------------------------ journal / analytics
   tool(
     'journal_trades',
-    'Closed and open trades with R-multiple, MAE/MFE, mistake flags, notes, coach feedback and snapshot paths.',
+    'Closed and open linear trades and options-package rows with entry premium, entry max-loss R, realised and marked P&L, and fees. Use allRuns for earlier reset runs. Linear rows also include mistake flags, notes, coach feedback and snapshots.',
     { accountId: acctId, limit: z.number().int().max(500).default(30), symbol: z.string().optional(), status: z.enum(['open', 'closed']).optional(), allRuns: z.boolean().default(false) },
     RO,
     async ({ allRuns, ...q }) => text(envelope('GET /api/trades', await api.get('trades', { ...q, run: allRuns ? 'all' : undefined }), { max: 500 })),

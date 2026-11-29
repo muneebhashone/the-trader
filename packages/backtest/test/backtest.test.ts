@@ -145,7 +145,31 @@ describe('quant stats', () => {
     const ci = bootstrapMeanCI(xs)!;
     expect(ci.lo).toBeLessThan(ci.mean);
     expect(ci.hi).toBeGreaterThan(ci.mean);
-    expect(monteCarloTrades([0.02, -0.01, 0.03, -0.02])).toEqual(monteCarloTrades([0.02, -0.01, 0.03, -0.02]));
+    const trades = Array.from({ length: 40 }, (_, i) => ({ pnl: i % 8 < 4 ? 20 : -10, equityAtOpen: 1000, initialRisk: 10 }));
+    const mc = monteCarloTrades(trades, 2);
+    expect(mc).toEqual(monteCarloTrades(trades, 2));
+    expect(mc).toMatchObject({ reliable: true, years: 2, blockLength: 4, riskFraction: 0.01 });
+    if (mc.reliable) {
+      expect(mc.maxDrawdown.p95).toBeGreaterThan(0);
+      expect(monteCarloTrades(trades, 1)).toMatchObject({ cagr: { p50: expect.closeTo((1 + mc.cagr.p50) ** 2 - 1, 3) } });
+    }
+  });
+
+  it('suppresses unstable trade-resampling percentiles on a 21-trade sample', () => {
+    const trades = Array.from({ length: 21 }, (_, i) => ({ pnl: i % 3 ? 550 : -200, equityAtOpen: 1000, initialRisk: 10 }));
+    const result = monteCarloTrades(trades, 0.3);
+    expect(result).toMatchObject({ reliable: false, trades: 21, note: expect.stringMatching(/too few trades for Monte Carlo/i) });
+    expect(result).not.toHaveProperty('cagr');
+    expect(result).not.toHaveProperty('probRuin');
+    expect(monteCarloTrades([...trades, ...trades], 0.1)).toMatchObject({ reliable: false, note: expect.stringMatching(/sample too short/i) });
+  });
+
+  it('caps a fixed sizing budget at the actual size of each sampled trade', () => {
+    const small = { pnl: 10, equityAtOpen: 1000, initialRisk: 5 };
+    const large = { pnl: 400, equityAtOpen: 1000, initialRisk: 100 };
+    const trades = [...Array(4).fill(small), ...Array(36).fill(large)];
+    const result = monteCarloTrades(trades, 2, 1, 0.5, () => 0);
+    expect(result).toMatchObject({ reliable: true, riskFraction: 0.1, cagr: { p50: expect.closeTo(1.01 ** 20 - 1, 8) } });
   });
 });
 

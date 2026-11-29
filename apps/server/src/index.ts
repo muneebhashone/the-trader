@@ -45,6 +45,7 @@ import { listRuns, loadRun } from './manifest.ts';
 import { loadEdges, loadGlossary, loadLessons, loadScenarios } from './content.ts';
 import { edgeData, presentEdge } from './edgedata.ts';
 import { BacktestService } from './backtest.ts';
+import { optionPackagesByRun, queryJournalTrades } from './options-journal.ts';
 import { registerDerivatives } from './derivatives-routes.ts';
 import { registerScenarioRoutes } from './scenario-routes.ts';
 
@@ -445,12 +446,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const q = req.query;
     const accountId = acct(q.accountId);
     const run = q.run === 'all' ? undefined : q.run !== undefined ? Number(q.run) : brokers.run(accountId);
-    const trades = repo.queryTrades({ accountId: q.accountId === 'all' ? undefined : accountId, symbol: q.symbol, status: q.status, mode: q.mode, run, limit: q.limit ? Number(q.limit) : 500 });
+    const trades = queryJournalTrades({ accountId: q.accountId === 'all' ? undefined : accountId, symbol: q.symbol, status: q.status, mode: q.mode, run, limit: q.limit ? Number(q.limit) : 500, linearOnly: q.kind === 'linear' }, derivatives.journalMarks);
     const notes = repo.allNotes();
     return trades.map((t) => ({ ...t, note: notes.get(t.id) ?? null, feedback: repo.feedbackFor(t.id), snapshots: repo.snapshotsFor(t.id) }));
   });
   app.get('/api/trades/:id', async (req: any) => {
-    const t = repo.getTrade(req.params.id);
+    const linear = repo.getTrade(req.params.id);
+    const t = linear ?? repo.listAccounts(true).flatMap(a => optionPackagesByRun(a.id, undefined, derivatives.journalMarks(a.id)).packages).find(p => p.id === req.params.id);
     if (!t) throw new HttpError(404, 'trade not found');
     return { ...t, note: repo.getNote(t.id) ?? null, fills: repo.fillsForTrade(t.id), feedback: repo.feedbackFor(t.id), snapshots: repo.snapshotsFor(t.id) };
   });
@@ -468,7 +470,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const trades = repo.queryTrades({ accountId, run, since, mode: req.query.mode });
     const notes = repo.allNotes();
     const extras = accountExtras(accountId);
-    const options = extras.options ? { ...derivatives.optionsJournal(accountId, since, req.query.run === 'all'), realized: extras.options.realizedSinceReset, fees: extras.options.feesSinceReset, fills: extras.options.fillsSinceReset, openLegs: extras.options.positions.length, unrealized: extras.options.unrealized, attribution: extras.options.attribution, ruleBreaches: extras.options.ruleBreaches } : null;
+    const options = extras.options ? { ...derivatives.optionsJournal(accountId, since, run), realized: extras.options.realizedSinceReset, fees: extras.options.feesSinceReset, fills: extras.options.fillsSinceReset, openLegs: extras.options.positions.length, unrealized: extras.options.unrealized, attribution: extras.options.attribution, ruleBreaches: extras.options.ruleBreaches } : null;
     return { accountId, asOf: new Date().toISOString(), run, options, lastReset: extras.lastReset, acrossResets: extras.acrossResets, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance, { ruleBreaches: extras.options?.ruleBreaches.length ?? 0 }), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
   });
 

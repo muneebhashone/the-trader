@@ -31,6 +31,7 @@ import { type RenderLevel, renderChart } from './render.ts';
 import { liquidityPools, volumeProfile } from './analysis.ts';
 import { openDb } from '@trader/server/db';
 import * as repo from '@trader/server/repo';
+import { queryJournalTrades, type JournalTrade } from '../../apps/server/src/options-journal.ts';
 import { loadInfisicalSecrets, tradingViewCredentials } from '../../apps/server/src/secrets.ts';
 import { CONTENT_DIR, INBOX_DIR, ROOT, SNAPSHOT_DIR, STATE_FILE } from '../../apps/server/src/paths.ts';
 import { loadEdges } from '../../apps/server/src/content.ts';
@@ -263,14 +264,25 @@ async function main() {
 
     case 'trades': {
       const a = resolveAccount();
-      const trades = repo.queryTrades({
+      const symbol = flags.symbol ? String(flags.symbol).trim().toUpperCase() : undefined;
+      const query = {
         accountId: a.id,
-        symbol: flags.symbol ? resolveInstrument(flags.symbol as string).symbol : undefined,
-        status: flags.open ? 'open' : undefined,
+        symbol,
+        linearSymbol: symbol ? resolveInstrument(symbol).symbol : undefined,
+        status: flags.open ? 'open' as const : undefined,
         mode: flags.mode as any,
         run: flags['all-runs'] ? undefined : a.run,
         limit: Number(flags.last ?? 20),
-      });
+      };
+      let trades = queryJournalTrades(query);
+      if (trades.some(t => 'kind' in t && t.status === 'open')) {
+        const params = new URLSearchParams({ accountId: a.id, run: String(query.run ?? 'all'), limit: String(query.limit) });
+        for (const [key, value] of Object.entries({ symbol: query.symbol, status: query.status, mode: query.mode })) if (value) params.set(key, value);
+        // The offline DB can reconstruct realised P&L. The server owns current option marks.
+        const marked = await http<JournalTrade[]>('GET', `/trades?${params}`, undefined, 3000).catch(() => []);
+        const byId = new Map(marked.filter(t => 'kind' in t).map(t => [t.id, t]));
+        trades = trades.map(t => 'kind' in t ? byId.get(t.id) ?? t : t);
+      }
       const notes = repo.allNotes();
       const enriched = trades.map((t) => ({ ...t, note: notes.get(t.id) ?? null, snapshots: repo.snapshotsFor(t.id).map((s) => path.join(ROOT, 'bridge', s.path)) }));
       return out(enriched, () => {
@@ -278,15 +290,22 @@ async function main() {
         table(
           enriched.map((t) => ({
             id: t.id,
+            run: t.run,
+            kind: 'kind' in t ? t.kind : 'linear',
             opened: formatTime(t.openedAt),
             symbol: t.symbol,
             side: t.side,
-            qty: t.qty,
-            entry: round(t.entryPrice, 5),
-            exit: round(t.exitPrice, 5) ?? '',
-            stop: t.initialStop ?? '-',
-            pnl: t.status === 'open' ? 'open' : fmtUsd(t.pnl, true),
-            R: t.rMultiple !== undefined ? t.rMultiple.toFixed(2) : '',
+            closed: t.closedAt ? formatTime(t.closedAt) : '',
+            qty: 'kind' in t ? '' : t.qty,
+            entry: 'kind' in t ? fmtUsd(t.entryNetPremium, true) : round(t.entryPrice, 5),
+            exit: 'kind' in t ? '' : round(t.exitPrice, 5) ?? '',
+            stop: 'kind' in t ? '-' : t.initialStop ?? '-',
+            pnl: t.pnl == null ? 'unknown' : 'kind' in t || t.status !== 'open' ? fmtUsd(t.pnl, true) : 'open',
+            realized: 'kind' in t ? fmtUsd(t.realized, true) : '',
+            marked: 'kind' in t ? (t.unrealized == null ? 'unknown' : fmtUsd(t.unrealized, true)) : '',
+            risk: 'kind' in t ? (t.maxLossAtEntry == null ? 'unknown' : fmtUsd(t.maxLossAtEntry)) : '',
+            fees: fmtUsd(t.fees),
+            R: t.rMultiple != null ? t.rMultiple.toFixed(2) : '',
             held: t.closedAt ? fmtDuration(t.closedAt - t.openedAt) : '',
             exit_by: t.exitReason ?? '',
             flags: t.flags.join(','),

@@ -724,7 +724,7 @@ export function computeMetrics(equity: EquityPoint[], trades: BacktestTrade[], b
     holdMaxDrawdown: maxDrawdownPct(hold),
     holdSharpe: sharpe(holdRets) * Math.sqrt(barsPerYear),
     expectancyRCI: ci ? { lo: ci.lo, hi: ci.hi } : null,
-    monteCarlo: !fast ? monteCarloTrades(trades.map((t) => t.ret)) : null,
+    monteCarlo: !fast ? monteCarloTrades(trades, equity.length > 1 ? span / (365.25 * 86400) : 0) : null,
     rejectedOrders: rejected,
     // alpha / beta / tracking error / capture against the buy-and-hold column (daily, so any timeframe works)
     vsHold: !fast ? statsVsHold(equity, 'buy & hold') : null,

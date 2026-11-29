@@ -845,6 +845,7 @@ export class Broker {
       tr.entryPrice = pos.avgPrice;
       tr.qty = Math.max(tr.qty, Math.abs(pos.qty));
       tr.openQty = Math.abs(pos.qty);
+      tr.maxEntryNotionalUsd = Math.max(tr.maxEntryNotionalUsd ?? 0, this.notionalUsd(inst, pos.qty, pos.avgPrice));
       tradeId = tr.id;
       this.addFee(pos, fee);
       if (tr.initialStop !== undefined) {
@@ -964,6 +965,7 @@ export class Broker {
       swap: 0,
       leverage,
       equityAtOpen: equity,
+      maxEntryNotionalUsd: notional,
       mae: 0,
       mfe: 0,
       flags: [],
