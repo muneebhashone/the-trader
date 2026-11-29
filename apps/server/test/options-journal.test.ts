@@ -30,6 +30,20 @@ describe('option packages in the journal', () => {
     expect(result.packages[0].mfe).toBe(200);
     expect(result.packages[1].mae).toBeNull();
   });
+  it('books a ticket that closes held legs and opens a new one as an adjustment of that structure, with 1R restated', () => {
+    const c60 = 'BTC-25DEC26-60000-C', c65 = 'BTC-25DEC26-65000-C', c68 = 'BTC-25DEC26-68000-C', p54 = 'BTC-25DEC26-54000-P';
+    const f = (id: string, symbol: string, side: 'buy' | 'sell', price: number, time: number, packageId?: string): OptionFill => ({ id, symbol, side, price, time, qty: 1, fee: 5, realized: 0, kind: 'trade', ...(packageId ? { packageId } : {}) } as OptionFill);
+    // the seagull, then one fix ticket: buy back the 54P and the 68C, sell the 65C
+    const fills = [f('a', c60, 'buy', 3000, 1000), f('b', p54, 'sell', 1500, 1001), f('c', c68, 'sell', 900, 1002), f('d', p54, 'buy', 1550, 5000, 'fix'), f('e', c68, 'buy', 950, 5001, 'fix'), f('g', c65, 'sell', 1200, 5002, 'fix')];
+    const r = optionsJournal(fills, [{ symbol: c60, qty: 1, mark: 3100 }, { symbol: c65, qty: -1, mark: 1250 }]);
+    expect(r.trades).toBe(1);
+    const pk: any = r.packages[0];
+    expect(pk.symbol).toMatch(/65000-C/);
+    expect(pk.adjustments).toBe(1);
+    expect(pk.restatedRiskUsd).toBeGreaterThan(0);
+    expect(pk.restatedRiskUsd).toBeLessThan(pk.maxLossAtEntry ?? Infinity);
+    expect(pk.riskNote).not.toMatch(/unlimited/);
+  });
   it('does not fabricate open P&L if a mark or opening history is missing', () => {
     const result = optionsJournal([fill('a', put, 'sell', 5, 1000)], [{ symbol: put, qty: -1, mark: null }]);
     expect(result.packages[0].pnl).toBeNull();
