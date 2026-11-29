@@ -10,7 +10,7 @@ export function PositionsTab() {
   if (!acc) return <div className="muted p-3">Connecting…</div>;
   const close = (symbol: string, qty?: number) => post('/positions/close', { accountId: acc.accountId, symbol, qty }).catch((e) => toast(e.message, 'error'));
   if (!acc.positions.length)
-    return <Empty title={`No open positions in ${acc.account.name}`} hint="Use the ticket on the right, or plan one on the chart with the Long/Short tool (Alt+L / Alt+S) and press “Use in ticket”." />;
+    return <Empty title={`No linear positions in ${acc.account.name}`} hint="Options are on the Desk screen and in the Options panel. To trade, use the ticket on the right, or plan one on the chart with the Long/Short tool (Alt+L / Alt+S) and press “Use in ticket”." />;
   return (
     <table className="tbl">
       <thead>
