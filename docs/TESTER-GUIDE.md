@@ -72,7 +72,7 @@ These are labelled in the tool, not hidden:
 - **`risk_hedge` searches the held expiry only** (single legs, pairs, three-leg combinations and rolls of a short leg); other expiries and calendars you build yourself and check with `exec_combo_preview`. Its quoted prices are the touch at that moment; the package preview re-prices at its own time.
 - **The trade-resampling Monte Carlo compounds resampled trades:** read its percentiles as noise on short samples. CPCV and the Deflated Sharpe are the headline for a reason.
 - **One-day VaR on a short-option book:** VaR is 1-day; for a book whose risk is at expiry, read it beside the max loss, the crisis replays (held and rolled) and the scenarios, as the risk-officer skill does.
-- **Large outputs:** some tools return long arrays (payoff curves, positioning tables).
+- **Large outputs:** some tools still return long arrays (option chains, bars); payoff curves are cut to ~25 points (`full: true` for all) and positioning rows appear once.
 
 ## 4. Feedback
 
