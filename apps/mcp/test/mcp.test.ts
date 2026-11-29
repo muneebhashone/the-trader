@@ -591,3 +591,24 @@ describe('provenance: observation time, sample, assumptions, gaps', () => {
     expect(m.stale.map((s) => s.symbol)).toEqual(['US10Y']);
   });
 });
+
+describe('strict tool arguments', () => {
+  it('rejects an argument the tool does not take instead of silently using a default', async () => {
+    const { f, calls } = fakeServer({ 'GET /api/candles': () => ({ symbol: 'BTCUSDT', candles: [] }) });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const r = await call('market_bars', { symbol: 'BTCUSDT', interval: '1d' });
+    expect(r.error).toBe(true);
+    expect(r.text).toMatch(/interval/);
+    expect(calls.length).toBe(0);
+    await client.close();
+  });
+});
+
+describe('preview VaR headline', () => {
+  it('quotes the same VaR level before and after', async () => {
+    const { sameLevelHeadline } = await import('../src/tools.ts');
+    const h = sameLevelHeadline({ headline: 'var99', quoted: { var95: 1, var99: 2 }, validated: { var95: false, var99: true } }, { headline: 'var95', quoted: { var95: 0.5, var99: 0.9 }, validated: { var95: true, var99: false } });
+    expect(h.headline).toMatchObject({ level: 'var99', before: 2, after: 0.9, validatedBefore: true, validatedAfter: false });
+    expect(h.headlineNote).toMatch(/diagnostic/);
+  });
+});

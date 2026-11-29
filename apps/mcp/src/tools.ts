@@ -148,9 +148,25 @@ export interface PendingExec {
   body: Record<string, unknown>;
 }
 
+/**
+ * One VaR level for both sides of a preview, so before and after compare like for like: the level validated on the
+ * book as it is now, else the one validated after the trade, else 99%. Each side says whether that level passed.
+ */
+export function sameLevelHeadline(before: any, after: any) {
+  const level: 'var95' | 'var99' = before?.headline ?? after?.headline ?? 'var99';
+  const v = (r: any) => r?.quoted?.[level] ?? r?.[level] ?? null;
+  const ok = (r: any) => !!r?.validated?.[level];
+  return {
+    headline: { level, before: v(before), after: v(after), validatedBefore: ok(before), validatedAfter: ok(after) },
+    headlineNote: `${level === 'var99' ? 'VaR99' : 'VaR95'} on both sides (the level ${before?.headline ? 'validated on the book now' : after?.headline ? 'validated after the trade' : 'quoted when neither level validates'}); ${ok(before) && ok(after) ? 'it passes its backtest before and after' : `it ${ok(before) ? 'passes' : 'does not pass'} its backtest before and ${ok(after) ? 'passes' : 'does not pass'} after: read the side that fails as a diagnostic`}`,
+    validated: { before: before?.validated ?? null, after: after?.validated ?? null },
+  };
+}
+
 export function registerTools(server: McpServer, api = new TraderApi(), store = new ConfirmStore<PendingExec>(), logOrder: (e: Record<string, unknown>) => void = () => {}) {
   const tool = (name: string, description: string, inputSchema: Record<string, any>, annotations: Record<string, unknown>, handler: (args: any) => Promise<Result>) =>
-    server.registerTool(name, { description, inputSchema: inputSchema as any, annotations }, (args: any) => run(() => handler(args)) as any);
+    // strict: an argument the tool does not take (say interval instead of tf) is an error naming it, never a silent default
+    server.registerTool(name, { description, inputSchema: z.object(inputSchema).strict() as any, annotations }, (args: any) => run(() => handler(args)) as any);
 
   const acctId = z.string().optional().describe('Account id (default: the active account)');
 
@@ -600,7 +616,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
             var95: { before: before.quoted?.var95 ?? before.var95, after: after.quoted?.var95 ?? after.var95 },
             var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
             es975: { before: before.es975, after: after.es975, model: after.es975Model },
-            headline: after.headline, headlineNote: after.headlineNote, validated: after.validated,
+            ...sameLevelHeadline(before, after),
             worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
           };
         } catch (e) {
@@ -672,7 +688,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
               var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
               var99Hs: { before: before.var99Hs ?? before.var99, after: after.var99Hs ?? after.var99 },
               es975: { before: before.es975, after: after.es975, model: after.es975Model },
-              headline: after.headline, headlineNote: after.headlineNote, validated: after.validated,
+              ...sameLevelHeadline(before, after),
               worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
               worstScenarioAfter: worstScen && { name: worstScen.name, pnl: worstScen.pnlUsd ?? worstScen.pnl },
               method: after.options?.method,
@@ -721,7 +737,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
           const [before, after] = await Promise.all([api.get('risk', { accountId }, 120_000), api.get('risk', { accountId, add: `${p.symbol}:${signed}` }, 120_000)]);
           risk = {
             model: `${after.quoted?.model ?? 'HS'} (the backtest-recommended model, same as risk_book)`,
-            headline: after.headline, headlineNote: after.headlineNote, validated: after.validated,
+            ...sameLevelHeadline(before, after),
             var95Before: before.quoted?.var95 ?? before.var95,
             var95After: after.quoted?.var95 ?? after.var95,
             var99Before: before.quoted?.var99 ?? before.var99,

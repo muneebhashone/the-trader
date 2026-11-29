@@ -552,7 +552,7 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
         holdUnits.set(s, 0);
         const alloc = cfg.balance / symbols.length;
         holdCash.v -= alloc;
-        holdUnits.set(s, alloc / c.close);
+        holdUnits.set(s, alloc / c.open); // bought at the open, like the strategy's first fills
         const inst = insts.get(s)!;
         if (cfg.financing && inst.perp && inst.financing === 'funding') holdNextFunding.set(s, fundingAfter(inst, t + 0.99 * tfSec));
         if (cfg.financing && inst.perp && inst.financing === 'funding' && !opts.financing?.[s]) missingHoldFunding.add(s);

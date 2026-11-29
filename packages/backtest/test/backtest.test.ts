@@ -217,6 +217,15 @@ describe('execution timing', () => {
     });
   });
 
+  it('the benchmark and a buy-and-hold strategy start from the same balance (both bought at the first open)', () => {
+    // the first traded bar opens at 100 and closes at 110: a benchmark priced from that close would start 10% behind
+    const c = flat(120, 100).map((b, i) => (i === 50 ? { ...b, open: 100, high: 111, low: 99, close: 110 } : i > 50 ? { ...b, open: 110, high: 110, low: 110, close: 110 } : b));
+    const r = runBacktest(c, buyAndHold, { ...base, config: { tradeFrom: 50 } });
+    const first = r.equity[0];
+    // the strategy pays fees and the half spread; otherwise the two marks are the same on the first bar
+    expect(Math.abs(first.equity - first.hold) / first.hold).toBeLessThan(0.01);
+  });
+
   it('a costed buy-and-hold lands just under the raw price change', () => {
     const c = walk(400, { drift: 0.001, seed: 9 });
     const r = runBacktest(c, buyAndHold, { ...base, config: { slippage: 'realistic' } });
