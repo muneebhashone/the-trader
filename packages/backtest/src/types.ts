@@ -140,6 +140,8 @@ export interface BacktestConfig {
   /** absolute spread override; default the instrument's typical spread */
   spread?: number;
   slippage?: 'off' | 'realistic' | 'harsh';
+  /** Frozen per-symbol public depth curves supplied by the research service. */
+  publicBooks?: Record<string, import('@trader/shared').BookCostCurve>;
   /** Scale execution fees and adverse slippage in replay. */
   costMultiplier?: number;
   /** resting limits (entries and targets): 'through' (default) needs price to trade beyond them; 'touch' fills at a touch */
@@ -266,7 +268,7 @@ export interface BacktestResult {
   tf: string;
   from: number;
   to: number;
-  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread' | 'ticks' | 'queueFactor' | 'calibration' | 'calibrationEvidence'>> & { spread: number; magnifier: boolean; financingSource?: string; calibration?: BacktestConfig['calibration']; calibrationEvidence?: BacktestConfig['calibrationEvidence']; ticks?: { bars: number; prints: number; source: string; queueFactor: number | false } };
+  config: Required<Omit<BacktestConfig, 'magnifier' | 'spread' | 'ticks' | 'queueFactor' | 'publicBooks' | 'calibration' | 'calibrationEvidence'>> & { spread: number; magnifier: boolean; financingSource?: string; calibration?: BacktestConfig['calibration']; calibrationEvidence?: BacktestConfig['calibrationEvidence']; ticks?: { bars: number; prints: number; source: string; queueFactor: number | false } };
   metrics: BacktestMetrics;
   trades: BacktestTrade[];
   equity: EquityPoint[];

@@ -443,7 +443,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       'Run the Strategy Lab. Every fill goes through the same broker as the paper account (spread, fees, slippage, impact, financing at the historical rate), orders fill at the next bar open, and optimise/walk-forward deflate the winner against every trial ever run on that data.',
       'mode: backtest | optimize | walkforward | cpcv | portfolio | portfolio-optimize | portfolio-walkforward. `cpcv` accepts `symbol` or a portfolio `universe`; other single-symbol modes need `symbol` and portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
       '`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5–95% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report fallbackAlpha when present (beta-matched hold, raw and effective-N adjusted p-values), fallbackAlphaFamily for Holm across reported tests, walkForwardBootstrap for thin CPCV, preRegistered.declaredOnly alongside the desk-ledger DSR for declared configs, and loadedStrategiesOnly DSR when requested. Report `positionSizing`, warmup bars, fundingCoverage and perpExposure when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.',
-      'Defaults to a decision summary. Set full: true for all server detail including equity curves.',
+      'Quote the per-symbol execution cost source in costs. Applied route calibration takes priority, then public depth, then the static model. Defaults to a decision summary. Set full: true for all server detail including equity curves.',
     ].join(' '),
     {
       mode: z.enum(['backtest', 'optimize', 'walkforward', 'cpcv', 'portfolio', 'portfolio-optimize', 'portfolio-walkforward']).default('backtest'),
@@ -461,7 +461,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       testGroups: z.number().int().min(1).optional().describe('cpcv: k test groups per split (default 2)'),
       audit: z.boolean().optional().describe('lookahead audit: re-run on truncated history'),
       force: z.boolean().optional().describe('allow a verdict despite the low-turnover pre-check'),
-      calibrated: z.boolean().optional().describe('use slippage fitted from real broker fills'),
+      calibrated: z.boolean().optional().describe('use applied route calibration when available (default true)'),
       costMultiplier: z.number().min(0).optional().describe('scale fees and slippage, for example 1.5'),
       perp: z.boolean().optional().describe('crypto as the perpetual swap with real funding history'),
       rebalance: z.enum(['none', 'daily', 'weekly']).optional().describe('Single-symbol perps: reset exposure to its entry ratio on UTC day or week boundaries. Default none.'),
@@ -485,6 +485,17 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     { readOnlyHint: false, openWorldHint: true, idempotentHint: true },
     async ({ from, to, includeTrades, full, ...a }) =>
       text(researchEnvelope(`POST /api/backtest (${a.mode})`, await api.post('backtest', { ...a, from: toUnix(from), to: toUnix(to) }, 600_000), full, includeTrades)),
+  );
+
+  tool('research_costs', 'Show cached public order-book spread and impact by USD notional for a symbol. Use refresh: true to sample free public depth. Supports crypto spot, USDT perps, and Deribit option symbols. Applied route calibration is shown separately when available.', {
+    symbol: z.string(),
+    perp: z.boolean().optional().describe('Use the USDT perpetual book for a linear symbol.'),
+    venue: z.enum(['binance', 'bybit', 'deribit']).optional().describe('Preferred public venue.'),
+    refresh: z.boolean().default(false),
+  }, { readOnlyHint: false, openWorldHint: true }, async ({ symbol, perp, venue, refresh }) =>
+    text(envelope(`${refresh ? 'POST' : 'GET'} /api/research/costs`, refresh
+      ? await api.post('research/costs', { symbol, perp, venue })
+      : await api.get('research/costs', { symbol, perp: perp === undefined ? undefined : perp ? '1' : '0', venue }))),
   );
 
   tool('research_runs', 'Recorded Lab runs (newest first): id, mode, strategy, symbols, range, code commit and hash, data and result hashes, headline numbers. Cite the run id in any research memo.', { limit: z.number().int().max(300).default(20) }, RO, async ({ limit }) =>

@@ -17,6 +17,7 @@ export * from './scenario.ts';
 export * from './psx-kse100.ts';
 export * from './psx-tax.ts';
 export * from './calibrate.ts';
+export * from './book-cost.ts';
 export * from './tca.ts';
 export * from './regression.ts';
 export * from './benchmark.ts';
