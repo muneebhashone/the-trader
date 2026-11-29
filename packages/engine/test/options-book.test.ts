@@ -418,6 +418,24 @@ describe('options book: account rules', () => {
     expect(p.structures![0].maxLossUsd).toBeCloseTo(fix.maxLossAfterUsd, 6);
     expect(p.structures![0].maxLossFromMarkUsd).not.toBeUndefined();
   });
+  it('hedgeToRule finds rolls of a short leg (buy back, sell another strike) and labels fixes that flip the view', () => {
+    const { book, broker, set } = ruled(1);
+    set('BTC-25DEC26-60000-C', 3000, 3100);
+    set('BTC-25DEC26-62000-C', 2300, 2400);
+    set('BTC-25DEC26-68000-C', 900, 950);
+    book.placeOrder({ symbol: 'BTC-25DEC26-60000-C', side: 'buy', qty: 1 });
+    book.placeOrder({ symbol: 'BTC-25DEC26-68000-C', side: 'sell', qty: 1 });
+    book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
+    broker.account.settings.rules!.maxRiskPct = 0.02;
+    const contracts = ['BTC-25DEC26-60000-C', 'BTC-25DEC26-62000-C', 'BTC-25DEC26-68000-C', 'BTC-25DEC26-54000-P', 'BTC-25DEC26-50000-P'].map((x) => parseOption(x)!);
+    const h = book.hedgeToRule('BTCUSDT', contracts, 20);
+    const roll = h.fixes.find((f: any) => f.legs.some((l: any) => l.symbol === 'BTC-25DEC26-62000-C' && l.side === 'sell') && f.legs.some((l: any) => l.symbol === 'BTC-25DEC26-68000-C' && l.side === 'buy'));
+    expect(roll).toBeTruthy();
+    for (const f of h.fixes as any[]) expect(typeof f.deltaAfter).toBe('number');
+    // view-keeping fixes rank before view-flipping ones
+    const firstFlip = (h.fixes as any[]).findIndex((f) => f.viewChange);
+    if (firstFlip >= 0) expect((h.fixes as any[]).slice(firstFlip).every((f) => f.viewChange)).toBe(true);
+  });
   it('a held structure that breaches the current rules is reported (not closed)', () => {
     const { book, broker } = ruled(1);
     book.placeOrder({ symbol: 'BTC-25DEC26-54000-P', side: 'sell', qty: 1 });
