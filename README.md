@@ -254,6 +254,8 @@ Start with [the documentation index](docs/README.md). The most used pages:
 Bug reports with a specific wrong number are the most useful thing you can send. For code, see
 [CONTRIBUTING.md](CONTRIBUTING.md): the checks every change passes, how the plugin is built, and where things live.
 [docs/THE-BAR.md](docs/THE-BAR.md) is the standard the project holds itself to.
+Please follow the [code of conduct](CODE_OF_CONDUCT.md), and report security problems privately as
+[SECURITY.md](SECURITY.md) describes. Release notes are in the [changelog](CHANGELOG.md).
 
 ## License
 

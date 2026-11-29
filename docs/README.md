@@ -45,5 +45,4 @@ Find a setup step, a desk workflow or a reference by task. New here? Start with
 ## Project
 
 - [The bar](THE-BAR.md): the standard the project holds itself to, as runnable checks.
-- [The pro desk plan](PRO-DESK.md): the plan for the Claude Code desk.
 - [Contributing](../CONTRIBUTING.md) and the [disclaimer](../DISCLAIMER.md).

@@ -23,3 +23,9 @@ data/universes/
 bridge/desk/
 data/runs/
 __pycache__/
+
+# personal: the coach's desk memory and learner profile, and your Infisical workspace
+.claude/skills/trading-coach/desk/*
+!.claude/skills/trading-coach/desk/README.md
+.claude/skills/trading-coach/learner-profile.md
+.infisical.json

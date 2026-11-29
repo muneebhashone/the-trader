@@ -1,0 +1,20 @@
+name: Feature or data source
+description: A workflow, analysis or free data source you want.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you are trying to do
+      description: The decision or workflow, as a trader would describe it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help
+  - type: input
+    id: source
+    attributes:
+      label: Free data source, if any
+      description: The project only uses free data. Link the source and its terms.

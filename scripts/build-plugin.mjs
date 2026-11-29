@@ -22,7 +22,7 @@ const OUT = path.join(ROOT, 'plugin');
 const check = process.argv.includes('--check');
 
 // skills: everything except the coach's desk/ folder (the user's market memory and lessons are personal data)
-const SKIP = (rel) => rel.split(/[\\/]/).includes('desk');
+const SKIP = (rel) => rel.split(/[\\/]/).includes('desk') || /(^|[\\/])learner-profile\.md$/.test(rel);
 const walk = (dir, base = dir) =>
   fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const p = path.join(dir, e.name);
@@ -80,7 +80,7 @@ write(
       description: 'A professional trading desk in Claude Code: premarket brief, research desk (CPCV, Deflated Sharpe), risk officer (full-revaluation VaR, stress), execution, options desk and post-mortems, on a local paper-trading server with free real-market data. Paper only.',
       author: { name: 'muneebhashone', url: 'https://github.com/muneebhashone' },
       homepage: 'https://github.com/muneebhashone/the-trader',
-      keywords: ['trading', 'quant', 'backtesting', 'risk', 'options', 'mcp'],
+      keywords: ['trading', 'claude-code', 'mcp', 'paper-trading', 'backtesting', 'quant', 'risk-management', 'options'],
     },
     null,
     2,
