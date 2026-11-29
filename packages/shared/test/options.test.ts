@@ -298,6 +298,27 @@ describe('smile, term structure, carry, margin', () => {
     for (const s of term) expect(s.rr25).not.toBeNull();
   });
 
+  it('flags a negative IV butterfly and excludes adjacent ATM term spikes from the surface', () => {
+    const strikes = [65, 70, 80, 85, 90, 95, 100, 105, 110, 115, 120, 130, 145, 160, 200];
+    const make = (days: number, iv: number, slope = 0) => strikes.map(k => {
+      const q = row(k < 100 ? 'put' : 'call', k, iv + slope * Math.abs(k - 100));
+      return { ...q, contract: { ...q.contract, expiry: now + days * 86400 } };
+    });
+    const frown = buildSmile(make(60, 0.52, -0.0005), exp, now)!;
+    expect(frown.bf25).toBeLessThan(0);
+    expect(frown.qualityWarnings).toContainEqual(expect.stringContaining('Negative 25-delta IV butterfly'));
+    const q = [...make(210, 0.26), ...make(292, 0.65), ...make(383, 0.63), ...make(450, 0.28)];
+    const term = termSummary(q, now);
+    const surface = volSurface(q, now, [-0.05, 0, 0.05]);
+    for (const i of [1, 2]) {
+      expect(term[i]).toMatchObject({ atmIv: null, expectedMove: null, excludedAtmIv: expect.any(Number) });
+      expect(term[i].qualityWarnings?.join(' ')).toMatch(/total variance/);
+      expect(surface.rows[i].iv).toEqual([null, null, null]);
+    }
+    expect(term[0].atmIv).toBeCloseTo(0.26);
+    expect(term[3].atmIv).toBeCloseTo(0.28);
+  });
+
   it('annualises close-to-close and Parkinson realised vol and subtracts RV20 from 30-day ATM', () => {
     const closes = [100];
     for (let i = 0; i < 60; i++) closes.push(closes[i] * 1.01);

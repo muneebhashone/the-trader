@@ -6,6 +6,7 @@ export * from './oanda-alpaca.ts';
 export * from './hub.ts';
 export * from './tradingview.ts';
 export * from './history.ts';
+export * from './fx-rates.ts';
 export * from './zip.ts';
 export * from './ticks.ts';
 export * from './sp500.ts';

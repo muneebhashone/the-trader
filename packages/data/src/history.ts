@@ -141,7 +141,7 @@ export function financingFrom(data: FinancingData, source: string, note?: string
       const c = carryAt(m, t);
       return { swapLong: c.long, swapShort: c.short };
     };
-  } else at = (t) => ({ swapLong: Math.max(0, stepAt(data.ff, t) + data.spread) });
+  } else at = (t) => ({ swapLong: -Math.max(0, stepAt(data.ff, t) + data.spread) });
   return { at, source, note, data };
 }
 
@@ -187,13 +187,17 @@ export async function historicalFinancing(inst: FinInstrument, from: number, to:
       stale < to - 45 * 86400 ? `a policy-rate series ends ${new Date(stale * 1000).toISOString().slice(0, 10)}; later carry is forward-filled` : undefined,
     );
   }
-  if (model === 'margin') {
-    // broker margin rates track the policy rate: keep today's spread over Fed funds, move with Fed funds
+  if (model === 'margin' && inst.market === 'stock' && inst.quote === 'USD') {
+    // The catalog stores a signed cash flow. A long borrow charge is negative in the broker.
+    const borrow = -inst.swapLong;
+    if (!Number.isFinite(borrow) || borrow <= 0 || borrow >= 1) return null;
+    // Keep the catalog rate's spread over today's Fed funds rate fixed through the sample.
     const ff = await policyRateHistory('USD').catch(() => null);
     if (!ff?.length) return null;
-    const spread = inst.swapLong - ff[ff.length - 1].rate;
+    const spread = borrow - ff[ff.length - 1].rate;
+    const term = `${spread < 0 ? '-' : '+'} ${(Math.abs(spread) * 100).toFixed(2)} percentage points`;
     const i = Math.max(0, ff.findIndex((p) => p.time >= from) - 1);
-    return financingFrom({ kind: 'margin', ff: ff.slice(i), spread }, `margin rate = Fed funds (FRED DFF) + ${(spread * 100).toFixed(2)}% (today's broker spread)`);
+    return financingFrom({ kind: 'margin', ff: ff.slice(i), spread }, `USD margin charge = Fed funds (FRED DFF) ${term}, floored at zero (catalog annual borrow rate ${(borrow * 100).toFixed(2)}%)`);
   }
   return null;
 }

@@ -1,7 +1,8 @@
-import { candleFeed, type CandleInput } from '@trader/shared';
+import { fxRateSpread } from '@trader/data';
+import { candleFeed, type CandleInput, type FxRateSpread } from '@trader/shared';
 import type { FastifyInstance } from 'fastify';
 import { parseOptionAdds } from '@trader/shared';
-import { BUILTIN_SCENARIOS, type Candle, type OptionRiskLeg, type ScenarioShock, resolveInstrument, scenarioFactorSymbols, scenarioShock, usdPer } from '@trader/shared';
+import { BUILTIN_SCENARIOS, FX_RATE_FACTOR, FX_RATE_SCENARIO, isFxPair, type Candle, type OptionRiskLeg, type ScenarioShock, resolveInstrument, scenarioFactorSymbols, scenarioShock, usdPer } from '@trader/shared';
 
 interface Deps {
   acct(id?: string): string;
@@ -9,6 +10,7 @@ interface Deps {
   optionLegs(id: string): OptionRiskLeg[];
   proposedOptionLegs?(id: string, extra: { symbol: string; qty: number }[], requireObservedIv?: boolean): Promise<{ legs: OptionRiskLeg[]; unpriced: string[] }>;
   optionPositions(id: string): { symbol: string; contract: { underlying: string } }[];
+  fxRateSpread?: typeof fxRateSpread;
   getCandles(symbol: string, tf: string, range: { limit?: number }): Promise<CandleInput & { source: string }>;
 }
 const symbolPattern = /^[A-Z0-9^=._/-]{1,40}$/i;
@@ -24,8 +26,10 @@ function validateShocks(raw: unknown): ScenarioShock[] {
     if (s.ivShift !== undefined && (typeof s.ivShift !== 'number' || !Number.isFinite(s.ivShift))) throw new Error('ivShift must be finite volatility points');
     if (s.ivShifts !== undefined && (!record(s.ivShifts) || Object.entries(s.ivShifts).some(([key, value]) => !symbolPattern.test(key) || typeof value !== 'number' || !Number.isFinite(value)))) throw new Error('ivShifts must map underlying symbols to finite volatility points');
     const names = moves.map(([key]) => key.toUpperCase());
+    if (names.includes(FX_RATE_FACTOR)) throw new Error('use rateSpreadBp for FX rate-spread shocks');
+    if (s.rateSpreadBp !== undefined && (typeof s.rateSpreadBp !== 'number' || !Number.isFinite(s.rateSpreadBp))) throw new Error('rateSpreadBp must be finite basis points');
     if (new Set(names).size !== names.length) throw new Error('duplicate factor symbols');
-    return { name: s.name.trim(), moves: Object.fromEntries(moves.map(([key, value]) => [key.toUpperCase(), value as number])), ivShift: s.ivShift as number | undefined, ivShifts: s.ivShifts as Record<string, number> | undefined };
+    return { name: s.name.trim(), moves: Object.fromEntries(moves.map(([key, value]) => [key.toUpperCase(), value as number])), rateSpreadBp: s.rateSpreadBp as number | undefined, ivShift: s.ivShift as number | undefined, ivShifts: s.ivShifts as Record<string, number> | undefined };
   });
 }
 
@@ -46,6 +50,8 @@ export function registerScenarioRoutes(app: FastifyInstance, d: Deps) {
     const unpricedOptions = heldOptions.filter((p) => !legs.some((l) => l.symbol === p.symbol)).map((p) => ({ symbol: p.symbol, underlying: p.contract.underlying })).concat(proposed.unpriced.map((sym) => ({ symbol: `${sym} (proposed)`, underlying: sym.split('-')[0] })));
     const extra = (body.add ?? []) as { symbol: string; usd: number }[];
     const underlyings = [...b.positions.values()].map(p => p.symbol).concat(extra.map(p => p.symbol.toUpperCase()), legs.map(l => l.underlying));
+    const fxSymbols = [...new Set(underlyings.filter(isFxPair).map(s => s.toUpperCase()))];
+    if (fxSymbols.length && body.includeBuiltins !== false) shocks.push(FX_RATE_SCENARIO);
     const symbols = [...new Set([...underlyings, ...scenarioFactorSymbols(shocks, underlyings)])];
     const cache = new Map<string, Promise<CandleInput & { source: string }>>();
     const fetch = (symbol: string, _tf: string, _range: { limit?: number }) => {
@@ -88,7 +94,19 @@ export function registerScenarioRoutes(app: FastifyInstance, d: Deps) {
       if (existing && existing.exposureUsd !== null) existing.exposureUsd += p.usd;
       else positions.push({ symbol, exposureUsd: p.usd });
     }
-    const report = scenarioShock({ positions, options: legs, unpricedOptions }, history, b.summary().equity, shocks);
+    const rateSpreads: Record<string, FxRateSpread> = {};
+    if (shocks.some(s => s.rateSpreadBp !== undefined)) {
+      await Promise.all(fxSymbols.map(async symbol => {
+        const { base, quote } = resolveInstrument(symbol);
+        try {
+          const rate = await (d.fxRateSpread ?? fxRateSpread)(base, quote, (history[symbol] ?? []).map(c => c.time));
+          rateSpreads[symbol] = rate;
+          for (const source of rate.sources) sources.push({ symbol, source, bars: rate.levels.length, from: rate.levels[0]?.time, to: rate.levels.at(-1)?.time });
+          warnings.push(...rate.warnings.map(w => `${symbol}: ${w}`));
+        } catch (e) { warnings.push(`${symbol}: rates spread unavailable. ${(e as Error).message}`); }
+      }));
+    }
+    const report = scenarioShock({ positions, options: legs, unpricedOptions }, history, b.summary().equity, shocks, rateSpreads);
     return { accountId, ...report, sources, warnings: [...report.warnings, ...warnings] };
   });
 }

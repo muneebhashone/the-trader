@@ -128,8 +128,8 @@ function scenarioEnvelope(report: ScenarioReport, full: boolean) {
   if (full) return envelope(endpoint, report, { max: Infinity });
   const scenarios = report.scenarios.map(({ positions = [], ...scenario }) => {
     const ranked = positions.filter(p => p.pnl !== null).sort((a, b) => Math.abs(b.pnl!) - Math.abs(a.pnl!));
-    const brief = ({ symbol, underlying, method, betaQuality, pnl, r2, ivShift, beta, factorMoves }: ScenarioReport['scenarios'][number]['positions'][number]) =>
-      ({ symbol, underlying, method, betaQuality, pnl, r2, ivShift, beta, factorMoves });
+    const brief = ({ symbol, underlying, method, betaQuality, pnl, r2, ivShift, beta, factorMoves, rateSpreadBasis, rateSpreadChanges }: ScenarioReport['scenarios'][number]['positions'][number]) =>
+      ({ symbol, underlying, method, betaQuality, pnl, r2, ivShift, beta, factorMoves, rateSpreadBasis, rateSpreadChanges });
     return {
       ...scenario,
       positionCount: positions.length,
@@ -175,7 +175,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   tool('alerts_delete', 'Delete a price alert.', { id: z.string() }, { readOnlyHint: false }, async ({ id }) => text(envelope('DELETE /api/price-alerts', await api.del(`price-alerts/${encodeURIComponent(id)}`))));
 
   // ------------------------------------------------------------------ account / market
-  tool('market_events', 'Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, GDP/PCE), earnings, projected dividends, Deribit crypto expiries, Deribit public announcements (listing, delisting, maintenance, settlement), NinjaTools token unlocks (a DefiLlama subset; no key) and dated index rebalances (MSCI, FTSE Russell GEIS 2026, and the one verified S&P date). Defaults to the active book and next 14 days. Each event has iso (UTC), local (wall clock in its own timezone, e.g. 2026-12-09 14:00 America/New_York) and inDays. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Index rebalances are stamped 16:00 America/New_York as a cash-close convention. FOMC, ECB, BoJ and BoE come from the live official page when coverage is answered and from the dated constants when it is fallback. A FRED last-good release is answered and carries its age. A Deribit announcement is timed at the effective date in the title or body when one is given (publishedAt stays the publication); otherwise time is the publication. Check coverage, asOf, estimated and warnings.', { from: z.string().optional().describe('YYYY-MM-DD or unix seconds'), to: z.string().optional(), symbols: z.array(z.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
+  tool('market_events', 'Scheduled macro events (FOMC, BoJ, ECB, BoE, OPEC ministerial, CPI, jobs, JOLTS, GDP/PCE, ISM PMI and announced Treasury auctions), earnings, projected dividends, Deribit crypto expiries, Deribit public announcements (listing, delisting, maintenance, settlement), NinjaTools token unlocks (a DefiLlama subset; no key) and dated index rebalances (MSCI, FTSE Russell GEIS 2026, and the one verified S&P date). Defaults to the active book and next 14 days. Each event has iso (UTC), local (wall clock in its own timezone, e.g. 2026-12-09 14:00 America/New_York) and inDays. FOMC statement is 14:00 America/New_York and the press conference 14:30 on the second day. BoJ is an estimated midday Tokyo window. Index rebalances are stamped 16:00 America/New_York as a cash-close convention. FOMC, ECB, BoJ and BoE come from the live official page when coverage is answered and from the dated constants when it is fallback. A FRED last-good release is answered and carries its age. A Deribit announcement is timed at the effective date in the title or body when one is given (publishedAt stays the publication); otherwise time is the publication. Check coverage, asOf, estimated and warnings.', { from: z.string().optional().describe('YYYY-MM-DD or unix seconds'), to: z.string().optional(), symbols: z.array(z.string()).optional(), accountId: acctId }, RO, async ({ from, to, symbols, accountId }) => {
     const result = await api.get('events', { from, to, symbols: symbols ? symbols.join(',') || ',' : undefined, accountId });
     return text(envelope('GET /api/events', result));
   });
@@ -303,11 +303,13 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     text(envelope('GET /api/tv/technicals', await api.get(`tv/technicals/${encodeURIComponent(symbol)}`))),
   );
 
-  tool('market_macro', 'The macro board: indices, yields, dollar, volatility, commodities, from TradingView. changePct is percent (changeUnit) versus the previous daily close (changeBasis: TradingView session). The row unit is the level, not the change. Rows older than 15 minutes carry closedSince (their market is shut or the feed is behind): never quote those as live.', {}, RO, async () => {
+  tool('market_macro', 'The macro board: indices, yields, dollar, volatility, commodities, from TradingView. Yield changes are changeBps in basis points. Price changes are changePct in percent. Both compare to the previous daily close (TradingView session). The row unit is the level, not the change. Rows older than 15 minutes carry closedSince (their market is shut or the feed is behind): never quote those as live.', {}, RO, async () => {
     const m = await api.get('tv/macro');
     const now = Date.now() / 1000;
     const rows = (m.rows ?? []).map((r: any) => {
-      const row = { ...r, changePct: percentFromFraction(r.changePct), changeUnit: 'percent', changeBasis: MACRO_CHANGE_BASIS };
+      const row = r.key === 'US10Y' || r.key === 'US02Y'
+        ? { ...r, changePct: undefined, changeBps: r.changeBps ?? (Number.isFinite(r.last) && Number.isFinite(r.prevClose) ? Number(((r.last - r.prevClose) * 100).toFixed(8)) : null), changeUnit: 'basis points', changeBasis: MACRO_CHANGE_BASIS }
+        : { ...r, changePct: percentFromFraction(r.changePct), changeUnit: 'percent', changeBasis: MACRO_CHANGE_BASIS };
       return typeof r.ageSec === 'number' && r.ageSec > 900 ? { ...row, closedSince: new Date((now - r.ageSec) * 1000).toISOString(), live: false } : { ...row, live: typeof r.ageSec === 'number' };
     });
     const old = rows.filter((r: any) => r.live === false).map((r: any) => r.key);
@@ -359,7 +361,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     RO,
     async ({ root }) => text(envelope('GET /api/crypto/derivs', await api.get('crypto/derivs', { root }, 60_000))),
   );
-  tool('deriv_surface', 'Smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure and the vol surface. Each expiry has excluded: suspect smile points left out of those numbers. realized is RV10/RV20/RV60 (close-to-close), Parkinson RV20, ATM 30-day IV and IV−RV (atm30 minus rv20), with the daily bars venue, source, transport, as-of and annualization.', { root: z.string() }, RO, async ({ root }) =>
+  tool('deriv_surface', 'Smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure and the vol surface. Each expiry has excluded for suspect strikes and qualityWarnings for negative butterflies or total-variance drops. Calendar-flagged ATM rows and affected surface cells are suppressed. realized is RV10/RV20/RV60 (close-to-close), Parkinson RV20, ATM 30-day IV and IV−RV (atm30 minus rv20), with the daily bars venue, source, transport, as-of and annualization.', { root: z.string() }, RO, async ({ root }) =>
     text(envelope('GET /api/options/surface', await api.get('options/surface', { root }), { max: 80 })),
   );
   tool('deriv_curve', 'Futures term structure with basis and annualised carry (Deribit futures/perp; CME-style contract months for CL, NG, GC, ES, ZN, 6E…).', { root: z.string() }, RO, async ({ root }) =>
@@ -442,7 +444,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     [
       'Run the Strategy Lab. Every fill goes through the same broker as the paper account (spread, fees, slippage, impact, financing at the historical rate), orders fill at the next bar open, and optimise/walk-forward deflate the winner against every trial ever run on that data.',
       'mode: backtest | optimize | walkforward | cpcv | portfolio | portfolio-optimize | portfolio-walkforward. `cpcv` accepts `symbol` or a portfolio `universe`; other single-symbol modes need `symbol` and portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
-      '`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5–95% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report fallbackAlpha when present (beta-matched hold, raw and effective-N adjusted p-values), fallbackAlphaFamily for Holm across reported tests, walkForwardBootstrap for thin CPCV, preRegistered.declaredOnly alongside the desk-ledger DSR for declared configs, and loadedStrategiesOnly DSR when requested. Report `positionSizing`, warmup bars, fundingCoverage and perpExposure when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.',
+      '`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5–95% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Treat full-sample results as in-sample. For plain backtests cite alpha versus buy-and-hold and its t-stat for the verdict. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report fallbackAlpha when present (beta-matched hold, raw and effective-N adjusted p-values), fallbackAlphaFamily for Holm across reported tests, walkForwardBootstrap for thin CPCV, preRegistered.declaredOnly alongside the desk-ledger DSR for declared configs, and loadedStrategiesOnly DSR when requested. Report `positionSizing`, warmup bars, fundingCoverage and perpExposure when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.',
       'Quote the per-symbol execution cost source in costs. Applied route calibration takes priority, then public depth, then the static model. Defaults to a decision summary. Set full: true for all server detail including equity curves.',
     ].join(' '),
     {
@@ -468,7 +470,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       preRegistered: z.object({
         hypothesis: z.string().min(1),
         config: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
-        declaredAt: z.string().describe('ISO date or timestamp supplied by the user.'),
+        declaredAt: z.string().describe('User-supplied ISO date or timestamp; server clock skew allowed up to 10 minutes.'),
       }).optional().describe('Evaluate one fixed strategy configuration with backtest, portfolio or cpcv. Incompatible with optimize and params.'),
       magnify: z.string().optional().describe('lower timeframe for the bar magnifier, e.g. 5m'),
       maxTrials: z.number().int().optional(),
@@ -539,13 +541,13 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   tool('risk_stress', "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book. `roll: true` keeps option hedges on at constant tenor (expiring legs are re-opened at the same moneyness) instead of holding them to expiry; when options expire inside a window and roll is not set, `rolled` carries that replay too, next to the held one.", { accountId: acctId, add: adds, addOptions: optAdds, roll: z.boolean().optional() }, RO, async ({ accountId, add, addOptions, roll }) =>
     text(envelope('GET /api/stress', await api.get('stress', { accountId, add: addQ(add), addOptions: optQ(addOptions), roll: roll === undefined ? undefined : roll ? '1' : '0' }, 180_000))),
   );
-  tool('risk_scenarios', 'Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. BTC/ETH use QQQ for generic equity shocks and the requested USD factor for dollar shocks. The total excluding weak beta fits is a sensitivity. Incomplete results exclude unknown positions. Set full: true for every position and leg. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).', {
+  tool('risk_scenarios', 'Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. BTC/ETH use QQQ for generic equity shocks and the requested USD factor for dollar shocks. The FX 2y spread -50bp scenario uses the base-minus-quote yield spread or a labelled policy-rate proxy. The total excluding weak beta fits is a sensitivity. Incomplete results exclude unknown positions. Set full: true for every position and leg. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).', {
     accountId: acctId,
     full: z.boolean().default(false),
     add: adds,
     addOptions: optAdds,
     includeBuiltins: z.boolean().optional().describe('Defaults to true; set false to run only custom shocks.'),
-    shocks: z.array(z.object({ name: z.string(), moves: z.record(z.string(), z.number().min(-1)), ivShift: z.number().optional(), ivShifts: z.record(z.string(), z.number()).optional() })).optional().describe('Custom scenarios, e.g. {name:"SPY -10%",moves:{SPY:-0.1},ivShift:20}; ivShifts overrides ivShift by underlying.'),
+    shocks: z.array(z.object({ name: z.string(), moves: z.record(z.string(), z.number().min(-1)), ivShift: z.number().optional(), ivShifts: z.record(z.string(), z.number()).optional(), rateSpreadBp: z.number().optional().describe('FX base-minus-quote rate shock in basis points') })).optional().describe('Custom scenarios, e.g. {name:"SPY -10%",moves:{SPY:-0.1},ivShift:20}; ivShifts overrides ivShift by underlying.'),
   }, RO, async ({ full, ...args }) => text(scenarioEnvelope(await api.post<ScenarioReport>('risk/scenarios', args, 120_000), full)));
 
   // ------------------------------------------------------------------ journal / analytics
