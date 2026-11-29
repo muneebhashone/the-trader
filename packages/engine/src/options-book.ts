@@ -808,12 +808,28 @@ export class OptionsBook {
       const outside = (opts.minDelta !== undefined && after < opts.minDelta - 1e-9) || (opts.maxDelta !== undefined && after > opts.maxDelta + 1e-9);
       return { ...v, deltaBefore, deltaAfter: after, ...(viewChange ? { viewChange } : {}), ...(outside ? { outsideDeltaBounds: true } : {}) };
     };
-    const view = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => withDelta({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, maxLossFromMarkAfterUsd: x.st!.maxLossFromMarkUsd ?? null, pctEquityAfter: x.st!.pctEquity }, x.ms);
+    // all in: the structure's max loss plus what closing held legs realises at the touch and every fee of the fix,
+    // so a fix that looks inside the limit on the structure alone is not generous by the cost of getting there
+    const eqNow = this.broker.summary().equity;
+    const allIn = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => {
+      let realised = 0;
+      for (const m of x.ms) {
+        const h = held.find((p) => p.symbol === m.symbol);
+        if (!h || (m.side === 'buy') === h.qty > 0) continue;
+        const closed = Math.min(m.qty, Math.abs(h.qty));
+        realised += Math.sign(h.qty) * closed * h.contract.multiplier * (m.price - h.avgPrice);
+      }
+      const fees = x.ms.reduce((a, m) => a + m.fee, 0);
+      const total = x.st!.maxLossUsd == null ? null : x.st!.maxLossUsd + realised - fees;
+      const pct = total == null || !(eqNow > 0) ? null : -total / eqNow;
+      return { allInMaxLossUsd: total, allInPctEquity: pct, realisedOnClosesUsd: realised, feesUsd: fees, ...(pct != null && pct > status.limitPct + 1e-9 ? { allInOverLimit: `all in (structure max loss ${(-(x.st!.maxLossUsd ?? 0)).toFixed(0)} + ${(-realised).toFixed(0)} realised on the legs closed + ${fees.toFixed(0)} fees) it is ${(pct * 100).toFixed(2)}% of equity, above the ${(status.limitPct * 100).toFixed(2)}% limit the rule checks on the structure` } : {}) };
+    };
+    const view = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => withDelta({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, maxLossFromMarkAfterUsd: x.st!.maxLossFromMarkUsd ?? null, pctEquityAfter: x.st!.pctEquity, ...allIn(x) }, x.ms);
     const fixes = uniq(ok)
       .map(view)
       .filter((f: any) => !f.outsideDeltaBounds)
       // fixes that keep the book's view first (a hedge), then the ones that flip its delta; each group by cash out
-      .sort((a, b) => Number(!!(a as any).viewChange) - Number(!!(b as any).viewChange) || a.cashOutUsd - b.cashOutUsd || (b.maxLossAfterUsd ?? 0) - (a.maxLossAfterUsd ?? 0))
+      .sort((a, b) => Number(!!(a as any).viewChange) - Number(!!(b as any).viewChange) || Number(!!(a as any).allInOverLimit) - Number(!!(b as any).allInOverLimit) || a.cashOutUsd - b.cashOutUsd || (b.maxLossAfterUsd ?? 0) - (a.maxLossAfterUsd ?? 0))
       .slice(0, top);
     // closing every leg at the touch: always a fix, and the yardstick for the others
     const closeMoves = held.map((p) => moves.find((m) => m.symbol === p.symbol && m.qty === Number(Math.abs(p.qty).toFixed(8)) && m.side === (p.qty > 0 ? 'sell' : 'buy'))).filter((m): m is Move => !!m);
