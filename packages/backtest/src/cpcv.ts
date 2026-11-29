@@ -48,6 +48,23 @@ export interface CpcvOptions extends Pick<OptimizeOptions, 'symbol' | 'tf' | 'co
 
 export type CpcvVerdict = 'likely-real' | 'inconclusive' | 'likely-overfit';
 
+interface DsrHeadline {
+  deskLedger: { value: number | null; rawTrials: number; effectiveTrials: number | null };
+  runOnly: { value: number | null; rawTrials: number; effectiveTrials: number | null };
+  inheritedTrials: number;
+  note: string;
+}
+
+interface PboAssessment {
+  status: 'unavailable' | 'diagnostic' | 'usable';
+  reasons: string[];
+  method: string;
+}
+
+const CSCV_BLOCKS = 16;
+const PBO_METHOD = 'CSCV on the full return matrix, independent of CPCV purge and path count.';
+const DSR_NOTE = 'Desk-ledger DSR governs the verdict. Run-only DSR is a sensitivity that excludes inherited trials.';
+
 export interface CpcvResult {
   selectionRule: SelectionRule;
   requestedConfig: RequestedConfig;
@@ -70,7 +87,7 @@ export interface CpcvResult {
   unmatchedTrainSplits: number;
   trainingActivity: { testGroups: number[]; sampleYears: number; minTrades: number; requestedActivity: number | null; requestedBorderline: boolean; selected: boolean }[];
   pbo: { pbo: number; degradationSlope: number; probLoss: number; combinations: number } | null;
-  best: { params: Params; sharpe: number; trades: number; borderlineActivity: boolean } | null;
+  best: { params: Params; sharpe: number; trades: number; borderlineActivity: boolean; positionSizing?: import('./types.ts').PositionSizing } | null;
   /** DSR against the effective number of independent trials (drives the verdict) */
   deflatedSharpe: number | null;
   /** DSR against the raw trial count: the conservative bound */
@@ -106,7 +123,7 @@ export interface CpcvResult {
   vsHold: { holdSharpe: number; beta: number; alphaSpaPValue: number | null; beats: boolean } | null;
   trialStats: TrialStats;
   cumulativeTrials: number;
-  headline: { oosSharpeMedian: number | null; oosSharpeStatistic: { label: string; value: number } | null; walkForwardOosSharpe: number | null; walkForwardEfficiency: number | null; dsr: number | null; pbo: number | null; verdict: CpcvVerdict; reasons: string[] };
+  headline: { oosSharpeMedian: number | null; oosSharpeStatistic: { label: string; value: number } | null; walkForwardOosSharpe: number | null; walkForwardEfficiency: number | null; dsr: number | null; deflation: DsrHeadline; pbo: number | null; pboAssessment: PboAssessment; verdict: CpcvVerdict; reasons: string[] };
 }
 
 const q = (xs: number[], p: number) => {
@@ -119,7 +136,7 @@ const q = (xs: number[], p: number) => {
 
 export interface CpcvPortfolioOptions extends PortfolioOptions, Omit<CpcvOptions, 'symbol' | 'tf' | 'config' | 'params' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'> {}
 
-type Column = { params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number; holds: number[]; holdDays: number[]; activityIntervals: [number, number][]; isRequested: boolean; borderlineActivity: boolean };
+type Column = { positionSizing?: import('./types.ts').PositionSizing; params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number; holds: number[]; holdDays: number[]; activityIntervals: [number, number][]; isRequested: boolean; borderlineActivity: boolean };
 
 export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptions): CpcvResult {
   let benchmark: { time: number; hold: number }[] = [];
@@ -211,7 +228,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     }
     if (r.metrics.barsPerYear > 0) allTrialSharpes.push(r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear));
     const holds = r.holds;
-    if (((r.activity ?? r.metrics.trades) >= selectionRule.minTrades || (sameRequested(p) && requestedConfig.borderlineActivity)) && (opts.maxDrawdown === undefined || r.metrics.maxDrawdown <= opts.maxDrawdown)) cols.push({ params: p, rets, trades: r.metrics.trades, sharpe: r.metrics.sharpe, srBar: r.metrics.barsPerYear > 0 ? r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) : 0, holds, holdDays: r.holdDays, activityIntervals: r.activityIntervals, isRequested: sameRequested(p), borderlineActivity: sameRequested(p) && requestedConfig.borderlineActivity });
+    if (((r.activity ?? r.metrics.trades) >= selectionRule.minTrades || (sameRequested(p) && requestedConfig.borderlineActivity)) && (opts.maxDrawdown === undefined || r.metrics.maxDrawdown <= opts.maxDrawdown)) cols.push({ positionSizing: r.metrics.positionSizing, params: p, rets, trades: r.metrics.trades, sharpe: r.metrics.sharpe, srBar: r.metrics.barsPerYear > 0 ? r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) : 0, holds, holdDays: r.holdDays, activityIntervals: r.activityIntervals, isRequested: sameRequested(p), borderlineActivity: sameRequested(p) && requestedConfig.borderlineActivity });
     opts.onProgress?.(n + 1, sets.length);
   });
   const ann = Math.sqrt(barsPerYear || 252);
@@ -223,7 +240,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
 
   const empty = (why: string): CpcvResult => ({
     selectionRule, requestedConfig, groupsTried, configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, details: { oosSharpeBand: null }, chosen: [], unmatchedTrainSplits: 0, trainingActivity: [], pbo: null, best: null, effectiveConfigs: cols.length, configEffectiveN: 0, ledgerEffectiveTrials: null, oosBandIsDistribution: false, purge: 0,
-    deflatedSharpe: null, deflatedSharpeRawTrials: null, runOnlyDeflatedSharpe: null, inheritedOnlyDeflatedSharpe: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, purgeSensitivity: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: null, oosSharpeStatistic: null, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
+    deflatedSharpe: null, deflatedSharpeRawTrials: null, runOnlyDeflatedSharpe: null, inheritedOnlyDeflatedSharpe: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, purgeSensitivity: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: null, oosSharpeStatistic: null, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr: null, deflation: { deskLedger: { value: null, rawTrials: Ntr, effectiveTrials: null }, runOnly: { value: null, rawTrials: trialStats.n, effectiveTrials: null }, inheritedTrials: prior?.n ?? 0, note: DSR_NOTE }, pbo: null, pboAssessment: { status: 'unavailable', reasons: [why], method: PBO_METHOD }, verdict: 'inconclusive', reasons: [why] },
   });
   if (!cols.length) return empty(`no configuration met the ${selectionRule.minTrades}-${activity} minimum${opts.maxDrawdown === undefined ? '' : ` and ${(opts.maxDrawdown * 100).toFixed(1)}% maximum drawdown`}; no trials added to the ledger. Lower minTrades or loosen maxDrawdown, or use a longer sample.`);
 
@@ -326,7 +343,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   const matrix = Array.from({ length: T }, (_, t) => cols.map((c) => c.rets[t]));
   let pboOut: CpcvResult['pbo'] = null;
   if (cols.length >= 2 && T >= 64) {
-    const r = pbo(matrix, 16);
+    const r = pbo(matrix, CSCV_BLOCKS);
     pboOut = { pbo: r.pbo, degradationSlope: r.degradationSlope, probLoss: r.probLoss, combinations: r.combinations };
   }
   const bestCol = cols.reduce((a, c) => (c.sharpe > a.sharpe ? c : a), cols[0]);
@@ -387,8 +404,8 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   // floored at the number of distinct configs the splits actually chose and at 2, so MinBTL can never round to 0 years
   const distinctChosen = new Set(chosen.map((c) => JSON.stringify(c.params))).size;
   const nEff = Math.max(2, distinctChosen, Math.round(effectiveConfigs + ((prior?.n ?? 0) + (separateRequested ? 1 : 0)) * (effectiveConfigs / Math.max(1, cols.length))));
-  const oosBandIsDistribution = nEff >= 3 && pathSharpes.length >= 6;
-  if (!oosBandIsDistribution) sourceWarnings.push(`OOS band is not a distribution: configEffectiveN ${effectiveConfigs.toFixed(2)} (current-run configurations), ledgerEffectiveTrials ${nEff} (deflation across runs), and ${pathSharpes.length} paths; too few effective trials or paths.`);
+  const oosBandIsDistribution = effectiveConfigs >= 3 && pathSharpes.length >= 6 && !purgeCapped && !unmatchedTrainSplits;
+  if (!oosBandIsDistribution) sourceWarnings.push(`OOS band is not a distribution: configEffectiveN ${effectiveConfigs.toFixed(2)} (current-run configurations), ledgerEffectiveTrials ${nEff} (deflation across runs), and ${pathSharpes.length} paths. The band needs at least 3 effective current-run configurations, 6 paths, and full purge and training coverage.`);
   // DSR deflates by the effective number of independent trials (Bailey & López de Prado 2014: correlated trials are
   // not independent draws); the raw-count DSR is reported beside it as the conservative bound
   const dsr = deflatedSharpe(Array.from(bestCol.rets.subarray(1)), nEff, srVar);
@@ -397,6 +414,12 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   const runOnlyDeflatedSharpe = { value: deflatedSharpe(Array.from(bestCol.rets.subarray(1)), runEffectiveTrials, statsVariance(runStats) ?? moments(cols.map(c => c.srBar)).std ** 2), rawTrials: trialStats.n + (opts.currentRunPriorTrials?.n ?? 0), effectiveTrials: runEffectiveTrials, label: 'This-run-only DSR sensitivity; the headline DSR uses the global ledger by design.' };
   const inherited = prior ? { n: prior.n - (opts.currentRunPriorTrials?.n ?? 0), sum: prior.sum - (opts.currentRunPriorTrials?.sum ?? 0), sumSq: prior.sumSq - (opts.currentRunPriorTrials?.sumSq ?? 0) } : undefined;
   const inheritedOnlyDeflatedSharpe = inherited && inherited.n > 0 ? { value: deflatedSharpe(Array.from(bestCol.rets.subarray(1)), Math.max(2, Math.round(inherited.n * effectiveConfigs / Math.max(1, cols.length))), statsVariance(inherited) ?? srVar), rawTrials: inherited.n, label: 'Inherited ledger only sensitivity; headline uses global ledger including this run.' } : null;
+  const deflation: DsrHeadline = {
+    deskLedger: { value: dsr, rawTrials: Ntr, effectiveTrials: nEff },
+    runOnly: { value: runOnlyDeflatedSharpe.value, rawTrials: runOnlyDeflatedSharpe.rawTrials, effectiveTrials: runEffectiveTrials },
+    inheritedTrials: inherited?.n ?? 0,
+    note: DSR_NOTE,
+  };
   const dsrRaw = deflatedSharpe(Array.from(bestCol.rets.subarray(1)), Ntr, srVar);
   const luckSharpe = expectedMaxSharpe(nEff, srVar) * ann;
   const minYears = minBacktestLength(nEff, bestCol.sharpe);
@@ -434,12 +457,25 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   // ---- headline
   const med = q(pathSharpes, 0.5);
   const P = pboOut?.pbo ?? null;
+  const pboReasons: string[] = [];
+  if (P === null) pboReasons.push('CSCV needs at least two evaluated configurations and enough bars for its blocks.');
+  else {
+    if (effectiveConfigs < 3) pboReasons.push('Fewer than three effective current-run configurations.');
+    if (paths.length < 6) pboReasons.push('Fewer than six CPCV paths to corroborate the result.');
+    if (purgeCapped || unmatchedTrainSplits) pboReasons.push('CPCV has capped purge or incomplete training coverage.');
+    if (measuredHoldingBars !== null && measuredHoldingBars > Math.floor(T / CSCV_BLOCKS)) pboReasons.push('The 95th-percentile holding period exceeds a CSCV block.');
+  }
+  const pboAssessment: PboAssessment = { status: P === null ? 'unavailable' : pboReasons.length ? 'diagnostic' : 'usable', reasons: pboReasons, method: PBO_METHOD };
   const statisticLabel = paths.length === 1 ? 'single path Sharpe' : paths.length === 2 ? 'mean of 2 paths' : 'median path Sharpe';
   const statistic = paths.length === 2 ? (pathSharpes[0] + pathSharpes[1]) / 2 : med;
   if (coverageReason) reasons.push(coverageReason);
-  if (P !== null) reasons.push(`PBO ${(P * 100).toFixed(0)}%: the in-sample winner ranks below median out of sample in ${(P * 100).toFixed(0)}% of ${pboOut!.combinations} splits`);
-  if (dsr !== null) reasons.push(`Deflated Sharpe ${(dsr * 100).toFixed(0)}% against ${nEff} effective trials (${Ntr} raw: ${dsrRaw === null ? 'n/a' : `${(dsrRaw * 100).toFixed(0)}%`}); luck alone reaches SR ${luckSharpe.toFixed(2)}`);
-  if (purgeCapped) reasons.push(`purge capped at ${purge} bars (a quarter of a block) though the 95th-percentile hold is longer: trades straddle train and test, so no verdict is given (inconclusive); use fewer groups or more data`);
+  if (P !== null) reasons.push(`PBO${pboAssessment.status === 'diagnostic' ? ' (diagnostic only)' : ''} ${(P * 100).toFixed(0)}%: the in-sample winner ranks below median out of sample in ${(P * 100).toFixed(0)}% of ${pboOut!.combinations} CSCV splits`);
+  if (pboAssessment.status === 'diagnostic') reasons.push(...pboReasons);
+  if (dsr !== null) {
+    const own = deflation.runOnly;
+    reasons.push(`Desk-ledger DSR ${(dsr * 100).toFixed(1)}% (${Ntr} raw, ${nEff} effective, ${deflation.inheritedTrials} inherited); run-only DSR ${own.value === null ? 'unavailable' : `${(own.value * 100).toFixed(1)}%`} (${own.rawTrials} raw, ${own.effectiveTrials} effective), sensitivity only.`);
+  }
+  if (purgeCapped) reasons.push(`purge capped at ${purge} bars (a quarter of a block) below the required ${wantPurge} bars: train and test may share trade exposure. Inconclusive. Use fewer groups or more data.`);
   reasons.push(`CPCV: ${statisticLabel} ${statistic.toFixed(2)} over ${paths.length} paths${oosBandIsDistribution ? ` (5–95%: ${q(pathSharpes, 0.05).toFixed(2)} to ${q(pathSharpes, 0.95).toFixed(2)})` : '; band is not a distribution and is reported only in details'}`);
   reasons.push('Training activity is counted only for completed trades or orders inside each purged train window; each split uses its own duration-scaled threshold.');
   reasons.push(`Purge layouts tried: ${groupsTried.length}; selected ${N} groups and ${k} test groups (purge ${purge} bars).`);
@@ -457,8 +493,8 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   // A positive out-of-sample median is never called overfit: it is at most inconclusive.
   if (purgeCapped || paths.length < 6 || unmatchedTrainSplits > 0) verdict = 'inconclusive';
   else if (med <= 0) verdict = 'likely-overfit';
-  else if (P !== null && P < 0.2 && dsr !== null && dsr > 0.95 && (minBtl?.ok ?? false) && spaOk && (vsHold?.beats ?? false) && !purgeCapped) verdict = 'likely-real';
-  if (P !== null && P > 0.5 && verdict !== 'likely-overfit') reasons.push('PBO above ½ blocks likely-real: the in-sample winner is not reliably the out-of-sample winner');
+  else if (pboAssessment.status === 'usable' && P !== null && P < 0.2 && dsr !== null && dsr > 0.95 && (minBtl?.ok ?? false) && spaOk && (vsHold?.beats ?? false) && !purgeCapped) verdict = 'likely-real';
+  if (pboAssessment.status === 'usable' && P !== null && P > 0.5 && verdict !== 'likely-overfit') reasons.push('PBO above ½ blocks likely-real: the in-sample winner is not reliably the out-of-sample winner');
   if (unmatchedTrainSplits) reasons.push(`${unmatchedTrainSplits} training splits found no eligible configuration; flat test blocks and an inconclusive verdict.`);
   if (requestedConfig.borderlineActivity) reasons.push(`Requested configuration has borderline activity (${requestedConfig.activity} of ${selectionRule.minTrades}); the 20% tolerance is applied only to it.`);
   if (cols.length < 2) reasons.push('only one configuration traded: PBO needs a search to judge');
@@ -478,7 +514,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     unmatchedTrainSplits,
     trainingActivity,
     pbo: pboOut,
-    best: { params: bestCol.params, sharpe: bestCol.sharpe, trades: bestCol.trades, borderlineActivity: bestCol.borderlineActivity },
+    best: { positionSizing: bestCol.positionSizing, params: bestCol.params, sharpe: bestCol.sharpe, trades: bestCol.trades, borderlineActivity: bestCol.borderlineActivity },
     deflatedSharpe: dsr,
     deflatedSharpeRawTrials: dsrRaw,
     runOnlyDeflatedSharpe,
@@ -501,6 +537,6 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     warnings: [...sourceWarnings],
     trialStats,
     cumulativeTrials: Ntr,
-    headline: { oosSharpeMedian: paths.length > 2 ? med : null, oosSharpeStatistic: { label: statisticLabel, value: statistic }, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr, pbo: P, verdict, reasons },
+    headline: { oosSharpeMedian: paths.length > 2 ? med : null, oosSharpeStatistic: { label: statisticLabel, value: statistic }, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr, deflation, pbo: P, pboAssessment, verdict, reasons },
   };
 }

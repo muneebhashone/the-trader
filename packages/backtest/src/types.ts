@@ -184,6 +184,18 @@ export interface EquityPoint {
   exposure: number; // signed position notional / equity
 }
 
+export type PositionSizing =
+  | {
+      method: 'entry-orders';
+      defaultStopRiskFraction: number;
+      filledEntries: { stopRisk: number; notional: number; explicitQty: number };
+      stopRiskFractionRange: [number, number] | null;
+      notionalFractionRange: [number, number] | null;
+      peakNotionalToEquity: number;
+      note: string;
+    }
+  | { method: 'portfolio-weights'; peakNotionalToEquity: number; note: string };
+
 export interface BacktestMetrics {
   bars: number;
   years: number;
@@ -202,6 +214,7 @@ export interface BacktestMetrics {
   exposure: number; // fraction of bars in the market
   /** Peak absolute position notional / equity at bar closes; not an intrabar maximum. */
   maxExposure: number;
+  positionSizing?: PositionSizing;
   trades: number;
   winRate: number;
   profitFactor: number | null;

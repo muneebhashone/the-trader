@@ -512,11 +512,18 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
       // ES from the same model as the VaR it sits next to; plain historical ES stays as es975Hs
       es975: raw.quoted?.es975 ?? raw.es975,
       es975Hs: raw.es975,
-      es975Model: `${raw.quoted?.model ?? 'HS'} (same model as var95 / var99). ES 97.5% is calibrated to sit near VaR 99% (Basel FRTB); a little below it means the tail past 97.5% is thin, well above it means fat`,
+      es975Model: `${raw.quoted?.model ?? 'HS'} (same model as var95 / var99). ES is the mean loss in that model’s 97.5% tail`,
       validated: raw.quoted?.validated ?? null,
-      headline: raw.quoted?.headline ?? 'var95',
-      headlineNote: raw.quoted?.headline === 'var99' ? 'lead with VaR99: it passes its backtest on this book and the 95% level does not' : undefined,
-      volAnnNote: 'volAnn is the book’s annualised USD P&L volatility ÷ gross exposure, not any single asset’s realised vol',
+      headline: raw.quoted.headline,
+      headlineNote: raw.quoted.headline === null ? 'No validated VaR. The 95% and 99% estimates are diagnostics.'
+        : raw.quoted.headline === 'var99' ? 'VaR99 passed validation. VaR95 is diagnostic.' : 'VaR95 passed validation.',
+      volatility: {
+        usdAnnualized: raw.volUsd,
+        fractionOfGrossExposure: raw.grossExposure > 0 ? raw.volUsd / raw.grossExposure : null,
+        grossExposureUsd: raw.grossExposure,
+        denominator: 'Gross USD exposure (options measured in delta dollars)',
+        annualization: 'Daily P&L standard deviation × √252',
+      },
     };
     return proposed.unpriced.length || proposed.legs.length ? { ...out, proposedOptions: { priced: proposed.legs.map((l) => l.symbol), unpriced: proposed.unpriced } } : out;
   });
