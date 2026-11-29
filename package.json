@@ -1,5 +1,7 @@
 {
   "name": "the-trader",
+  "version": "0.1.0",
+  "description": "A professional trading desk in Claude Code: brief, risk, options, research and execution on a local paper-trading server with free market data.",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -8,6 +10,30 @@
     "cli"
   ],
   "license": "MIT",
+  "author": "muneebhashone",
+  "homepage": "https://github.com/muneebhashone/the-trader#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/muneebhashone/the-trader.git"
+  },
+  "bugs": {
+    "url": "https://github.com/muneebhashone/the-trader/issues"
+  },
+  "keywords": [
+    "trading",
+    "claude-code",
+    "mcp",
+    "paper-trading",
+    "backtesting",
+    "quant",
+    "risk-management",
+    "options",
+    "value-at-risk",
+    "cpcv"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "concurrently -k -n server,web -c blue,green \"npm run dev -w @trader/server\" \"npm run dev -w @trader/web\"",
     "build": "npm run build -w @trader/web",
