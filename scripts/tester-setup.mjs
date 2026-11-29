@@ -60,7 +60,7 @@ if (!clean) {
 console.log('Rules ON: stops required, 1% max risk per trade.');
 if (!clean) {
   // only hand the trader the account once its breach is confirmed by the server itself
-  const a = (await call('GET', 'accounts')).accounts.find((x) => x.id === id);
+  const a = (await call('GET', 'accounts')).accounts.find((x) => (x.accountId ?? x.account?.id ?? x.id) === id);
   const breaches = a?.options?.ruleBreaches ?? [];
   if (!breaches.length) throw new Error(`the seagull went on but the server reports no rule breach for ${id}: not activating it`);
   console.log(`Confirmed: ${breaches[0].underlying} options breach the rules (${breaches[0].rule.split(';')[0]}). That is the scenario.`);
