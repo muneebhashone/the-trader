@@ -166,8 +166,9 @@ describe('desk brief (SessionStart hook)', () => {
     );
     try {
       const out = await brief({ TRADER_URL: srv.url });
-      expect(out.match(/Unavailable:/g)).toEqual(['Unavailable:']);
-      expect(out).toContain('Unavailable: USDPKR (USD_PKR is not offered).');
+      expect(out.match(/Not listed on OANDA/g)).toEqual(['Not listed on OANDA']);
+      expect(out).toContain('(other feeds still quote them; each result names the venue it used): USDPKR (USD_PKR is not offered).');
+      expect(out).not.toMatch(/Unavailable:/);
       expect(out).not.toMatch(/DOWN: oanda/);
     } finally {
       await srv.close();
