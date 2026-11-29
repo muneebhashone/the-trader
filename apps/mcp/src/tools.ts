@@ -442,7 +442,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     [
       'Run the Strategy Lab. Every fill goes through the same broker as the paper account (spread, fees, slippage, impact, financing at the historical rate), orders fill at the next bar open, and optimise/walk-forward deflate the winner against every trial ever run on that data.',
       'mode: backtest | optimize | walkforward | cpcv | portfolio | portfolio-optimize | portfolio-walkforward. `cpcv` accepts `symbol` or a portfolio `universe`; other single-symbol modes need `symbol` and portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
-      '`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5–95% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report fallbackAlpha when present (beta-matched hold, raw and selection-adjusted p-values) and loadedStrategiesOnly DSR when requested. Report `positionSizing`, warmup bars, fundingCoverage when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.',
+      '`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5–95% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report fallbackAlpha when present (beta-matched hold, raw and effective-N adjusted p-values), fallbackAlphaFamily for Holm across reported tests, walkForwardBootstrap for thin CPCV, preRegistered.declaredOnly alongside the desk-ledger DSR for declared configs, and loadedStrategiesOnly DSR when requested. Report `positionSizing`, warmup bars, fundingCoverage and perpExposure when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.',
       'Defaults to a decision summary. Set full: true for all server detail including equity curves.',
     ].join(' '),
     {
@@ -464,6 +464,12 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       calibrated: z.boolean().optional().describe('use slippage fitted from real broker fills'),
       costMultiplier: z.number().min(0).optional().describe('scale fees and slippage, for example 1.5'),
       perp: z.boolean().optional().describe('crypto as the perpetual swap with real funding history'),
+      rebalance: z.enum(['none', 'daily', 'weekly']).optional().describe('Single-symbol perps: reset exposure to its entry ratio on UTC day or week boundaries. Default none.'),
+      preRegistered: z.object({
+        hypothesis: z.string().min(1),
+        config: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
+        declaredAt: z.string().describe('ISO date or timestamp supplied by the user.'),
+      }).optional().describe('Evaluate one fixed strategy configuration with backtest, portfolio or cpcv. Incompatible with optimize and params.'),
       magnify: z.string().optional().describe('lower timeframe for the bar magnifier, e.g. 5m'),
       maxTrials: z.number().int().optional(),
       minTrades: z.number().int().min(0).optional(),
@@ -486,7 +492,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   );
   tool('research_walkforward', 'Walk-forward optimisation with optional trade-count and drawdown filters.', {
     full: z.boolean().default(false),
-    strategy: z.string(), symbol: z.string().optional(), universe: z.string().optional(), tf: z.string().default('1d'), from: z.string().optional(), to: z.string().optional(), params: z.record(z.string(), z.number()).optional(), optimize: z.array(z.string()).optional(), objective: z.enum(['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor']).optional(), folds: z.number().int().optional(), oosFraction: z.number().min(0).max(1).optional(), anchored: z.boolean().optional(), minTrades: z.number().int().min(0).optional(), maxDrawdown: z.number().min(0).optional(), maxTrials: z.number().int().optional(), perp: z.boolean().optional(), calibrated: z.boolean().optional(), costMultiplier: z.number().min(0).optional(),
+    strategy: z.string(), symbol: z.string().optional(), universe: z.string().optional(), tf: z.string().default('1d'), from: z.string().optional(), to: z.string().optional(), params: z.record(z.string(), z.number()).optional(), optimize: z.array(z.string()).optional(), objective: z.enum(['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor']).optional(), folds: z.number().int().optional(), oosFraction: z.number().min(0).max(1).optional(), anchored: z.boolean().optional(), minTrades: z.number().int().min(0).optional(), maxDrawdown: z.number().min(0).optional(), maxTrials: z.number().int().optional(), perp: z.boolean().optional(), rebalance: z.enum(['none', 'daily', 'weekly']).optional(), calibrated: z.boolean().optional(), costMultiplier: z.number().min(0).optional(),
   }, { readOnlyHint: false, openWorldHint: true, idempotentHint: true }, async ({ from, to, full, ...args }) => text(researchEnvelope('POST /api/backtest (walkforward)', await api.post('backtest', { ...args, mode: args.universe ? 'portfolio-walkforward' : 'walkforward', from: toUnix(from), to: toUnix(to) }, 600_000), full)));
   tool(
     'research_replay',

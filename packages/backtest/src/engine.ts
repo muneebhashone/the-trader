@@ -159,6 +159,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     leverage: opts.config?.leverage ?? 0,
     slippage: opts.config?.slippage ?? 'realistic',
     costMultiplier: opts.config?.costMultiplier ?? 1,
+    rebalance: opts.config?.rebalance ?? 'none',
     limitFill: opts.config?.limitFill ?? 'through',
     fill: opts.config?.fill ?? 'next_open',
     financing: opts.config?.financing ?? true,
@@ -170,6 +171,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   };
   const params: Params = { ...defaultParams(strategy), ...(opts.params as Params) };
   let inst: Instrument = opts.inst ?? resolveInstrument(opts.symbol);
+  if (cfg.rebalance !== 'none' && (!inst.perp || (cfg.rebalance !== 'daily' && cfg.rebalance !== 'weekly'))) throw new Error('daily and weekly exposure rebalancing require a perpetual instrument');
   if (!cfg.financing) inst = { ...inst, financing: 'none' };
   const spread = opts.config?.spread ?? inst.defaultSpread;
   const tfSec = tfSeconds(opts.tf);
@@ -229,7 +231,24 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   const closed: BacktestTrade[] = [];
   const entryExpiry = new Map<string, number>();
   let rejected = 0;
+  let exposureTarget: { tradeId: string; ratio: number; entryBar: number } | undefined;
+  let maxExposureToTarget: number | null = null;
+  let rebalanceOrders = 0;
+  let missedRebalances = 0;
+  let fundingNetUsd = 0;
+  let peakAbsoluteCumulativeFundingUsd = 0;
   broker.on((e) => {
+    if (inst.perp && e.type === 'balance' && e.reason === 'funding') {
+      fundingNetUsd += e.amount;
+      peakAbsoluteCumulativeFundingUsd = Math.max(peakAbsoluteCumulativeFundingUsd, Math.abs(fundingNetUsd));
+    }
+    if (inst.perp && e.type === 'fill' && e.fill.kind === 'entry') {
+      const p = broker.positions.get(inst.symbol);
+      if (p && exposureTarget?.tradeId !== p.tradeId) {
+        const equity = broker.summary().equity;
+        if (equity > 0) exposureTarget = { tradeId: p.tradeId, entryBar: bar, ratio: broker.notionalUsd(inst, p.qty, e.fill.mid ?? e.fill.price) / equity };
+      }
+    }
     if (e.type === 'fill' && e.fill.kind === 'entry') {
       const sizing = entrySizing.get(e.fill.orderId);
       if (sizing) {
@@ -543,6 +562,42 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
       if (c0) broker.quotes.set(k, { symbol: k, bid: c0.close, ask: c0.close, last: c0.close, time: t, kind: 'path', synthSpread: true });
     }
   };
+  const periodAt = (t: number) => {
+    const day = Math.floor(t / 86400);
+    return cfg.rebalance === 'weekly' ? Math.floor((day + 3) / 7) : day; // Monday UTC
+  };
+  const rebalanceAtOpen = (price: number) => {
+    const p = broker.positions.get(inst.symbol);
+    if (!p || exposureTarget?.tradeId !== p.tradeId || exposureTarget.entryBar === bar) return;
+    const { equity, freeMargin } = broker.summary();
+    const unitUsd = broker.notionalUsd(inst, 1, price);
+    if (!(equity > 0 && unitUsd > 0)) return;
+    const current = Math.abs(p.qty);
+    const desired = Math.max(inst.minQty, equity * exposureTarget.ratio / unitUsd);
+    const diff = desired - current;
+    // Leave margin for fees and round toward the existing position.
+    const allowed = diff > 0 ? Math.min(diff, Math.max(0, freeMargin) * p.leverage * 0.995 / unitUsd) : -diff;
+    const qty = +(Math.floor(allowed / inst.qtyStep + 1e-9) * inst.qtyStep).toFixed(12);
+    if (Math.abs(diff) < Math.max(inst.minQty, inst.qtyStep)) return;
+    if (qty < inst.minQty) { missedRebalances++; return; }
+    try {
+      const order = diff < 0 ? broker.closePosition(inst.symbol, qty) :
+        broker.placeOrder({ symbol: inst.symbol, side: p.qty > 0 ? 'buy' : 'sell', type: 'market', qty, kind: 'entry' });
+      if (order.filledQty > 0) rebalanceOrders++;
+      else missedRebalances++;
+      const resized = broker.positions.get(inst.symbol);
+      if (diff > 0 && resized) {
+        for (const protection of [...broker.orders.values()]) {
+          if (protection.symbol === inst.symbol && (protection.kind === 'sl' || protection.kind === 'tp') && protection.qty < Math.abs(resized.qty)) {
+            broker.modifyOrder(protection.id, { qty: Math.abs(resized.qty) });
+          }
+        }
+      }
+    } catch (err) {
+      if (!(err instanceof OrderError)) throw err;
+      missedRebalances++;
+    }
+  };
   for (bar = 0; bar < n; bar++) {
     const c = candles[bar];
     fxTick(c.time);
@@ -578,6 +633,8 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     const actions = queue;
     queue = [];
     for (const a of actions) a();
+    // Funding due at the open belongs to the position held into it; subsequent funding uses the resized quantity.
+    if (cfg.rebalance !== 'none' && bar > startBar && periodAt(c.time) !== periodAt(candles[bar - 1].time)) rebalanceAtOpen(c.open);
     for (let k = 1; k < path.length; k++) {
       // with real prints, a flat book with no resting orders cannot change inside the bar: skip to the close
       if (fromTicks && broker.orders.size === 0 && broker.positions.size === 0) {
@@ -600,6 +657,9 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
       const s = broker.summary();
       const p = broker.positions.get(inst.symbol);
       const expo = p && s.equity > 0 ? (Math.sign(p.qty) * broker.notionalUsd(inst, p.qty, c.close)) / s.equity : 0;
+      if (p && exposureTarget?.tradeId === p.tradeId && expo !== 0) {
+        maxExposureToTarget = Math.max(maxExposureToTarget ?? 0, Math.abs(expo) / exposureTarget.ratio);
+      }
       equity.push({ time: c.time, equity: s.equity, hold: cfg.balance * (c.close / holdBase) * holdFactor * holdFundingFactor, exposure: expo });
     }
   }
@@ -656,7 +716,14 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     peakNotionalToEquity: metrics.maxExposure,
     note: 'Stop-risk fractions size entries from their stop distance. Notional fractions allocate equity to exposure. Explicit-quantity entries use the requested units. Fractions are sizing targets and gaps can increase losses.',
   };
-  if (inst.perp && metrics.maxExposure > 0) warnings.push(`Perpetual positions use fixed quantity after entry, not a continuously rebalanced exposure target; price moves, P&L and funding can change notional/equity. Maximum absolute exposure at bar closes: ${metrics.maxExposure.toFixed(2)}x (intrabar peaks may be higher).`);
+  if (inst.perp) {
+    metrics.perpExposure = { rebalance: cfg.rebalance, maxExposureToTarget, rebalanceOrders, missedRebalances, fundingNetUsd, peakAbsoluteCumulativeFundingUsd };
+    metrics.financing = fundingNetUsd;
+    if (cfg.rebalance !== 'none') warnings.push(`Perpetual exposure resets ${cfg.rebalance} at the first observed UTC period open to actual entry notional/equity, subject to margin and lot size. Broker funding uses actual held notional at each settlement. ${rebalanceOrders} resize order(s) filled; ${missedRebalances} resize attempt(s) could not be filled or completed.`);
+    if (maxExposureToTarget !== null && maxExposureToTarget > 1.2) warnings.push(`Perpetual exposure drift exceeded 1.2x of its entry target (peak ${maxExposureToTarget.toFixed(2)}x at bar closes).`);
+    if (peakAbsoluteCumulativeFundingUsd > cfg.balance) warnings.push(`Cumulative perpetual funding exceeded starting balance in absolute value (peak ${peakAbsoluteCumulativeFundingUsd.toFixed(2)} USD; net ${fundingNetUsd.toFixed(2)} USD).`);
+  }
+  if (inst.perp && cfg.rebalance === 'none' && metrics.maxExposure > 0) warnings.push(`Perpetual positions use fixed quantity after entry, not a continuously rebalanced exposure target; price moves, P&L and funding can change notional/equity. Maximum absolute exposure at bar closes: ${metrics.maxExposure.toFixed(2)}x (intrabar peaks may be higher).`);
   if (metrics.trades < 30) warnings.unshift(`Only ${metrics.trades} trades — far too few to separate skill from luck (aim for 100+).`);
 
   return {

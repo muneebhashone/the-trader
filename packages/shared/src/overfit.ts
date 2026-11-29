@@ -177,6 +177,21 @@ export interface SpaResult {
   best: number;
 }
 
+/**
+ * Holm step-down adjusted p-values, returned in input order. Accepts p-values
+ * already adjusted within each hypothesis, for an additional family correction.
+ */
+export function holmAdjustedPValues(pValues: number[]): number[] {
+  const sorted = pValues.map((p, index) => ({ p, index })).sort((a, b) => a.p - b.p);
+  const adjusted = new Array<number>(sorted.length);
+  let previous = 0;
+  for (const [rank, { p, index }] of sorted.entries()) {
+    previous = Math.max(previous, Math.min(1, p * (sorted.length - rank)));
+    adjusted[index] = previous;
+  }
+  return adjusted;
+}
+
 /** Stationary-bootstrap indices (Politis & Romano): blocks of geometric length with mean `blockLen`, wrapping. */
 function stationaryIndices(T: number, blockLen: number, rnd: () => number): Int32Array {
   const idx = new Int32Array(T);
