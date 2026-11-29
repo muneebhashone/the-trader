@@ -1,0 +1,41 @@
+name: Bug
+description: Something crashes, hangs, or does not work as documented.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Include the exact error text.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. npm run dev
+        2. In Claude Code: /premarket
+        3. …
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Part
+      options: [Claude Code plugin (skills, hooks, MCP), Web app, CLI, Server, Strategy Lab, Broker bridge, Install or update]
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: Windows 11, Node 24.1, commit abc1234, plugin or in-repo
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Server output or the tool result. Remove keys and account ids first.
+      render: text

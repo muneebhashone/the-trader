@@ -1,0 +1,42 @@
+name: A number looks wrong
+description: A price, risk figure, backtest result, cost or label you think is incorrect.
+labels: [wrong-number]
+body:
+  - type: markdown
+    attributes:
+      value: The most useful report there is. Tell us the number, what you expected, and how you checked.
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: The MCP tool, skill, CLI command or screen.
+      placeholder: risk_book, /research-desk, trader cpcv, the Desk screen …
+    validations:
+      required: true
+  - type: textarea
+    id: asked
+    attributes:
+      label: What you asked or ran
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: got
+    attributes:
+      label: What it returned
+      description: Paste the number and, for an MCP tool, its provenance block (sources, asOf, warnings).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and how you checked
+      description: Another source, a calculation, or the CLI.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit
+      description: Output of `git rev-parse --short HEAD`.
