@@ -7,20 +7,29 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 /**
  * Coach desk files. Same rule as apps/mcp/src/desk-files.ts and apps/server/src/paths.ts.
- * Never write into a read-only plugin install: TRADER_ROOT, then CLAUDE_PLUGIN_DATA, then this repo, else ~/.the-trader.
+ * TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo when the working directory is this repo, else ~/.the-trader.
+ * The hook file's own location is not a signal: a plugin must not score the developer repo from another folder.
  */
-function traderDataRoot() {
-  if (process.env.TRADER_ROOT) return process.env.TRADER_ROOT;
-  if (process.env.CLAUDE_PLUGIN_DATA) return process.env.CLAUDE_PLUGIN_DATA;
-  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-  try {
-    if (JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).name === 'the-trader') return repo;
-  } catch { /* not this repository */ }
-  return path.join(os.homedir(), '.the-trader');
+function findTraderRepo(start) {
+  let dir = path.resolve(start);
+  for (let i = 0; i < 8; i++) {
+    try {
+      if (JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).name === 'the-trader') return dir;
+    } catch { /* keep walking */ }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+function traderDataRoot(cwd = process.cwd()) {
+  if (process.env.TRADER_ROOT) return { root: process.env.TRADER_ROOT, source: 'TRADER_ROOT' };
+  if (process.env.CLAUDE_PLUGIN_DATA) return { root: process.env.CLAUDE_PLUGIN_DATA, source: 'CLAUDE_PLUGIN_DATA' };
+  const repo = findTraderRepo(cwd);
+  if (repo) return { root: repo, source: 'repo' };
+  return { root: path.join(os.homedir(), '.the-trader'), source: 'home' };
 }
 function ensureCoachDesk(dir) {
   try {
@@ -39,7 +48,7 @@ function ensureCoachDesk(dir) {
     }
   } catch { /* a missing desk is never a failed brief */ }
 }
-const dataRoot = traderDataRoot();
+const { root: dataRoot, source: deskSource } = traderDataRoot();
 const legacyDesk = path.join(dataRoot, '.claude', 'skills', 'trading-coach', 'desk');
 const coachDesk = (fs.existsSync(path.join(legacyDesk, 'lessons.md')) || fs.existsSync(path.join(legacyDesk, 'calls.json')))
   ? legacyDesk
@@ -63,7 +72,8 @@ const usd = (x) => (x == null ? '?' : `${x < 0 ? '-' : ''}$${Math.abs(x).toLocal
 /** Stored `live` is the paper book on live prices. Replay is the historical book. Do not rename the stored value. */
 const modeLabel = (mode) => (mode === 'live' ? 'paper (live market data)' : mode === 'replay' ? 'replay' : mode ?? '?');
 
-const [accounts, health, route, desk] = await Promise.all([get('accounts'), get('health'), get('route/status'), get('desk', 2500)]);
+const deskQuery = new URLSearchParams({ deskDir: coachDesk, deskSource });
+const [accounts, health, route, desk] = await Promise.all([get('accounts'), get('health'), get('route/status'), get(`desk?${deskQuery}`, 2500)]);
 const lines = ['# Trading desk (The Trader)'];
 if (!accounts) {
   lines.push(`The Trader server is not running at ${BASE}. Start it with \`npm run dev\`; the trader MCP tools need it.`);
@@ -102,7 +112,7 @@ if (desk?.calls) {
   const due = open.filter((c) => c.deadline && Date.parse(c.deadline) - Date.now() < 2 * 86400_000);
   if (open.length) lines.push(`Desk: ${open.length} open call(s)${due.length ? `, ${due.length} due within 48h: ${due.map((c) => c.symbol ?? c.id).join(', ')}` : ''}.${desk.scorecard?.brier != null ? ` Track record: ${desk.scorecard.hits}/${desk.scorecard.resolved} hits, Brier ${desk.scorecard.brier.toFixed(3)}${desk.scorecard.resolved < 30 ? ` (only ${desk.scorecard.resolved} resolved: too few to call it skill or its absence)` : ''}.` : ''}`);
 }
-lines.push(`Desk folder the server scores calls from: ${desk?.deskDir ?? coachDesk}.`);
+lines.push(`Desk folder the server scores calls from: ${desk?.deskDir ?? coachDesk}${desk?.deskSource ? ` (${desk.deskSource})` : ''}.`);
 if (Array.isArray(desk?.calls)) {
   const mismatched = desk.calls.filter((c) => c.feeds?.mismatch);
   if (mismatched.length) lines.push(`Feed mismatch: ${mismatched.map((c) => `${c.symbol} scored on ${c.feeds.scoring} vs board ${c.feeds.board}`).join('; ')}. Different venues can differ by spread or basis.`);
