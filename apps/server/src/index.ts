@@ -631,6 +631,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
         } catch {
           /* read-only checkout: keep serving the scored view */
         }
+        if (deskCache.size >= 16 && !deskCache.has(dir)) deskCache.delete(deskCache.keys().next().value!);
         deskCache.set(dir, { at: Date.now(), data });
         return data;
       } finally {
