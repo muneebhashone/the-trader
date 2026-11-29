@@ -26,6 +26,8 @@ import { mergeStats, statsOf, statsVariance, type TrialStats } from './trials.ts
 import type { Params, Strategy } from './types.ts';
 
 export interface CpcvOptions extends Pick<OptimizeOptions, 'symbol' | 'tf' | 'config' | 'params' | 'priorTrials' | 'seed'>, Pick<RunOptions, 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'> {
+  /** Current request walk-forward trials, included in the run-only DSR sensitivity. */
+  currentRunPriorTrials?: TrialStats;
   space?: SearchSpace;
   /** N groups (default 6) */
   groups?: number;
@@ -73,6 +75,7 @@ export interface CpcvResult {
   deflatedSharpe: number | null;
   /** DSR against the raw trial count: the conservative bound */
   deflatedSharpeRawTrials: number | null;
+  runOnlyDeflatedSharpe: { value: number | null; rawTrials: number; effectiveTrials: number; label: string } | null;
   /** annualised Sharpe the best of N worthless configs reaches by luck */
   luckSharpe: number;
   /** MinBTL uses the effective number of independent trials: correlated configs are not separate tries */
@@ -217,7 +220,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
 
   const empty = (why: string): CpcvResult => ({
     selectionRule, requestedConfig, groupsTried, configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, details: { oosSharpeBand: null }, chosen: [], unmatchedTrainSplits: 0, trainingActivity: [], pbo: null, best: null, effectiveConfigs: cols.length, configEffectiveN: 0, ledgerEffectiveTrials: null, oosBandIsDistribution: false, purge: 0,
-    deflatedSharpe: null, deflatedSharpeRawTrials: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, purgeSensitivity: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: null, oosSharpeStatistic: null, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
+    deflatedSharpe: null, deflatedSharpeRawTrials: null, runOnlyDeflatedSharpe: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, purgeSensitivity: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, cumulativeTrials: Ntr, headline: { oosSharpeMedian: null, oosSharpeStatistic: null, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr: null, pbo: null, verdict: 'inconclusive', reasons: [why] },
   });
   if (!cols.length) return empty(`no configuration met the ${selectionRule.minTrades}-${activity} minimum${opts.maxDrawdown === undefined ? '' : ` and ${(opts.maxDrawdown * 100).toFixed(1)}% maximum drawdown`}; no trials added to the ledger. Lower minTrades or loosen maxDrawdown, or use a longer sample.`);
 
@@ -382,10 +385,13 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
   const distinctChosen = new Set(chosen.map((c) => JSON.stringify(c.params))).size;
   const nEff = Math.max(2, distinctChosen, Math.round(effectiveConfigs + ((prior?.n ?? 0) + (separateRequested ? 1 : 0)) * (effectiveConfigs / Math.max(1, cols.length))));
   const oosBandIsDistribution = nEff >= 3 && pathSharpes.length >= 6;
-  if (!oosBandIsDistribution) sourceWarnings.push(`OOS band is not a distribution: too few effective configurations (${nEff}) or paths (${pathSharpes.length}).`);
+  if (!oosBandIsDistribution) sourceWarnings.push(`OOS band is not a distribution: configEffectiveN ${effectiveConfigs.toFixed(2)} (current-run configurations), ledgerEffectiveTrials ${nEff} (deflation across runs), and ${pathSharpes.length} paths; too few effective trials or paths.`);
   // DSR deflates by the effective number of independent trials (Bailey & López de Prado 2014: correlated trials are
   // not independent draws); the raw-count DSR is reported beside it as the conservative bound
   const dsr = deflatedSharpe(Array.from(bestCol.rets.subarray(1)), nEff, srVar);
+  const runStats = mergeStats(trialStats, opts.currentRunPriorTrials);
+  const runEffectiveTrials = Math.max(2, distinctChosen, Math.round(effectiveConfigs + ((opts.currentRunPriorTrials?.n ?? 0) + (separateRequested ? 1 : 0)) * (effectiveConfigs / Math.max(1, cols.length))));
+  const runOnlyDeflatedSharpe = { value: deflatedSharpe(Array.from(bestCol.rets.subarray(1)), runEffectiveTrials, statsVariance(runStats) ?? moments(cols.map(c => c.srBar)).std ** 2), rawTrials: sets.length + (separateRequested ? 1 : 0) + (opts.currentRunPriorTrials?.n ?? 0), effectiveTrials: runEffectiveTrials, label: 'This-run-only DSR sensitivity; the headline DSR uses the global ledger by design.' };
   const dsrRaw = deflatedSharpe(Array.from(bestCol.rets.subarray(1)), Ntr, srVar);
   const luckSharpe = expectedMaxSharpe(nEff, srVar) * ann;
   const minYears = minBacktestLength(nEff, bestCol.sharpe);
@@ -470,6 +476,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     best: { params: bestCol.params, sharpe: bestCol.sharpe, trades: bestCol.trades, borderlineActivity: bestCol.borderlineActivity },
     deflatedSharpe: dsr,
     deflatedSharpeRawTrials: dsrRaw,
+    runOnlyDeflatedSharpe,
     luckSharpe,
     minBtl,
     spa,

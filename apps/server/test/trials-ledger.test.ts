@@ -11,5 +11,8 @@ describe('trials ledger strategy labels', () => {
     expect(row.strategySources['buy-and-hold']).toBe('loaded');
     expect(row.trials).toBe(17);
     expect(priorTrials(['BTC'], '1d', 1, 20).stats.n).toBe(17);
+    expect(priorTrials(['BTC'], '1d', 1, 20, 'buy-and-hold').hypothesisStats.n).toBe(4);
+    expect(row.deskN).toBe(17);
+    expect(row.hypotheses).toContainEqual({ strategy: 'buy-and-hold', dataset: 'BTC@1d', trials: 4 });
   });
 });
