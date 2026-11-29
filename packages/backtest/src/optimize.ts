@@ -9,7 +9,7 @@
  *   - walk-forward: optimise on one window, trade the next unseen one, stitch only unseen results
  */
 import { LOADED_TRIALS_NOTE, type TrialStats, emptyStats, mergeStats, statsOf, statsVariance } from './trials.ts';
-import { type Candle, deflatedSharpe, expectedMaxSharpe, moments } from '@trader/shared';
+import { type Candle, deflatedSharpe, expectedMaxSharpe, moments, quantile, seededRng } from '@trader/shared';
 import { defaultParams, runBacktest, type RunOptions, warmupBars } from './engine.ts';
 import { type PortfolioOptions, type PortfolioResult, type PortfolioStrategy, runPortfolioBacktest } from './portfolio.ts';
 import type { BacktestMetrics, BacktestResult, EquityPoint, ParamSpec, Params, Strategy } from './types.ts';
@@ -344,6 +344,7 @@ function verdictOf(best: Trial | null, dsr: number | null, plateau: number | nul
 // ------------------------------------------------------------------ walk-forward
 
 export interface WalkForwardOptions extends OptimizeOptions {
+  bootstrapOos?: boolean;
   folds?: number;
   /** fraction of each window used for the out-of-sample test (default 0.25) */
   oosFraction?: number;
@@ -369,6 +370,7 @@ export interface Fold {
 }
 
 export interface WalkForwardResult {
+  oosBootstrap?: ReturnType<typeof foldSharpeBootstrap>;
   objective: Objective;
   setup: { folds: number; window: 'anchored' | 'rolling'; anchored: boolean; oosFraction: number; gridSize: number; searchSpace: SearchSpace; maxTrials: number; objective: Objective; selectionRule: string; windows: { fold: number; trainFrom: number; trainTo: number; testFrom: number; testTo: number; trainBars: number; testBars: number; warmupBars: number; selectionRule: SelectionRule }[] };
   selectionRule: string;
@@ -409,7 +411,24 @@ interface WalkAdapter<R extends Scored> {
   runOn(from: number, to: number, tradeFrom: number, params: Params): R;
 }
 
-function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFraction?: number; anchored?: boolean; objective?: Objective; onProgress?: (d: number, t: number) => void }): WalkForwardResult {
+export function foldSharpeBootstrap(blocks: number[][], barsPerYear: number) {
+  const label = 'Supplementary walk-forward OOS Sharpe CI. Resamples whole eligible test folds with replacement, preserving within-fold returns. No selection correction. CPCV verdict rules still apply.';
+  const folds = blocks.length;
+  if (folds < 2 || !(barsPerYear > 0) || moments(blocks.flat()).std === 0) {
+    return { label, folds, sharpeCI: null, reason: 'Needs two eligible OOS folds and variable returns.' };
+  }
+  const rnd = seededRng(7);
+  const samples = 2000;
+  const sharpes = Array.from({ length: samples }, () => {
+    const draw = Array.from({ length: folds }, () => blocks[Math.floor(rnd() * folds)]).flat();
+    const { mean, std } = moments(draw);
+    return std > 0 ? mean / std * Math.sqrt(barsPerYear) : 0;
+  }).sort((a, b) => a - b);
+  return { label, folds, samples, sharpeCI: { low: quantile(sharpes, 0.025), high: quantile(sharpes, 0.975) },
+    ...(folds < 5 ? { warning: 'Fewer than five eligible test folds. The interval is fragile.' } : {}) };
+}
+
+function walk<R extends Scored>(a: WalkAdapter<R>, opts: { bootstrapOos?: boolean; folds?: number; oosFraction?: number; anchored?: boolean; objective?: Objective; onProgress?: (d: number, t: number) => void }): WalkForwardResult {
   const folds = Math.max(2, opts.folds ?? 5);
   const oosFrac = Math.min(0.5, Math.max(0.05, opts.oosFraction ?? 0.25));
   const objective = opts.objective ?? 'sharpe';
@@ -426,6 +445,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
   const stitched: { time: number; equity: number }[] = [];
   let mult = 1;
   const oosRets: number[] = [];
+  const oosBlocks: number[][] = [];
   let oosTrades = 0;
   let trialStats = emptyStats();
   const uniqueTrials = new Map<string, { params: Params; sharpes: number[] }>();
@@ -460,12 +480,17 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
       oosTrades += r.activity ?? r.metrics.trades;
       if (r.activity !== undefined) unit = 'orders';
       const e = r.equity;
+      const block: number[] = [];
       for (let k = 0; k < e.length; k++) {
-        const ret = k === 0 ? 0 : e[k].equity / e[k - 1].equity - 1;
-        if (k > 0) oosRets.push(ret);
+        const ret = k === 0 || e[k - 1].equity <= 0 ? 0 : e[k].equity / e[k - 1].equity - 1;
+        if (k > 0) {
+          oosRets.push(ret);
+          if (opts.bootstrapOos) block.push(ret);
+        }
         mult *= 1 + ret;
         stitched.push({ time: e[k].time, equity: mult });
       }
+      if (block.length) oosBlocks.push(block);
     }
     out.push(fold);
     opts.onProgress?.(f + 1, folds);
@@ -487,6 +512,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
   for (let i = 1; i < keys.length; i++) if (keys[i] !== keys[i - 1]) changes++;
   const churn = keys.length > 1 ? changes / (keys.length - 1) : 0;
   const res: WalkForwardResult = {
+    ...(opts.bootstrapOos ? { oosBootstrap: foldSharpeBootstrap(oosBlocks, bpy) } : {}),
     objective,
     setup: { folds, window: opts.anchored ? 'anchored' : 'rolling', anchored: !!opts.anchored, oosFraction: oosFrac, gridSize: a.gridSize, searchSpace: a.searchSpace, maxTrials: a.maxTrials, objective, selectionRule: 'Each fold uses its own duration-scaled minimum activity and the requested configuration has a 20% borderline tolerance.', windows: out.map(f => ({ fold: f.fold, trainFrom: f.trainFrom, trainTo: f.isTo, testFrom: f.oosFrom, testTo: f.oosTo, trainBars: f.trainBars, testBars: f.testBars, warmupBars: f.warmupBars, selectionRule: f.selectionRule })) },
     selectionRule: 'Each fold applies its selectionRule to its own training window; default max(5, ceil(3 activities per sample year)), or the user-specified minimum.',
@@ -532,6 +558,7 @@ export function walkForward(candles: Candle[], strategy: Strategy<any>, opts: Wa
 }
 
 export interface PortfolioWalkForwardOptions extends PortfolioOptimizeOptions {
+  bootstrapOos?: boolean;
   folds?: number;
   oosFraction?: number;
   anchored?: boolean;

@@ -128,7 +128,11 @@ export interface Strategy<P extends Params = Params> {
   onBar: (ctx: BarContext<P>) => void;
 }
 
+export type ExposureRebalance = 'none' | 'daily' | 'weekly';
+
 export interface BacktestConfig {
+  /** Perpetuals only: reset to entry exposure at the first observed open of each UTC day or ISO week. */
+  rebalance?: ExposureRebalance;
   balance?: number;
   /** default risk per trade (fraction of equity) when a stop is given and no qty: 0.01 */
   risk?: number;
@@ -215,6 +219,14 @@ export interface BacktestMetrics {
   /** Peak absolute position notional / equity at bar closes; not an intrabar maximum. */
   maxExposure: number;
   positionSizing?: PositionSizing;
+  perpExposure?: {
+    rebalance: ExposureRebalance;
+    maxExposureToTarget: number | null;
+    rebalanceOrders: number;
+    missedRebalances: number;
+    fundingNetUsd: number;
+    peakAbsoluteCumulativeFundingUsd: number;
+  };
   trades: number;
   winRate: number;
   profitFactor: number | null;

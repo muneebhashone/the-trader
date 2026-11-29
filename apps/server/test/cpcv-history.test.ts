@@ -102,6 +102,70 @@ describe('daily CPCV history', () => {
     expect(opt.trialDeflation.loadedStrategiesOnly).toMatchObject({ excludedInheritedTrials: 4, rawTrials: opt.result.cumulativeTrials - 4, value: expect.any(Number) });
   }, 120000);
 
+  it('tests one declared config, shows earlier same-strategy trials, and rejects an optimiser', async () => {
+    const repo = await import('../src/repo.ts');
+    const service = new BacktestService(hub);
+    const date = '2024-09-01';
+    const priorTime = Date.parse('2023-07-01') / 1000;
+    const prior = { strategy: 'ema-trend', kind: 'optimize', from: start, to: start + 499 * day, n: 200, sum: 0, sumSq: 1, time: priorTime };
+    repo.addUniqueTrials({ ...prior, key: 'SOLUSDT@1d' }, 'registered-daily', 'registered-daily-run');
+    repo.addUniqueTrials({ ...prior, key: 'SOLUSDT@4h', n: 5 }, 'registered-4h', 'registered-4h-run');
+    const base = { strategy: 'ema-trend', symbol: 'SOLUSDT', tf: '1d',
+      preRegistered: { hypothesis: 'Trend persists', config: { fast: 8, slow: 21 }, declaredAt: date },
+      config: { financing: false, dividends: false, fast: true } };
+    await expect(service.run({ ...base, optimize: [] })).rejects.toThrow(/preRegistered.*optimize/);
+    await expect(service.run({ ...base, mode: 'optimize' })).rejects.toThrow(/preRegistered.*optimize/);
+    await expect(service.run({ ...base, preRegistered: { ...base.preRegistered, declaredAt: '2024-02-30' } })).rejects.toThrow(/declaredAt/);
+    const result: any = await service.run(base, 'registered-baseline');
+    expect(result.result.params).toMatchObject(base.preRegistered.config);
+    expect(result.result.preRegistered).toMatchObject({
+      hypothesis: 'Trend persists', declaredAt: '2024-09-01T00:00:00.000Z', priorTrials: 205,
+      priorRuns: [
+        { runId: 'registered-daily-run', tf: '1d', trials: 200, ranAt: '2023-07-01T00:00:00.000Z', inDeskDsr: true },
+        { runId: 'registered-4h-run', tf: '4h', trials: 5, ranAt: '2023-07-01T00:00:00.000Z', inDeskDsr: false },
+      ],
+    });
+    expect(result.result.headline.deflation).toMatchObject({
+      declaredOnly: { rawTrials: 1, effectiveTrials: 1, value: expect.any(Number) },
+      deskLedger: { rawTrials: 201, value: expect.any(Number) },
+    });
+    expect(result.result.headline.dsr).toBe(result.result.headline.deflation.deskLedger.value);
+    expect(result.trials.thisRun).toBe(1);
+    const same: any = await service.run({ ...base, preRegistered: { ...base.preRegistered, hypothesis: 'Same config, new wording' } }, 'registered-repeat');
+    expect(same.trials.rerunOf).toBe('registered-baseline');
+    const cpcv: any = await service.run({ ...base, mode: 'cpcv', minTrades: 0, purge: 200, groups: 3 }, 'registered-thin');
+    expect(cpcv.result.pathSharpes.length).toBeLessThan(6);
+    expect(cpcv.trials.testedThisRun).toBe(1);
+    expect(cpcv.result.trialConfigurations).toHaveLength(1);
+    expect(cpcv.result.walkForward.setup.gridSize).toBe(1);
+    expect(cpcv.result.walkForwardBootstrap).toMatchObject({ folds: 5, sharpeCI: { low: expect.any(Number), high: expect.any(Number) } });
+    expect(cpcv.result.headline.deflation.declaredOnly.rawTrials).toBe(1);
+    expect(cpcv.result.headline.verdict).toBe('inconclusive');
+  }, 120000);
+
+  it('reports a Holm family when both requested and full windows return fallback alpha tests', async () => {
+    const cyclic = bars.map((c, i) => {
+      const p = 100 + i * 0.02 + 6 * Math.sin(i / 10);
+      return { ...c, open: p, close: p, high: p + 1, low: p - 1 };
+    });
+    const service = new BacktestService({ getCandles: async (_s: string, _tf: string, range: any) => ({
+      source: 'binance', candles: cyclic.filter(c => c.time >= (range.from ?? 0) && c.time <= (range.to ?? Infinity)),
+    }) } as any);
+    const report: any = await service.run({
+      mode: 'cpcv', strategy: 'ema-trend', symbol: 'BTCUSDT', tf: '1d', from: start + 60 * day,
+      params: { fast: 2, slow: 5 }, optimize: ['fast'], maxTrials: 1, purge: 200, minTrades: 0,
+      config: { financing: false, dividends: false },
+    }, 'fallback-alpha-family');
+    const family = report.fallbackAlphaFamily;
+    expect(family.label).toMatch(/Holm.*verdict/);
+    expect(family.tests.map((t: any) => t.test)).toEqual(['requested-window', 'full-history-comparison']);
+    for (const t of family.tests) {
+      expect(t.rawPValue).toBeGreaterThan(0);
+      expect(t.effectiveAdjustedPValue).toBeGreaterThanOrEqual(t.rawPValue);
+      expect(t.holmAdjustedPValue).toBeGreaterThanOrEqual(t.effectiveAdjustedPValue);
+    }
+  }, 120000);
+
   it('counts a CPCV grid once even with an embedded walk-forward', async () => {
     const service = new BacktestService(hub);
     const r: any = await service.run({ mode: 'cpcv', strategy: 'ema-trend', symbol: 'BTCUSDT', tf: '1d', params: { fast: 10, slow: 50 }, optimize: ['fast'], from: start + 20 * day, minTrades: 0, maxTrials: 3, force: true, config: { financing: false, dividends: false } }, 'config-count-test');
