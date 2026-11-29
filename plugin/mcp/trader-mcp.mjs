@@ -42169,7 +42169,7 @@ var toUnix = (s) => {
   if (Number.isNaN(t)) throw new Error(`Bad date "${s}" (use YYYY-MM-DD or unix seconds)`);
   return Math.floor(t / 1e3);
 };
-var RESEARCH_DETAIL = ["candles", "equity", "plots", "signals", "weights", "pathSharpes", "oosSharpe", "trainingActivity", "groupsTried", "chosen", "activityTimes"];
+var RESEARCH_DETAIL = ["candles", "equity", "plots", "signals", "weights", "pathSharpes", "oosSharpe", "trainingActivity", "groupsTried", "chosen", "activityTimes", "trialConfigurations"];
 function researchEnvelope(endpoint, result, full = false, includeTrades = false) {
   const res = result?.result;
   const tradeCount = Array.isArray(res?.trades) ? res.trades.length : void 0;
@@ -42185,7 +42185,7 @@ function scenarioEnvelope(report, full) {
   if (full) return envelope(endpoint, report, { max: Infinity });
   const scenarios = report.scenarios.map(({ positions = [], ...scenario }) => {
     const ranked = positions.filter((p) => p.pnl !== null).sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl));
-    const brief = ({ symbol: symbol2, underlying, method, betaQuality, pnl, r2, ivShift }) => ({ symbol: symbol2, underlying, method, betaQuality, pnl, r2, ivShift });
+    const brief = ({ symbol: symbol2, underlying, method, betaQuality, pnl, r2, ivShift, beta, factorMoves }) => ({ symbol: symbol2, underlying, method, betaQuality, pnl, r2, ivShift, beta, factorMoves });
     return {
       ...scenario,
       positionCount: positions.length,
@@ -42464,7 +42464,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     [
       "Run the Strategy Lab. Every fill goes through the same broker as the paper account (spread, fees, slippage, impact, financing at the historical rate), orders fill at the next bar open, and optimise/walk-forward deflate the winner against every trial ever run on that data.",
       'mode: backtest | optimize | walkforward | cpcv | portfolio | portfolio-optimize | portfolio-walkforward. `cpcv` accepts `symbol` or a portfolio `universe`; other single-symbol modes need `symbol` and portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
-      "`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5\u201395% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report `positionSizing`, warmup bars, fundingCoverage when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.",
+      "`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5\u201395% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report fallbackAlpha when present (beta-matched hold, raw and selection-adjusted p-values) and loadedStrategiesOnly DSR when requested. Report `positionSizing`, warmup bars, fundingCoverage when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.",
       "Defaults to a decision summary. Set full: true for all server detail including equity curves."
     ].join(" "),
     {
@@ -42494,6 +42494,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
       anchored: external_exports.boolean().optional(),
       purge: external_exports.number().int().min(0).optional(),
       embargo: external_exports.number().min(0).max(1).optional(),
+      excludeNotLoadedTrials: external_exports.boolean().optional().describe("Add a CPCV/optimise DSR sensitivity excluding inherited trials from strategies no longer loaded."),
       includeTrades: external_exports.boolean().default(false),
       full: external_exports.boolean().default(false).describe("Include curves, trials and all other details returned by the server.")
     },
@@ -42535,20 +42536,20 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
     async ({ id }) => text(envelope("POST /api/lab-runs/:id/replay", await api.post(`lab-runs/${encodeURIComponent(id)}/replay`, {}, 6e5)))
   );
-  tool(
-    "research_trials",
-    "The multiple-testing ledger: every optimisation and walk-forward ever run, per dataset, across strategies. Use it to say how many tries a result survived.",
-    {},
-    RO,
-    async () => text(envelope("GET /api/trials", await api.get("trials")))
-  );
+  tool("research_trials", "Audit the multiple-testing ledger across strategies. Set explain: true for contributor runs, configurations and current strategy load status. Supply a research runId for the exact inherited rows used in its DSR.", {
+    explain: external_exports.boolean().default(false),
+    runId: external_exports.string().optional().describe("Audit the ledger snapshot for this recorded research run.")
+  }, RO, async ({ explain, runId }) => {
+    const audit = explain || !!runId;
+    return text(envelope("GET /api/research/trials", await api.get("research/trials", { explain: audit ? "1" : void 0, runId }), audit ? { max: Infinity } : {}));
+  });
   const adds = external_exports.array(external_exports.object({ symbol: external_exports.string(), usd: external_exports.number().describe("exposure in USD, negative for short") })).optional().describe("what-if: hypothetical positions added to the book");
   const addQ = (a) => a?.map((x) => `${x.symbol}:${x.usd}`).join(",");
   const optAdds = external_exports.array(external_exports.object({ symbol: external_exports.string().describe("Deribit BTC-25DEC26-50000-P or OCC SPY261218C00600000"), qty: external_exports.number().describe("contracts, negative to sell") })).optional().describe("what-if: proposed option trades, fully revalued with the book (same pricing, calendar gap and DVOL rule as held options)");
   const optQ = (a) => a?.map((x) => `${x.symbol}:${x.qty}`).join(",");
   tool(
     "risk_book",
-    "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. Use headline only when a VaR level passed validation. A null headline means no validated VaR. Volatility specifies USD and its gross-exposure denominator. var95 / var99 are from the selected model (varModel: FHS or HS; plain historical as var95Hs / var99Hs): previews quote the same number. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).",
+    "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. Option gap risk fully reprices each underlying at \xB11/2/3 daily ATR, with a directional DVOL-based or labelled assumed IV shift. Use headline only when a VaR level passed validation. A null headline means no validated VaR. Volatility specifies USD and its gross-exposure denominator. var95 / var99 are from the selected model (varModel: FHS or HS; plain historical as var95Hs / var99Hs): previews quote the same number. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).",
     { accountId: acctId, add: adds, addOptions: optAdds },
     RO,
     async ({ accountId, add, addOptions }) => text(envelope("GET /api/risk", await api.get("risk", { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 12e4)))
@@ -42560,7 +42561,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     RO,
     async ({ accountId, add, addOptions, roll }) => text(envelope("GET /api/stress", await api.get("stress", { accountId, add: addQ(add), addOptions: optQ(addOptions), roll: roll === void 0 ? void 0 : roll ? "1" : "0" }, 18e4)))
   );
-  tool("risk_scenarios", "Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. The total excluding weak beta fits is a sensitivity. Incomplete results exclude unknown positions. Set full: true for every position and leg. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).", {
+  tool("risk_scenarios", "Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. BTC/ETH use QQQ for generic equity shocks and the requested USD factor for dollar shocks. The total excluding weak beta fits is a sensitivity. Incomplete results exclude unknown positions. Set full: true for every position and leg. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).", {
     accountId: acctId,
     full: external_exports.boolean().default(false),
     add: adds,

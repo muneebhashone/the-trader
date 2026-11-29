@@ -1,7 +1,7 @@
 import { candleFeed, type CandleInput } from '@trader/shared';
 import type { FastifyInstance } from 'fastify';
 import { parseOptionAdds } from '@trader/shared';
-import { BUILTIN_SCENARIOS, type Candle, type OptionRiskLeg, type ScenarioShock, resolveInstrument, scenarioShock, usdPer } from '@trader/shared';
+import { BUILTIN_SCENARIOS, type Candle, type OptionRiskLeg, type ScenarioShock, resolveInstrument, scenarioFactorSymbols, scenarioShock, usdPer } from '@trader/shared';
 
 interface Deps {
   acct(id?: string): string;
@@ -45,7 +45,8 @@ export function registerScenarioRoutes(app: FastifyInstance, d: Deps) {
     const heldOptions = b.account.mode === 'live' ? d.optionPositions(accountId) : [];
     const unpricedOptions = heldOptions.filter((p) => !legs.some((l) => l.symbol === p.symbol)).map((p) => ({ symbol: p.symbol, underlying: p.contract.underlying })).concat(proposed.unpriced.map((sym) => ({ symbol: `${sym} (proposed)`, underlying: sym.split('-')[0] })));
     const extra = (body.add ?? []) as { symbol: string; usd: number }[];
-    const symbols = [...new Set([...b.positions.values()].map((p) => p.symbol).concat(extra.map((p) => p.symbol.toUpperCase()), legs.map((l) => l.underlying), shocks.flatMap((s) => Object.keys(s.moves))))];
+    const underlyings = [...b.positions.values()].map(p => p.symbol).concat(extra.map(p => p.symbol.toUpperCase()), legs.map(l => l.underlying));
+    const symbols = [...new Set([...underlyings, ...scenarioFactorSymbols(shocks, underlyings)])];
     const cache = new Map<string, Promise<CandleInput & { source: string }>>();
     const fetch = (symbol: string, _tf: string, _range: { limit?: number }) => {
       if (!cache.has(symbol)) cache.set(symbol, d.getCandles(symbol, '1d', { limit: 501 }));

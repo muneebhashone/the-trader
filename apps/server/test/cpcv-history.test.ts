@@ -73,6 +73,35 @@ describe('daily CPCV history', () => {
     expect(result.result.trades[0].openedAt).toBeGreaterThanOrEqual(from);
   }, 120000);
 
+  it('audits the frozen inherited rows, with exclusion only as a DSR sensitivity', async () => {
+    const repo = await import('../src/repo.ts');
+    const { trialAudit } = await import('../src/trials-ledger.ts');
+    const tf = '1d';
+    const range = { from: start, to: start + 499 * day };
+    const legacy = { key: 'ETHUSDT@1d', strategy: 'removed-strategy', kind: 'optimize', ...range, n: 2, sum: 0, sumSq: 0.2, time: 10 };
+    repo.addTrials(legacy);
+    repo.addUniqueTrials({ ...legacy, strategy: 'ema-trend' }, 'loaded-fixture', 'loaded-fixture-run', [{ fast: 20, slow: 50 }, { fast: 22, slow: 50 }]);
+    const service = new BacktestService(hub);
+    const base = { mode: 'cpcv' as const, strategy: 'ema-trend', symbol: 'ETHUSDT', tf, minTrades: 0, maxTrials: 1, force: true, config: { financing: false, dividends: false } };
+    const baseline: any = await service.run(base, 'audit-baseline');
+    const sensitivity: any = await service.run({ ...base, excludeNotLoadedTrials: true }, 'audit-sensitivity');
+    expect(sensitivity.trials.rerunOf).toBe('audit-baseline');
+    expect(sensitivity.result.headline.deflation.deskLedger).toEqual(baseline.result.headline.deflation.deskLedger);
+    expect(sensitivity.result.headline.deflation.loadedStrategiesOnly).toMatchObject({ excludedInheritedTrials: 2, rawTrials: sensitivity.result.cumulativeTrials - 2, value: expect.any(Number) });
+    expect(sensitivity.result.headline.verdict).toBe(baseline.result.headline.verdict);
+    repo.addTrials({ ...legacy, strategy: 'later-search' });
+    const audit = await trialAudit('audit-sensitivity');
+    expect(audit).toMatchObject({ available: true, complete: true, inheritedTrials: 4 });
+    expect(audit.priorRuns).toEqual([
+      expect.objectContaining({ strategy: 'removed-strategy', strategySource: 'not loaded', configurations: null, excludedFromSensitivity: true }),
+      expect.objectContaining({ runId: 'loaded-fixture-run', strategy: 'ema-trend', strategySource: 'loaded', configurations: [{ fast: 20, slow: 50 }, { fast: 22, slow: 50 }], excludedFromSensitivity: false }),
+    ]);
+    const newlyRecorded = repo.trialsFor('ETHUSDT@1d', true).find(r => r.runId === 'audit-baseline')!;
+    expect(JSON.parse(newlyRecorded.configurations!)).toHaveLength(newlyRecorded.n);
+    const opt: any = await service.run({ ...base, mode: 'optimize', excludeNotLoadedTrials: true }, 'audit-optimize');
+    expect(opt.trialDeflation.loadedStrategiesOnly).toMatchObject({ excludedInheritedTrials: 4, rawTrials: opt.result.cumulativeTrials - 4, value: expect.any(Number) });
+  }, 120000);
+
   it('counts a CPCV grid once even with an embedded walk-forward', async () => {
     const service = new BacktestService(hub);
     const r: any = await service.run({ mode: 'cpcv', strategy: 'ema-trend', symbol: 'BTCUSDT', tf: '1d', params: { fast: 10, slow: 50 }, optimize: ['fast'], from: start + 20 * day, minTrades: 0, maxTrials: 3, force: true, config: { financing: false, dividends: false } }, 'config-count-test');

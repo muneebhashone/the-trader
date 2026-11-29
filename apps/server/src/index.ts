@@ -29,7 +29,7 @@ import { openDb } from './db.ts';
 import { tradingViewCredentials } from './secrets.ts';
 import { BRIDGE_DIR, DESK_DIR, SNAPSHOT_DIR, WEB_DIST, deskSourceNote, ensureDirs, resolveRequestedDesk } from './paths.ts';
 import * as repo from './repo.ts';
-import { trialsSummary } from './trials-ledger.ts';
+import { trialAudit, trialsSummary } from './trials-ledger.ts';
 import { Router, type ShadowRecord, type VenueOrder } from './routing.ts';
 import { Oms, type RouteLimits } from './oms.ts';
 import { Alerts } from './alerts.ts';
@@ -462,7 +462,19 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     return repo.getNote(req.params.id);
   });
   // multiple-testing ledger: every optimisation ever run, by dataset
-  app.get('/api/trials', async () => ({ datasets: await trialsSummary() }));
+  type TrialsQuery = { explain?: string; runId?: string };
+  const researchTrials = async (req: { query: TrialsQuery }) => {
+    const explain = req.query.explain === '1';
+    if (explain && req.query.runId) {
+      try { return { audit: await trialAudit(req.query.runId) }; }
+      catch (e) { throw new HttpError(404, (e as Error).message); }
+    }
+    return { datasets: await trialsSummary(explain), ...(explain ? {
+      overlapRule: 'For a given run, only same-dataset searches covering at least half its evaluated window qualify. Pass runId for the exact inherited searches used by a recorded run. Null configurations or run ID indicate legacy records without that metadata.',
+    } : {}) };
+  };
+  app.get<{ Querystring: TrialsQuery }>('/api/trials', researchTrials);
+  app.get<{ Querystring: TrialsQuery }>('/api/research/trials', researchTrials);
   app.get('/api/stats', async (req: any) => {
     const accountId = acct(req.query.accountId);
     const b = brokers.get(accountId);
@@ -489,18 +501,28 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const positions = [...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty }));
     const proposed = await derivatives.proposedOptionLegs(b.account.id, parseOptionAdds(req.query.addOptions));
     const legs = [...(b.account.mode === 'live' ? derivatives.optionLegs(b.account.id) : []), ...proposed.legs];
-    // crypto option IVs move with Deribit's DVOL history in the scenarios (free); others stay frozen and say so
     const volIndex: Record<string, Map<number, number>> = {};
+    const riskWarnings: string[] = [];
+    if (b.account.mode === 'live') {
+      for (const p of derivatives.optionPositions(b.account.id)) {
+        if (!legs.some(l => l.symbol === p.symbol)) riskWarnings.push(`${p.symbol}: held option valuation inputs unavailable; omitted from option gap risk and historical VaR.`);
+      }
+    }
+    for (const symbol of proposed.unpriced) riskWarnings.push(`${symbol}: proposed option could not be priced; omitted from option gap risk and historical VaR.`);
     const now = Math.floor(Date.now() / 1000);
-    for (const u of new Set(legs.filter((l) => l.style === 'crypto').map((l) => l.underlying))) {
+    for (const u of new Set(legs.filter(l => l.style === 'crypto').map(l => l.underlying))) {
+      const currency = u.replace(/USDT?$/, '');
+      if (currency !== 'BTC' && currency !== 'ETH') continue;
       try {
-        const m = await deribitDvolHistory(u.replace(/USDT?$/, ''), now - 520 * 86400, now);
+        const m = await deribitDvolHistory(currency, now - 520 * 86400, now);
         if (m.size) volIndex[u] = m;
-      } catch {
-        /* frozen IV, labelled */
+        else riskWarnings.push(`${u}: Deribit DVOL returned no daily history. Gap risk uses its labelled IV assumption.`);
+      } catch (e) {
+        riskWarnings.push(`${u}: Deribit DVOL history unavailable (${(e as Error).message}). Gap risk uses its labelled IV assumption.`);
       }
     }
     const raw = await bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs, volIndex);
+    raw.warnings.push(...riskWarnings);
     // one VaR: var95 / var99 are the backtest-recommended model's (quoted); plain historical stays as var95Hs / var99Hs
     const out = {
       ...raw,

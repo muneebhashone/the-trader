@@ -220,6 +220,31 @@ describe('trader-mcp tools', () => {
     expect(bodies[2].minTrades).toBeUndefined();
     await client.close();
   });
+  it('passes through a research ledger audit and the optional loaded-strategy sensitivity', async () => {
+    const audit = { runId: 'abc', priorRuns: [{ strategySource: 'not loaded', trials: 4 }] };
+    const { f } = fakeServer({
+      'GET /api/research/trials': (_, url) => {
+        expect(url.searchParams.get('explain')).toBe('1');
+        expect(url.searchParams.get('runId')).toBe('abc');
+        return { audit };
+      },
+      'POST /api/backtest': body => {
+        expect(body.excludeNotLoadedTrials).toBe(true);
+        return { result: { headline: { deflation: { loadedStrategiesOnly: { excludedInheritedTrials: 4 } } }, fallbackAlpha: { pValue: 0.02, adjustedPValue: 0.1 } } };
+      },
+    });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const explain = await call('research_trials', { explain: true, runId: 'abc' });
+    expect(explain.json.data.audit).toEqual(audit);
+    expect(explain.json.provenance.endpoint).toBe('GET /api/research/trials');
+    const run = await call('research_run', { strategy: 'slow', mode: 'cpcv', symbol: 'BTCUSDT', excludeNotLoadedTrials: true });
+    expect(run.json.data.result).toMatchObject({
+      headline: { deflation: { loadedStrategiesOnly: { excludedInheritedTrials: 4 } } },
+      fallbackAlpha: { pValue: 0.02, adjustedPValue: 0.1 },
+    });
+    await client.close();
+  });
+
   it('returns a compact research decision with a full-detail opt-in', async () => {
     const equity = Array.from({ length: 75 }, (_, i) => ({ time: i, equity: 1000 }));
     const headline = { deflation: { deskLedger: { value: 0.066, rawTrials: 1000 }, runOnly: { value: 0.997, rawTrials: 25 } },
@@ -244,16 +269,17 @@ describe('trader-mcp tools', () => {
   });
   it('summarises scenario contributions and retains the full leg rows on request', async () => {
     const positions = Array.from({ length: 7 }, (_, i) => ({
-      symbol: `leg-${i}`, pnl: -i - 1, method: 'beta', r2: 0.25, betaQuality: 'weak',
+      symbol: `leg-${i}`, pnl: -i - 1, method: 'beta', r2: 0.25, betaQuality: 'weak', factorMoves: { QQQ: -0.1 }, beta: { QQQ: 0.4 },
     }));
     const { f } = fakeServer({ 'POST /api/risk/scenarios': body => {
       expect(body.full).toBeUndefined();
-      return { scenarios: [{ name: 'equities', pnl: -28, pnlExcludingWeakFit: 0, weakFit: { count: 7, pnl: -28 }, positions }] };
+      return { scenarios: [{ name: 'equities', pnl: -28, pnlExcludingWeakFit: null, weakFit: { count: 7, pnl: -28, allBetaFitsWeak: true }, positions }] };
     } });
     const { client, call } = await connect(new TraderApi('http://t', f));
     const brief = (await call('risk_scenarios', {})).json.data.scenarios[0];
-    expect(brief).toMatchObject({ pnl: -28, pnlExcludingWeakFit: 0, weakFit: { count: 7, pnl: -28 }, positionCount: 7 });
+    expect(brief).toMatchObject({ pnl: -28, pnlExcludingWeakFit: null, weakFit: { count: 7, pnl: -28, allBetaFitsWeak: true }, positionCount: 7 });
     expect(brief.positions).toBeUndefined();
+    expect(brief.largestContributors[0]).toMatchObject({ factorMoves: { QQQ: -0.1 }, beta: { QQQ: 0.4 }, r2: 0.25 });
     expect(brief.largestWeakContributors.map((p: { symbol: string }) => p.symbol)).toEqual(['leg-6', 'leg-5', 'leg-4']);
     expect((await call('risk_scenarios', { full: true })).json.data.scenarios[0].positions).toHaveLength(7);
     await client.close();
