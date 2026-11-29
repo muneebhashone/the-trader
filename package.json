@@ -7,6 +7,7 @@
     "apps/*",
     "cli"
   ],
+  "license": "MIT",
   "scripts": {
     "dev": "concurrently -k -n server,web -c blue,green \"npm run dev -w @trader/server\" \"npm run dev -w @trader/web\"",
     "build": "npm run build -w @trader/web",
