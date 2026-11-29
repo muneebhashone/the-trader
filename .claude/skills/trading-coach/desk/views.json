@@ -1,194 +1,100 @@
 [
- {
-  "symbol": "SPY",
-  "bias": "bearish",
-  "summary": "Fed hiking into an AI unwind: the 2018 playbook. Expect a sharp oversold bounce (sell it), not a bottom. The bottom comes when the Fed blinks, and that is not before Dec 9.",
-  "flip": "Daily close back above 740 (EMA200) or the Fed signals it is done hiking.",
-  "levels": [
-   {
-    "price": 740,
-    "label": "EMA200 / breakdown"
-   },
-   {
-    "price": 712,
-    "label": "bounce target"
-   },
-   {
-    "price": 666,
-    "label": "5-touch support"
-   },
-   {
-    "price": 650,
-    "label": "next floor"
-   }
-  ],
-  "calls": [
-   5,
-   6
-  ],
-  "updated": "2026-11-22"
- },
- {
-  "symbol": "XAUUSD",
-  "bias": "bearish",
-  "summary": "Downtrend intact: -22% from the Aug 25 high. Friday's +2.4% to 3,653 was a thin-holiday short squeeze against rising yields. 3,685-3,691 has capped it twice. I'd sell rallies below 3,760 into NFP. A daily close above 3,880 flips me.",
-  "flip": "Daily close above 3,880 and a higher low after it.",
-  "levels": [
-   {
-    "price": 3880,
-    "label": "broken floor = ceiling / flip"
-   },
-   {
-    "price": 3760,
-    "label": "bear invalidation this week"
-   },
-   {
-    "price": 3690,
-    "label": "double top (Nov 23 / Nov 27)"
-   },
-   {
-    "price": 3520,
-    "label": "downside target"
-   },
-   {
-    "price": 3426,
-    "label": "Nov 24 low"
-   }
-  ],
-  "calls": [
-   1,
-   2,
-   11,
-   20,
-   21
-  ],
-  "updated": "2026-11-29"
- },
- {
-  "symbol": "BTCUSDT",
-  "bias": "bearish",
-  "summary": "High-beta risk asset right now, not a hedge. ETF outflows and Strategy's index removal (Nov 30) are headwinds. 50/50 on a squeeze to 65k vs a flush below 55k.",
-  "flip": "Reclaim and hold 65,300, then ETF inflows return.",
-  "levels": [
-   {
-    "price": 74000,
-    "label": "EMA200 zone"
-   },
-   {
-    "price": 65300,
-    "label": "key level (11 touches)"
-   },
-   {
-    "price": 55000,
-    "label": "capitulation low"
-   }
-  ],
-  "calls": [
-   3,
-   4
-  ],
-  "updated": "2026-11-22"
- },
- {
-  "symbol": "USDJPY",
-  "bias": "neutral",
-  "summary": "Pinned between Fed hikes (up) and Tokyo's intervention wall at 160 (down). The asymmetry favours the downside: interventions knock 4-5 yen off in hours. Don't be long up here.",
-  "flip": "Daily close above 161.5 means Tokyo has stepped back.",
-  "levels": [
-   {
-    "price": 161.5,
-    "label": "line in the sand"
-   },
-   {
-    "price": 160,
-    "label": "intervention zone"
-   },
-   {
-    "price": 157.3,
-    "label": "11-touch support"
-   }
-  ],
-  "calls": [
-   8
-  ],
-  "updated": "2026-11-22"
- },
- {
-  "symbol": "EURUSD",
-  "bias": "bearish",
-  "summary": "Dollar wins while the Fed hikes and US 10y sits above 5%. The broken 1.111-1.113 floor should cap bounces.",
-  "flip": "Daily close above 1.1130 (soft US data / dovish Fed).",
-  "levels": [
-   {
-    "price": 1.113,
-    "label": "broken floor"
-   },
-   {
-    "price": 1.097,
-    "label": "now"
-   }
-  ],
-  "calls": [
-   10
-  ],
-  "updated": "2026-11-22"
- },
- {
-  "symbol": "USOIL",
-  "bias": "bearish",
-  "summary": "The Hormuz war premium is bleeding out as Gulf flows recover. Lean lower, but OPEC+ (Nov 29) and tanker headlines cause violent squeezes; size small.",
-  "flip": "OPEC+ cuts on Nov 29 or a new Hormuz disruption: a close above 90.",
-  "levels": [
-   {
-    "price": 90,
-    "label": "squeeze level"
-   },
-   {
-    "price": 84.3,
-    "label": "pivot"
-   },
-   {
-    "price": 78,
-    "label": "target"
-   }
-  ],
-  "calls": [
-   9
-  ],
-  "updated": "2026-11-22"
- },
- {
-  "symbol": "NATGAS",
-  "bias": "neutral",
-  "summary": "No call. The +14.7% Friday is mostly a contract roll (Dec to Jan), not buying: spot Henry Hub fell that day. Winter weather drives this, not macro.",
-  "flip": "n/a: watch weather forecasts and Thursday EIA storage.",
-  "levels": [
-   {
-    "price": 3.4,
-    "label": "spot-ish area"
-   }
-  ],
-  "updated": "2026-11-22"
- },
- {
-  "symbol": "TLT",
-  "bias": "neutral",
-  "summary": "The only thing bid: +2.6% on the week while SPY fell 8.6%. That is a growth scare, not a rate-cut party. If the Fed blinks on Dec 10, this is the cleanest long in the book; until then it is the tell, not the trade.",
-  "flip": "Daily close below 79.5 = the bond bid was just month-end. Above 84 while stocks keep falling = the recession trade is on, and I'd rather own this than SPY.",
-  "levels": [
-   {
-    "price": 84,
-    "label": "first shelf"
-   },
-   {
-    "price": 81.45,
-    "label": "now"
-   },
-   {
-    "price": 79.5,
-    "label": "invalidation"
-   }
-  ],
-  "updated": "2026-11-23"
- }
+  {
+    "symbol": "SPY",
+    "bias": "bearish",
+    "summary": "Fed hiking into an AI unwind: the 2018 playbook. Expect a sharp oversold bounce (sell it), not a bottom. The bottom comes when the Fed blinks, and that is not before Dec 9.",
+    "flip": "Daily close back above 740 (EMA200) or the Fed signals it is done hiking.",
+    "levels": [
+      { "price": 740, "label": "EMA200 / breakdown" },
+      { "price": 712, "label": "bounce target" },
+      { "price": 666, "label": "5-touch support" },
+      { "price": 650, "label": "next floor" }
+    ],
+    "calls": [5, 6],
+    "updated": "2026-11-22"
+  },
+  {
+    "symbol": "XAUUSD",
+    "bias": "bearish",
+    "summary": "Margin-call selling, not a broken gold story. Bounce toward 3,700 first, then sell below 3,880. Gold usually recovers before stocks once liquidation ends: it is the first thing I'd buy, but only on a higher low.",
+    "flip": "Daily close above 3,880 and a higher low after it.",
+    "levels": [
+      { "price": 3880, "label": "broken floor = ceiling" },
+      { "price": 3700, "label": "bounce target" },
+      { "price": 3400, "label": "next support" }
+    ],
+    "calls": [1, 2],
+    "updated": "2026-11-22"
+  },
+  {
+    "symbol": "BTCUSDT",
+    "bias": "bearish",
+    "summary": "High-beta risk asset right now, not a hedge. ETF outflows and Strategy's index removal (Nov 30) are headwinds. 50/50 on a squeeze to 65k vs a flush below 55k.",
+    "flip": "Reclaim and hold 65,300, then ETF inflows return.",
+    "levels": [
+      { "price": 74000, "label": "EMA200 zone" },
+      { "price": 65300, "label": "key level (11 touches)" },
+      { "price": 55000, "label": "capitulation low" }
+    ],
+    "calls": [3, 4],
+    "updated": "2026-11-22"
+  },
+  {
+    "symbol": "USDJPY",
+    "bias": "neutral",
+    "summary": "Pinned between Fed hikes (up) and Tokyo's intervention wall at 160 (down). The asymmetry favours the downside: interventions knock 4-5 yen off in hours. Don't be long up here.",
+    "flip": "Daily close above 161.5 means Tokyo has stepped back.",
+    "levels": [
+      { "price": 161.5, "label": "line in the sand" },
+      { "price": 160, "label": "intervention zone" },
+      { "price": 157.3, "label": "11-touch support" }
+    ],
+    "calls": [8],
+    "updated": "2026-11-22"
+  },
+  {
+    "symbol": "EURUSD",
+    "bias": "bearish",
+    "summary": "Dollar wins while the Fed hikes and US 10y sits above 5%. The broken 1.111-1.113 floor should cap bounces.",
+    "flip": "Daily close above 1.1130 (soft US data / dovish Fed).",
+    "levels": [
+      { "price": 1.113, "label": "broken floor" },
+      { "price": 1.097, "label": "now" }
+    ],
+    "calls": [10],
+    "updated": "2026-11-22"
+  },
+  {
+    "symbol": "USOIL",
+    "bias": "bearish",
+    "summary": "The Hormuz war premium is bleeding out as Gulf flows recover. Lean lower, but OPEC+ (Nov 29) and tanker headlines cause violent squeezes; size small.",
+    "flip": "OPEC+ cuts on Nov 29 or a new Hormuz disruption: a close above 90.",
+    "levels": [
+      { "price": 90, "label": "squeeze level" },
+      { "price": 84.3, "label": "pivot" },
+      { "price": 78, "label": "target" }
+    ],
+    "calls": [9],
+    "updated": "2026-11-22"
+  },
+  {
+    "symbol": "NATGAS",
+    "bias": "neutral",
+    "summary": "No call. The +14.7% Friday is mostly a contract roll (Dec to Jan), not buying: spot Henry Hub fell that day. Winter weather drives this, not macro.",
+    "flip": "n/a: watch weather forecasts and Thursday EIA storage.",
+    "levels": [{ "price": 3.4, "label": "spot-ish area" }],
+    "updated": "2026-11-22"
+  },
+  {
+    "symbol": "TLT",
+    "bias": "neutral",
+    "summary": "The only thing bid: +2.6% on the week while SPY fell 8.6%. That is a growth scare, not a rate-cut party. If the Fed blinks on Dec 10, this is the cleanest long in the book; until then it is the tell, not the trade.",
+    "flip": "Daily close below 79.5 = the bond bid was just month-end. Above 84 while stocks keep falling = the recession trade is on, and I'd rather own this than SPY.",
+    "levels": [
+      { "price": 84, "label": "first shelf" },
+      { "price": 81.45, "label": "now" },
+      { "price": 79.5, "label": "invalidation" }
+    ],
+    "updated": "2026-11-23"
+  }
 ]
