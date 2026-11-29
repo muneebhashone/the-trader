@@ -19,5 +19,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run plugin:check
+      - run: npm run docs:tools -- --check
       - run: npx vitest run
       - run: npm run build
