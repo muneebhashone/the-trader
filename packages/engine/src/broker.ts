@@ -46,7 +46,7 @@ export interface BrokerOptions {
    * Historical financing: the rate that applied at settlement time `t` (backtests). Overrides the
    * instrument's fundingRate / swapLong / swapShort for that one event.
    */
-  financing?: (inst: Instrument, t: number) => { fundingRate?: number; swapLong?: number; swapShort?: number } | undefined;
+  financing?: (inst: Instrument, t: number) => { fundingRate?: number; fundingBeforeFirst?: boolean; swapLong?: number; swapShort?: number } | undefined;
   /** average daily volume (in instrument units) and daily volatility (fraction), known before time `t` */
   liquidity?: (symbol: string, t: number) => { adv: number; dailyVol: number } | undefined;
 }
@@ -1080,7 +1080,9 @@ export class Broker {
           label = 'swap';
           next = nextForexRollover(next);
         } else if (model === 'funding') {
-          amount = -Math.sign(pos.qty) * notional * (this.opts.financing?.(inst, next)?.fundingRate ?? inst.fundingRate ?? 0);
+          const funding = this.opts.financing?.(inst, next);
+          const signedRate = Math.sign(pos.qty) * (funding?.fundingRate ?? inst.fundingRate ?? 0);
+          amount = -notional * (funding?.fundingBeforeFirst ? Math.max(0, signedRate) : signedRate);
           label = 'funding';
           next = this.nextFundingAfter(inst, next);
         } else {

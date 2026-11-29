@@ -272,8 +272,8 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
   let inheritedOnlyDeflatedSharpe: OptimizeResult<R>['inheritedOnlyDeflatedSharpe'] = null;
   const active = trials.filter((t) => t.trades > 0 && Number.isFinite(t.srBar));
   const separateRequested = requestedExtra && !sets.some(sameRequested);
-  const requestedSr = requestedResult && (requestedResult.activity ?? requestedResult.metrics.trades) > 0 && requestedResult.metrics.barsPerYear > 0 ? requestedResult.metrics.sharpe / Math.sqrt(requestedResult.metrics.barsPerYear) : null;
-  const trialStats = best ? statsOf([...active.map((t) => t.srBar), ...(separateRequested && requestedSr !== null ? [requestedSr] : [])]) : emptyStats();
+  const requestedSr = requestedResult && requestedResult.metrics.barsPerYear > 0 ? requestedResult.metrics.sharpe / Math.sqrt(requestedResult.metrics.barsPerYear) : null;
+  const trialStats = best ? statsOf([...trials.filter(t => Number.isFinite(t.srBar)).map((t) => t.srBar), ...(separateRequested && requestedSr !== null ? [requestedSr] : [])]) : emptyStats();
   const prior = opts.priorTrials && opts.priorTrials.n > 0 ? opts.priorTrials : undefined;
   const tested = trials.length + (separateRequested ? 1 : 0);
   const N = (best ? tested : 0) + (prior?.n ?? 0);
@@ -414,6 +414,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
   const oosRets: number[] = [];
   let oosTrades = 0;
   let trialStats = emptyStats();
+  const uniqueTrials = new Map<string, number[]>();
   let unit: 'trades' | 'orders' = 'trades';
   let anyValid = false;
   let isAnnSum = 0;
@@ -424,7 +425,14 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
     const isTo = oosFrom - 1;
     const isFrom = opts.anchored ? 0 : Math.max(0, isTo - L + 1 - warm);
     const opt = a.optimizeOn(isFrom, isTo, Math.min(isFrom + warm, isTo));
-    trialStats = mergeStats(trialStats, opt.trialStats);
+    if (opt.best) for (const trial of opt.trials) {
+      if (!Number.isFinite(trial.srBar)) continue;
+      const key = JSON.stringify(Object.entries(trial.params).sort(([a], [b]) => a.localeCompare(b)));
+      const values = uniqueTrials.get(key) ?? [];
+      values.push(trial.srBar);
+      uniqueTrials.set(key, values);
+    }
+    trialStats = statsOf([...uniqueTrials.values()].map(values => values.reduce((a, b) => a + b, 0) / values.length));
     const fold: Fold = { fold: f + 1, isFrom: a.timeAt(isFrom), isTo: a.timeAt(isTo), oosFrom: a.timeAt(oosFrom), oosTo: a.timeAt(oosTo), params: opt.best?.params ?? null, isScore: opt.best?.score ?? null, isReturnAnn: null, oos: null, selectionRule: opt.selectionRule, trainBars: isTo - Math.min(isFrom + warm, isTo) + 1, testBars: O, warmupBars: Math.min(warm, isTo - isFrom), trainFrom: a.timeAt(Math.min(isFrom + warm, isTo)) };
     if (opt.best && opt.bestResult) {
       anyValid = true;
@@ -487,16 +495,20 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { folds?: number; oosFr
 
 export function walkForward(candles: Candle[], strategy: Strategy<any>, opts: WalkForwardOptions): WalkForwardResult {
   const warm = Math.max(warmupBars(strategy, defaultParams(strategy)), maxWarm(strategy, opts));
+  const offset = Math.max(0, Math.min(opts.config?.tradeFrom ?? 0, candles.length - 1));
+  const availableWarm = Math.min(offset, warm);
+  const origin = offset - availableWarm;
+  const window = candles.slice(origin);
   return walk(
     {
-      n: candles.length,
-      warm,
+      n: window.length,
+      warm: availableWarm || warm,
       gridSize: spaceSize(opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params)),
       searchSpace: opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params),
       maxTrials: opts.maxTrials ?? 2000,
-      timeAt: (i) => candles[i].time,
-      optimizeOn: (from, to, tf) => optimize(candles.slice(from, to + 1), strategy, { ...opts, onProgress: undefined, config: { ...opts.config, tradeFrom: tf - from } }),
-      runOn: (from, to, tf, params) => runBacktest(candles.slice(from, to + 1), strategy, { ...opts, params, config: { ...opts.config, tradeFrom: tf - from } }),
+      timeAt: (i) => window[i].time,
+      optimizeOn: (from, to, tf) => optimize(window.slice(from, to + 1), strategy, { ...opts, onProgress: undefined, config: { ...opts.config, tradeFrom: tf - from } }),
+      runOn: (from, to, tf, params) => runBacktest(window.slice(from, to + 1), strategy, { ...opts, params, config: { ...opts.config, tradeFrom: tf - from } }),
     },
     opts,
   );
@@ -510,11 +522,14 @@ export interface PortfolioWalkForwardOptions extends PortfolioOptimizeOptions {
 
 /** Walk-forward over the union timeline of a multi-symbol universe (windows are time ranges). */
 export function walkForwardPortfolio(data: Record<string, Candle[]>, strategy: PortfolioStrategy<any>, opts: PortfolioWalkForwardOptions): WalkForwardResult {
-  const times = [...new Set(Object.values(data).flatMap((cs) => cs.map((c) => c.time)))].sort((x, y) => x - y);
+  const allTimes = [...new Set(Object.values(data).flatMap((cs) => cs.map((c) => c.time)))].sort((x, y) => x - y);
+  const boundary = opts.config?.tradeFrom ?? 0;
   const space = opts.space ?? gridFromSpecs(strategy, undefined, opts.params as Params);
   const defaults: Params = Object.fromEntries(Object.entries(strategy.params).map(([k, v]) => [k, v.default]));
   const maxes: Params = { ...defaults, ...Object.fromEntries(Object.entries(space).map(([k, v]) => [k, maxGridValue(v, defaults[k])])) };
   const warm = Math.max(1, ...[defaults, maxes].map((p) => Math.ceil(strategy.warmup?.(p as never) ?? 1)));
+  const first = allTimes.findIndex(t => t >= boundary);
+  const times = allTimes.slice(Math.max(0, first - warm));
   const slice = (from: number, to: number) => {
     const lo = times[from];
     const hi = times[to];

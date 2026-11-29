@@ -12,10 +12,7 @@ export const buyAndHold: Strategy<{}> = {
   params: {},
   warmup: () => 1,
   onBar(ctx) {
-    if (!ctx.position && !ctx.state.done) {
-      ctx.buy({ notional: 1, tag: 'hold' });
-      ctx.state.done = true;
-    }
+    if (!ctx.position) ctx.buy({ notional: 1, tag: 'hold' });
   },
 };
 

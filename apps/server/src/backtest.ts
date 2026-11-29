@@ -19,6 +19,7 @@ import {
   type TrialStats,
   spaceSize,
   tradedInstrument,
+  warmupBars,
   UNIVERSES,
 } from '@trader/backtest';
 import { dividendsFor, type FinancingData, historicalFinancing, type MarketHub } from '@trader/data';
@@ -135,7 +136,7 @@ function finishTrials(job: BacktestJob, id: string, syms: string[], range: [numb
   const inherited = job.priorTrials?.n ?? 0;
   const dsr = { myTrials: tested, inheritedTrials: inherited, myOnly: out?.result?.runOnlyDeflatedSharpe ?? null, inheritedOnly: out?.result?.inheritedOnlyDeflatedSharpe ?? null, headline: out?.result?.deflatedSharpe ?? null, label: 'Headline DSR uses the global ledger by design; sensitivities use this run or inherited trials alone. An identical rerun replaces its original contribution in the calculation.' };
   if (out?.result) out.trialDeflation = dsr;
-  return { hypothesis: { strategy: job.strategy, symbols: syms, tf: job.tf, previous: prior.hypothesisStats.n, includingThisRun: prior.hypothesisStats.n + added }, desk: { previous: prior.stats.n, includingThisRun: prior.stats.n + added, rawUsedForDeflation: out?.result?.cumulativeTrials ?? null, effectiveUsedForDeflation: out?.result?.ledgerEffectiveTrials ?? null }, thisRun: added, testedThisRun: tested, myTrials: tested, inheritedTrials: inherited, ...(duplicate ? { rerunOf: duplicate, note: `rerun of ${duplicate}, no new trials` } : {}), label: 'My N is this strategy and dataset; desk N pools overlapping searches across strategies. Deflation uses the global desk ledger by design.' };
+  return { hypothesis: { strategy: job.strategy, symbols: syms, tf: job.tf, previous: prior.hypothesisStats.n, includingThisRun: prior.hypothesisStats.n + added }, desk: { previous: prior.stats.n, includingThisRun: prior.stats.n + added, rawUsedForDeflation: out?.result?.cumulativeTrials ?? null, effectiveUsedForDeflation: out?.result?.ledgerEffectiveTrials ?? null }, thisRun: added, testedThisRun: tested, myTrials: tested, inheritedTrials: inherited, ...(duplicate ? { rerunOf: duplicate, note: `rerun of ${duplicate}, no new trials` } : {}), label: 'My N is this strategy and dataset; desk N pools overlapping searches across strategies. Deflation uses the global desk ledger by design. This run counts distinct configurations once, not CPCV splits or walk-forward folds.' };
 }
 
 export class BacktestService {
@@ -177,6 +178,11 @@ export class BacktestService {
     if (symbols.length < 2) throw new Error('a portfolio needs at least two symbols');
     if (symbols.length > 120)
       throw new Error(pit ? `${symbols.length} tickers were S&P 500 members in this window; use a sample here (e.g. @sp500-pit:100) — the CLI can load the full list` : 'at most 120 symbols per portfolio');
+    const warmSpace = mode === 'portfolio' ? {} : gridFromSpecs(selectedStrategy, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
+    const defaults = Object.fromEntries(Object.entries(selectedStrategy.params).map(([k, v]) => [k, v.default]));
+    const maxParams = { ...defaults, ...req.params, ...Object.fromEntries(Object.entries(warmSpace).filter(([, v]) => v.length).map(([k, v]) => [k, v.every(x => typeof x === 'number') ? Math.max(...(v as number[])) : v[0]])) };
+    const requestedWarmup = Math.max(1, Math.ceil(selectedStrategy.warmup?.(maxParams) ?? 1)) * 3;
+    const fetchFrom = req.from === undefined ? undefined : req.from - requestedWarmup * tfSeconds(tf) * 2;
     const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
     const universe: Record<string, Candle[]> = {};
     const skipped: string[] = [];
@@ -189,7 +195,7 @@ export class BacktestService {
         while (next < symbols.length) {
           const s = symbols[next++];
           try {
-            const r = await loadHistory(fetch, s, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 3000 : undefined });
+            const r = await loadHistory(fetch, s, tf, { from: fetchFrom, to: req.to, limit: fetchFrom === undefined ? 3000 : undefined });
             if (r.candles.length < 30) throw new Error(`${r.candles.length} bars`);
             universe[resolveInstrument(s).symbol] = r.candles;
             r.sources.forEach((x) => sources.add(x));
@@ -212,6 +218,8 @@ export class BacktestService {
     }
     if (Object.keys(universe).length < 2) throw new Error(`not enough data: ${skipped.join('; ')}`);
     const span = timeSpan(universe);
+    const warmupBySymbol = Object.fromEntries(Object.entries(universe).map(([symbol, cs]) => [symbol, req.from === undefined ? 0 : cs.filter(c => c.time < req.from!).length]));
+    if (req.from !== undefined) for (const [symbol, count] of Object.entries(warmupBySymbol)) if (count < requestedWarmup) dataWarnings.push(`${symbol}: warm-up history limited to ${count} of ${requestedWarmup} requested bars.`);
     const { fx } = await conversionSeries(fetch, Object.keys(universe), ...span);
     const instruments = Object.fromEntries(Object.keys(universe).map((s) => [s, tradedInstrument(s, { perp: req.perp })]));
     const financingBySymbol: Record<string, FinancingPayload> = {};
@@ -243,7 +251,7 @@ export class BacktestService {
       symbol: '',
       tf,
       params: req.params ?? {},
-      config: { ...(req.config ?? {}), costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
+      config: { ...(req.config ?? {}), tradeFrom: req.from ?? 0, costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
       candles: [],
       universe,
       instruments,
@@ -263,7 +271,7 @@ export class BacktestService {
       groups: req.groups, testGroups: req.testGroups, purge: req.purge, embargo: req.embargo,
     };
     const syms = Object.keys(universe);
-    const range = span;
+    const range: [number, number] = [req.from === undefined ? span[0] : Math.max(span[0], req.from), span[1]];
     if (pit) job.membership = { source: pit.mem.source, intervals: [...pit.mem.intervals] };
     const coverage = pit ? membershipCoverage(pit.mem, pit.symbols, universe, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
     const prior = mode !== 'portfolio' ? priorTrials(syms, tf, ...range, req.strategy) : undefined;
@@ -271,7 +279,7 @@ export class BacktestService {
     const out = await this.spawn(job, id);
     const trials = finishTrials(job, id, syms, range, prior, identity, out);
     const manifest = this.record(id, req, job, out, [...sources]);
-    return { id, manifest, sources: [...sources], warnings: dataWarnings.sort(), trials, coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
+    return { id, manifest, sources: [...sources], warnings: dataWarnings.sort(), warmup: { barsBySymbol: warmupBySymbol, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
   }
 
   /** Write the run manifest (never fails the run: a manifest that can't be written is reported, not thrown). */
@@ -340,9 +348,17 @@ export class BacktestService {
     const fullDailyCrypto = mode === 'cpcv' && tf === '1d' && inst.market === 'crypto' && !!inst.sources.binance && !own;
     const historyStart = Date.UTC(2017, 0, 1) / 1000;
     const effectiveFrom = fullDailyCrypto && req.from === undefined ? historyStart : req.from;
-    const { candles, sources, warnings: historyWarnings } = own ? { candles: own.candles.filter(c => (req.from === undefined || c.time >= req.from) && (req.to === undefined || c.time <= req.to)), sources: [own.source], warnings: own.warnings } : await loadHistory(fetch, inst.symbol, tf, { from: effectiveFrom, to: req.to, limit: effectiveFrom === undefined ? 5000 : undefined });
-    if (candles.length < (own ? 2 : 50)) throw new Error(`only ${candles.length} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
     const strategy = await findStrategy(req.strategy, STRATEGY_DIRS);
+    const preliminarySpace = mode === 'backtest' ? {} : gridFromSpecs(strategy, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
+    const defaults = Object.fromEntries(Object.entries(strategy.params).map(([k, v]) => [k, v.default]));
+    const maxParams = { ...defaults, ...req.params, ...Object.fromEntries(Object.entries(preliminarySpace).filter(([, v]) => v.length).map(([k, v]) => [k, v.every(x => typeof x === 'number') ? Math.max(...(v as number[])) : v[0]])) };
+    const requestedWarmup = Math.max(warmupBars(strategy, { ...defaults, ...req.params }), warmupBars(strategy, maxParams)) * 3;
+    // Extra calendar time allows for market closures; only actual bars count as warm-up.
+    const fetchFrom = req.from === undefined ? effectiveFrom : req.from - requestedWarmup * tfSeconds(tf) * 2;
+    const { candles, sources, warnings: historyWarnings } = own ? { candles: own.candles.filter(c => (fetchFrom === undefined || c.time >= fetchFrom) && (req.to === undefined || c.time <= req.to)), sources: [own.source], warnings: own.warnings } : await loadHistory(fetch, inst.symbol, tf, { from: fetchFrom, to: req.to, limit: fetchFrom === undefined ? 5000 : undefined });
+    const warmupUsed = req.from === undefined ? 0 : candles.filter(c => c.time < req.from!).length;
+    if (candles.length - warmupUsed < (own ? 2 : 50)) throw new Error(`only ${candles.length - warmupUsed} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
+    if (req.from !== undefined && warmupUsed < requestedWarmup) historyWarnings.push(`Warm-up history limited: ${warmupUsed} bars available; ${requestedWarmup} requested.`);
     const assets = await loadStrategyAssets(fetch, strategy, tf, candles);
     let magnifier: Candle[] | undefined;
     if (req.magnify) {
@@ -373,7 +389,7 @@ export class BacktestService {
       symbol: inst.symbol,
       tf,
       params: req.params ?? {},
-      config: { ...(req.config ?? {}), costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
+      config: { ...(req.config ?? {}), tradeFrom: warmupUsed, costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
       candles,
       dataWarnings: historyWarnings,
       assets,
@@ -393,7 +409,7 @@ export class BacktestService {
       purge: req.purge,
       embargo: req.embargo,
     };
-    const range: [number, number] = [candles[0].time, candles[candles.length - 1].time];
+    const range: [number, number] = [candles[warmupUsed].time, candles[candles.length - 1].time];
     const prior = mode !== 'backtest' ? priorTrials([inst.symbol], tf, ...range, req.strategy) : undefined;
     const identity = prepareTrials(job, prior, sources);
     const out = await this.spawn(job, id);
@@ -404,7 +420,7 @@ export class BacktestService {
       try {
         const full = await loadHistory(fetch, inst.symbol, tf, { from: historyStart, to: req.to });
         if (JSON.stringify([...full.sources].sort()) !== JSON.stringify([...sources].sort())) throw new Error(`full-history source ${full.sources.join(', ')} differs from requested-window source ${sources.join(', ')}`);
-        if (full.candles.length <= candles.length) fullHistoryComparison = { available: false, reason: 'The same source returned no additional earlier closed bars.', sources: full.sources };
+        if (full.candles.length <= candles.length - warmupUsed) fullHistoryComparison = { available: false, reason: 'The same source returned no additional earlier closed bars.', sources: full.sources };
         else {
           const fullRange: [number, number] = [full.candles[0].time, full.candles.at(-1)!.time];
           const [fullFx, fullFinancing, fullAssets, fullDividends] = await Promise.all([conversionSeries(fetch, [inst.symbol], ...fullRange), req.config?.financing === false ? Promise.resolve(undefined) : this.financing(traded, full.candles), loadStrategyAssets(fetch, strategy, tf, full.candles), req.config?.dividends === false ? Promise.resolve([]) : dividendsFor(inst, fullRange[0], fullRange[1] + 86400)]);
@@ -413,7 +429,7 @@ export class BacktestService {
           // in its DSR calculation, rather than counting both windows as independent searches.
           const mainEntry = identity ? repo.trialIdentity(identity.fingerprint) : undefined;
           const comparisonPrior = mainEntry ? { n: Math.max(0, fullPrior.stats.n - mainEntry.n), sum: fullPrior.stats.sum - mainEntry.sum, sumSq: fullPrior.stats.sumSq - mainEntry.sumSq } : fullPrior.stats;
-          const fullJob: BacktestJob = { ...job, candles: full.candles, fx: fullFx.fx, financing: fullFinancing, assets: fullAssets, dividends: fullDividends, priorTrials: comparisonPrior, skipEmbeddedWalkForward: true };
+          const fullJob: BacktestJob = { ...job, candles: full.candles, config: { ...job.config, tradeFrom: 0 }, fx: fullFx.fx, financing: fullFinancing, assets: fullAssets, dividends: fullDividends, priorTrials: comparisonPrior, skipEmbeddedWalkForward: true };
           const fullFingerprint = searchFingerprint(fullJob, full.sources);
           const oldComparison = !mainEntry ? repo.trialIdentity(fullFingerprint) : undefined;
           if (oldComparison) fullJob.priorTrials = { n: Math.max(0, comparisonPrior.n - oldComparison.n), sum: comparisonPrior.sum - oldComparison.sum, sumSq: comparisonPrior.sumSq - oldComparison.sumSq };
@@ -430,7 +446,7 @@ export class BacktestService {
     const warnings = [...historyWarnings];
     if (fullDailyCrypto && !sources.some(s => /binance/i.test(s))) warnings.push(`Binance history unavailable; ${sources.join(', ')} answered instead.`);
     if (fullHistoryComparison?.available === false) warnings.push(String(fullHistoryComparison.reason));
-    return { id, manifest, sources, source: own?.source, warnings, bars: candles.length, trials, fullHistoryComparison, history: fullDailyCrypto ? { requestedFrom: req.from ?? null, loadedFrom: range[0], default: req.from === undefined ? 'Full available daily history requested from 2017-01-01.' : 'Requested start preserved.' } : undefined, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
+    return { id, manifest, sources, source: own?.source, warnings, bars: candles.length - warmupUsed, warmup: { bars: warmupUsed, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, fullHistoryComparison, history: fullDailyCrypto ? { requestedFrom: req.from ?? null, loadedFrom: range[0], default: req.from === undefined ? 'Full available daily history requested from 2017-01-01.' : 'Requested start preserved.' } : undefined, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
   }
 }
 

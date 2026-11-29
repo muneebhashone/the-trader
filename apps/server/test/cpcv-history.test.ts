@@ -58,4 +58,23 @@ describe('daily CPCV history', () => {
     expect(result.fullHistoryComparison.note).toMatch(/counted once/);
   }, 120000);
 
+  it('prefetches indicator history and starts strategy and benchmark at the requested bar', async () => {
+    const service = new BacktestService(hub);
+    const from = start + 200 * day;
+    const result: any = await service.run({ mode: 'backtest', strategy: 'ema-trend', symbol: 'BTCUSDT', tf: '1d', from, params: { fast: 20, slow: 50 }, config: { financing: false, dividends: false } }, 'warmup-test');
+    expect(result.warmup.bars).toBeGreaterThanOrEqual(100);
+    expect(result.result.equity[0].time).toBe(from);
+    expect(result.result.equity[0].hold).toBeCloseTo(result.result.config.balance);
+    expect(result.result.trades[0].openedAt).toBeLessThanOrEqual(from + day);
+    expect(result.result.trades[0].openedAt).toBeGreaterThanOrEqual(from);
+  }, 120000);
+
+  it('counts a CPCV grid once even with an embedded walk-forward', async () => {
+    const service = new BacktestService(hub);
+    const r: any = await service.run({ mode: 'cpcv', strategy: 'ema-trend', symbol: 'BTCUSDT', tf: '1d', params: { fast: 10, slow: 50 }, optimize: ['fast'], from: start + 20 * day, minTrades: 0, maxTrials: 3, force: true, config: { financing: false, dividends: false } }, 'config-count-test');
+    expect(r.result.walkForward).not.toBeNull();
+    expect(r.trials.testedThisRun).toBe(4); // three sampled grid points plus the separately requested configuration
+    expect(r.trials.label).toMatch(/distinct configurations once/);
+  }, 120000);
+
 });

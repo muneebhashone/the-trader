@@ -10,7 +10,6 @@ import {
   findPortfolioStrategy,
   findStrategy,
   lookaheadAudit,
-  mergeStats,
   optimize,
   optimizePortfolio,
   portfolioLookaheadAudit,
@@ -75,10 +74,9 @@ async function portfolio() {
     let w: ReturnType<typeof walkForwardPortfolio> | null = null;
     let walkError: string | undefined;
     if (cheap && !job.skipEmbeddedWalkForward) try { w = walkForwardPortfolio(data, strategy, { ...opt, maxTrials: job.walkForwardMaxTrials ?? job.maxTrials, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
-    const result = cpcvPortfolio(data, strategy, { ...opt, currentRunPriorTrials: w?.trialStats, priorTrials: w?.trialStats ? mergeStats(job.priorTrials ?? { n: 0, sum: 0, sumSq: 0 }, w.trialStats) : job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
+    const result = cpcvPortfolio(data, strategy, { ...opt, priorTrials: job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
     result.walkForward = w ? { oosSharpe: w.oosSharpe, efficiency: w.efficiency, oosTrades: w.oosTrades, anyValid: w.anyValid, setup: w.setup, comparisonToDefault: walkForwardComparison(w, 300) } : null;
     if (!result.best) result.cumulativeTrials = job.priorTrials?.n ?? 0;
-    if (result.best && w?.trialStats) result.trialStats = mergeStats(result.trialStats, w.trialStats);
     addWalkForwardHeadline(result, w);
     if (result.walkForward) result.headline.reasons.push(result.walkForward.comparisonToDefault.differs ? `Embedded walk-forward differs from default: ${result.walkForward.comparisonToDefault.differences.join('; ')}.` : 'Embedded walk-forward uses the default fold setup for this grid and filters.');
     if (!w) result.warnings.push(`Default walk-forward unavailable: ${walkError ?? 'estimated work exceeds the cheap-run limit'}; run research_walkforward separately.`);
@@ -123,10 +121,9 @@ async function main() {
     let w: ReturnType<typeof walkForward> | null = null;
     let walkError: string | undefined;
     if (cheap && !job.skipEmbeddedWalkForward) try { w = walkForward(job.candles, strategy, { ...opt, maxTrials: job.walkForwardMaxTrials ?? job.maxTrials, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
-    const r = cpcv(job.candles, strategy, { ...opt, currentRunPriorTrials: w?.trialStats, priorTrials: w?.trialStats ? mergeStats(job.priorTrials ?? { n: 0, sum: 0, sumSq: 0 }, w.trialStats) : job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
+    const r = cpcv(job.candles, strategy, { ...opt, priorTrials: job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
     r.walkForward = w ? { oosSharpe: w.oosSharpe, efficiency: w.efficiency, oosTrades: w.oosTrades, anyValid: w.anyValid, setup: w.setup, comparisonToDefault: walkForwardComparison(w, 1000) } : null;
     if (!r.best) r.cumulativeTrials = job.priorTrials?.n ?? 0;
-    if (r.best && w?.trialStats) r.trialStats = mergeStats(r.trialStats, w.trialStats);
     addWalkForwardHeadline(r, w);
     if (r.walkForward) r.headline.reasons.push(r.walkForward.comparisonToDefault.differs ? `Embedded walk-forward differs from default: ${r.walkForward.comparisonToDefault.differences.join('; ')}.` : 'Embedded walk-forward uses the default fold setup for this grid and filters.');
     if (!w) r.warnings.push(`Default walk-forward unavailable: ${walkError ?? 'estimated work exceeds the cheap-run limit'}; run research_walkforward separately.`);
@@ -138,6 +135,25 @@ async function main() {
 }
 
 main().then(
-  (r) => parentPort?.postMessage({ done: r }),
+  (r) => {
+    const fundingInputs = job.universe
+      ? Object.entries(job.universe).map(([symbol, candles]) => ({ symbol, candles: candles.filter(c => c.time >= (job.config.tradeFrom ?? 0)), instrument: job.instruments?.[symbol], funding: job.financingBySymbol?.[symbol]?.data }))
+      : [{ symbol: job.symbol, candles: job.candles.slice(job.config.tradeFrom ?? 0), instrument: job.inst, funding: job.financing?.data }];
+    const coverage: Record<string, unknown> = {};
+    for (const input of fundingInputs) {
+      const funding = input.funding;
+      if (!input.instrument?.perp || job.config.financing === false || funding?.kind !== 'funding' || !funding.points.length) continue;
+      const first = funding.points[0];
+      const affectedBars = input.candles.filter(c => c.time < first.time).length;
+      if (!affectedBars) continue;
+      const share = affectedBars / input.candles.length;
+      const warning = `${input.symbol}: funding before ${new Date(first.time * 1000).toISOString().slice(0, 10)} assumed = first observed rate or zero, whichever costs the position more; ${affectedBars}/${input.candles.length} bars (${(share * 100).toFixed(1)}%) affected. The long benchmark uses the same conservative rule.`;
+      coverage[input.symbol] = { firstObserved: first.time, firstObservedRate: first.rate, affectedBars, totalBars: input.candles.length, share, assumption: warning };
+      const warnings = (r.result as any).warnings ?? ((r.result as any).warnings = []);
+      warnings.push(warning);
+    }
+    if (Object.keys(coverage).length) (r.result as any).fundingCoverage = job.universe ? coverage : coverage[job.symbol];
+    parentPort?.postMessage({ done: r });
+  },
   (e) => parentPort?.postMessage({ error: (e as Error).message }),
 );
