@@ -348,6 +348,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       groups: z.number().int().min(3).max(12).optional().describe('cpcv: N groups (default 6)'),
       testGroups: z.number().int().min(1).optional().describe('cpcv: k test groups per split (default 2)'),
       audit: z.boolean().optional().describe('lookahead audit: re-run on truncated history'),
+      force: z.boolean().optional().describe('allow a verdict despite the low-turnover pre-check'),
       calibrated: z.boolean().optional().describe('use slippage fitted from real broker fills'),
       costMultiplier: z.number().min(0).optional().describe('scale fees and slippage, for example 1.5'),
       perp: z.boolean().optional().describe('crypto as the perpetual swap with real funding history'),
