@@ -343,6 +343,9 @@ export interface Smile {
   excluded: number;
   /** Set when the quoted ATM point was suspect and `atmIv` is the total-variance fit at k = 0. */
   atmSource?: 'atmFromFit';
+  qualityWarnings?: string[];
+  /** Observed ATM before exclusion for a calendar-variance inconsistency. */
+  excludedAtmIv?: number;
   /** Set on an expiry under one day: the quotes are thin. */
   note?: string;
   points: SmilePoint[];
@@ -570,13 +573,18 @@ export function buildSmile(quotes: OptionQuote[], expiry: number, now: number, r
   };
   const c25 = wing('call');
   const p25 = wing('put');
+  const bf25 = c25 !== null && p25 !== null && atmIv !== null ? (c25 + p25) / 2 - atmIv : null;
+  const qualityWarnings: string[] = [];
+  if (bf25 !== null && bf25 < -1e-6) qualityWarnings.push('Negative 25-delta IV butterfly: the ATM estimate is above the mean of the wings. Treat the smile as suspect.');
+  if (pts.some(p => p.reason?.includes('not convex in strike'))) qualityWarnings.push('Negative strike-price butterfly detected. The suspect strike was excluded.');
   return {
     expiry,
     days,
     forward,
     atmIv,
     rr25: c25 !== null && p25 !== null ? c25 - p25 : null,
-    bf25: c25 !== null && p25 !== null && atmIv !== null ? (c25 + p25) / 2 - atmIv : null,
+    bf25,
+    ...(qualityWarnings.length ? { qualityWarnings } : {}),
     expectedMove: expectedMove(atmIv, days),
     excluded,
     ...(atmIvFromFit != null ? { atmSource: 'atmFromFit' as const } : {}),
@@ -585,10 +593,35 @@ export function buildSmile(quotes: OptionQuote[], expiry: number, now: number, r
   };
 }
 
+/** A downward total-variance step is suspect at fixed forward moneyness. Screen from the back
+ * so adjacent high spikes are both caught. The longer expiry is the comparator, not a fitted repair. */
+function calendarDrops(rows: { days: number; iv: number | null }[]): Map<number, number> {
+  const out = new Map<number, number>();
+  let later: number | undefined;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const iv = rows[i].iv;
+    if (iv === null || !(iv > 0)) continue;
+    const variance = iv * iv * rows[i].days / 365;
+    const ref = later === undefined ? undefined : rows[later];
+    const next = ref ? ref.iv! ** 2 * ref.days / 365 : undefined;
+    // Ignore minute crossed readings: a variance difference below 1% or 0.0001 is quote noise.
+    if (next !== undefined && variance - next > Math.max(0.0001, next * 0.01)) out.set(i, later!);
+    else later = i;
+  }
+  return out;
+}
+
 /** ATM IV, skew and curvature by expiry — the term structure. */
 export function termStructure(quotes: OptionQuote[], now: number, r = 0): Smile[] {
   const expiries = [...new Set(quotes.map((q) => q.contract.expiry))].filter((e) => e > now).sort((a, b) => a - b);
-  return expiries.map((e) => buildSmile(quotes, e, now, r)).filter((s): s is Smile => s !== null);
+  const smiles = expiries.map(e => buildSmile(quotes, e, now, r)).filter((s): s is Smile => s !== null);
+  for (const [index, later] of calendarDrops(smiles.map(s => ({ days: s.days, iv: s.atmIv })))) {
+    const s = smiles[index];
+    s.qualityWarnings = [...(s.qualityWarnings ?? []), `ATM total variance exceeds the later ${Math.round(smiles[later].days)}-day expiry. ATM and ATM-dependent summaries excluded.`];
+    s.excludedAtmIv = s.atmIv!;
+    s.atmIv = s.bf25 = s.expectedMove = null;
+  }
+  return smiles;
 }
 
 /** Per-expiry summary the chain's `term` and the surface both return: ATM IV, 25Δ RR, 25Δ BF, expected move. */
@@ -599,19 +632,28 @@ export function termSummary(quotes: OptionQuote[], now: number, r = 0) {
 /** IV surface on a fixed log-moneyness grid × expiries (null where the chain has no strikes). Suspect points are not interpolated. */
 export function volSurface(quotes: OptionQuote[], now: number, grid = [-0.4, -0.3, -0.2, -0.1, -0.05, 0, 0.05, 0.1, 0.2, 0.3, 0.4], r = 0) {
   const smiles = termStructure(quotes, now, r);
-  return {
-    moneyness: grid,
-    rows: smiles.map((s) => {
+  const rows = smiles.map((s) => {
       const { points, ...rest } = s;
       const clean = points.filter((p) => !p.suspect);
       const xs = clean.map((p) => p.logMoneyness);
       const ys = clean.map((p) => p.iv);
       return {
         ...rest,
-        iv: grid.map((x) => (x === 0 && s.atmSource === 'atmFromFit' ? s.atmIv : interp(xs, ys, x))),
+        iv: grid.map(x => x === 0 ? s.atmIv : interp(xs, ys, x)),
+        excludedCalendarCells: undefined as number | undefined,
       };
-    }),
-  };
+  });
+  for (let column = 0; column < grid.length; column++) {
+    if (grid[column] === 0) continue; // already checked with the same ATM used in term summaries
+    for (const index of calendarDrops(rows.map(row => ({ days: row.days, iv: row.iv[column] }))).keys()) {
+      rows[index].iv[column] = null;
+      rows[index].excludedCalendarCells = (rows[index].excludedCalendarCells ?? 0) + 1;
+    }
+  }
+  for (const row of rows) {
+    if (row.excludedCalendarCells) row.qualityWarnings = [...(row.qualityWarnings ?? []), `${row.excludedCalendarCells} non-ATM cells excluded for decreasing total variance at fixed moneyness.`];
+  }
+  return { moneyness: grid, rows };
 }
 
 export interface RealizedVol {

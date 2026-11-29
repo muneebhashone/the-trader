@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetYahooSession } from '../src/derivatives.ts';
-import { _resetEventCaches, _setFredRetryMs, _setFredSleep, deribitEffectiveSeconds, deribitExpirySeconds, deribitTenor, eventCalendar, parseBeaSchedule, parseBoeCalendar, parseBojCalendar, parseDeribitAnnouncements, parseDeribitInstruments, parseEcbCalendar, parseFomcCalendar, parseFredCalendarPage, parseFredReleaseDates, parseTokenUnlocks, staticMacroInstants } from '../src/event-calendar.ts';
+import { _resetEventCaches, _setFredRetryMs, _setFredSleep, parseIsmCalendar, deribitEffectiveSeconds, deribitExpirySeconds, deribitTenor, eventCalendar, parseBeaSchedule, parseBoeCalendar, parseBojCalendar, parseDeribitAnnouncements, parseDeribitInstruments, parseEcbCalendar, parseFomcCalendar, parseFredCalendarPage, parseFredReleaseDates, parseTokenUnlocks, staticMacroInstants } from '../src/event-calendar.ts';
 
 const t = (s: string) => Date.parse(s) / 1000;
 const ics = `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20261210T083000\r\nSUMMARY:Consumer Price Index\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20261204T133000Z\r\nSUMMARY:Employment Situation\r\nEND:VEVENT\r\nEND:VCALENDAR`;
@@ -9,7 +9,7 @@ const from = t('2026-12-01T00:00:00Z'), to = t('2026-12-31T23:59:59Z');
 const OPEC_WARN = 'OPEC fallback does not cover the entire requested period.';
 const ANN_WARN = 'Deribit announcements unavailable: HTTP 404.';
 const UNLOCK_WARN = 'Token unlocks unavailable: HTTP 404.';
-const OFFLINE_WARNINGS = [OPEC_WARN, ANN_WARN, UNLOCK_WARN];
+const OFFLINE_WARNINGS = [OPEC_WARN, 'Treasury auctions not covered: HTTP 404.', ANN_WARN, UNLOCK_WARN, 'JOLTS not covered: HTTP 404.'];
 let fredKey: string | undefined;
 beforeEach(() => {
   fredKey = process.env.FRED_API_KEY;
@@ -222,7 +222,7 @@ describe('eventCalendar', () => {
 
   it('tries the FRED API, then the public release calendar, before the dated BLS and BEA snapshot', async () => {
     const KEY = 'fred-key-should-not-leak-zzzz';
-    const dates: Record<string, string> = { '10': '2026-12-10', '50': '2026-12-04', '53': '2026-12-23', '54': '2026-12-23' };
+    const dates: Record<string, string> = { '10': '2026-12-10', '50': '2026-12-04', '53': '2026-12-23', '54': '2026-12-23', '192': '2026-12-01' };
     const pageFor = (id: string) => fredPage(`<tr><td>Thursday December ${dates[id].slice(8)}, 2026 9:00 am <a href="/release?rid=${id}">Release</a></td></tr>`);
     const macro = (result: Awaited<ReturnType<typeof eventCalendar>>, kind: string) => result.events.find((e) => e.kind === kind && e.title.includes('(FRED)'));
 
@@ -239,7 +239,7 @@ describe('eventCalendar', () => {
     expect(apiSeen.some((u) => u.includes('api.stlouisfed.org') && u.includes(`api_key=${KEY}`))).toBe(true);
     expect(apiSeen.some((u) => u.includes('fred.stlouisfed.org/releases/calendar'))).toBe(false);
     expect(JSON.stringify(viaApi)).not.toContain(KEY);
-    expect(viaApi.coverage.find((c) => c.source.includes('api.stlouisfed.org'))?.detail).toBe('FRED API (FRED_API_KEY) answered for Consumer Price Index, Employment Situation, Gross Domestic Product, Personal Income and Outlays.');
+    expect(viaApi.coverage.find((c) => c.source.includes('api.stlouisfed.org'))?.detail).toBe('FRED API (FRED_API_KEY) answered for Consumer Price Index, Employment Situation, Gross Domestic Product, Personal Income and Outlays, Job Openings and Labor Turnover Survey (JOLTS).');
     expect(macro(viaApi, 'cpi')).toMatchObject({ time: t('2026-12-10T13:30:00Z'), estimated: false, source: expect.stringContaining('8:30 America/New_York') });
     expect(macro(viaApi, 'employment')?.time).toBe(t('2026-12-04T13:30:00Z'));
     expect(viaApi.events.filter((e) => e.kind === 'cpi' || e.kind === 'gdp').every((e) => e.asOf === undefined)).toBe(true);
@@ -254,7 +254,7 @@ describe('eventCalendar', () => {
       return new Response('no', { status: 403 });
     });
     expect(pageSeen.some((u) => u.includes('api.stlouisfed.org'))).toBe(false);
-    expect(viaPage.coverage.find((c) => c.source.includes('fred.stlouisfed.org/releases/calendar'))?.detail).toBe('FRED public release calendar page answered for Consumer Price Index, Employment Situation, Gross Domestic Product, Personal Income and Outlays.');
+    expect(viaPage.coverage.find((c) => c.source.includes('fred.stlouisfed.org/releases/calendar'))?.detail).toBe('FRED public release calendar page answered for Consumer Price Index, Employment Situation, Gross Domestic Product, Personal Income and Outlays, Job Openings and Labor Turnover Survey (JOLTS).');
     expect(macro(viaPage, 'cpi')).toMatchObject({ time: t('2026-12-10T15:00:00Z'), estimated: false, source: expect.stringContaining('US Central Time'), iso: '2026-12-10T15:00:00.000Z', local: '2026-12-10 09:00 America/Chicago' });
     expect(macro(viaPage, 'employment')?.time).toBe(t('2026-12-04T15:00:00Z'));
     expect(viaPage.events.some((e) => e.asOf && (e.kind === 'cpi' || e.kind === 'employment' || e.kind === 'pce' || e.kind === 'gdp'))).toBe(false);
@@ -457,13 +457,37 @@ describe('eventCalendar', () => {
     expect(garbage.events.find((e) => e.kind === 'ecb')?.asOf).toBe('2026-11-29');
   });
 
+  it('reads announced Treasury auctions, the public FRED JOLTS clock and the official ISM dates', async () => {
+    delete process.env.FRED_API_KEY;
+    const ism = '<tr><td>December 2026</td><td>1</td><td>3<sup>**</sup></td></tr>';
+    const cal = await eventCalendar({ from: t('2026-11-30T00:00:00Z'), to: t('2026-12-05T23:59:59Z'), symbols: [] }, async url => {
+      if (url.includes('treasurydirect.gov')) return Response.json([{ competitiveAuctionCloseDate: '2026-11-30T00:00:00', competitiveAuctionCloseTime: '11:30 AM', securityType: 'Bill', securityTerm: '26-Week', cusip: '912797ZZ9' }]);
+      if (url.includes('rid=192')) return new Response('All times are US Central Time<table><tr><td>Tuesday December 1, 2026</td></tr><tr><td>9:00 am</td><td><a href="/release?rid=192">JOLTS</a></td></tr></table>');
+      if (url.includes('ismworld.org')) return new Response(ism);
+      return new Response('not available', { status: 403 });
+    });
+    expect(cal.events.find(e => e.kind === 'treasury-auction')).toMatchObject({ time: t('2026-11-30T16:30:00Z'), tz: 'America/New_York', source: expect.stringContaining('treasurydirect.gov') });
+    expect(cal.events.find(e => e.kind === 'jolts')).toMatchObject({ time: t('2026-12-01T15:00:00Z'), tz: 'America/Chicago' });
+    expect(cal.events.find(e => e.kind === 'ism-manufacturing')?.time).toBe(t('2026-12-01T15:00:00Z'));
+    expect(cal.events.find(e => e.kind === 'ism-services')?.time).toBe(t('2026-12-03T15:00:00Z'));
+    expect(cal.warnings.join(' ')).toMatch(/TreasuryDirect.*not cover/);
+    expect(() => parseIsmCalendar('<form>captcha</form>')).toThrow(/no published PMI/);
+    _resetEventCaches();
+    const backup = await eventCalendar({ from: t('2026-11-30T00:00:00Z'), to: t('2026-12-05T23:59:59Z'), symbols: [] }, async url => {
+      if (url.includes('jolts.htm')) return new Response('<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr>');
+      return new Response('not available', { status: 403 });
+    });
+    expect(backup.events.find(e => e.kind === 'jolts')).toMatchObject({ time: t('2026-12-01T15:00:00Z'), tz: 'America/New_York', source: expect.stringContaining('jolts.htm') });
+    expect(backup.events.find(e => e.kind === 'ism-services')).toMatchObject({ asOf: '2026-11-29', source: expect.stringContaining('dated fallback') });
+  });
+
   it('retries FRED once and serves the last-good release, with its age, before the dated BLS snapshot', async () => {
     const KEY = 'fred-key-should-not-leak-zzzz';
     process.env.FRED_API_KEY = KEY;
     _setFredRetryMs(400);
     const slept: number[] = [];
     _setFredSleep(async (ms) => { slept.push(ms); });
-    const dates: Record<string, string> = { '10': '2026-12-10', '50': '2026-12-04', '53': '2026-12-23', '54': '2026-12-23' };
+    const dates: Record<string, string> = { '10': '2026-12-10', '50': '2026-12-04', '53': '2026-12-23', '54': '2026-12-23', '192': '2026-12-01' };
     const apiHits = new Map<string, number>();
     const first = await eventCalendar({ from, to, symbols: [] }, async (url: string) => {
       if (!url.includes('api.stlouisfed.org')) return new Response('no', { status: 404 });
@@ -473,9 +497,9 @@ describe('eventCalendar', () => {
       if (n === 1) return new Response('busy', { status: 503 });
       return Response.json({ release_dates: [{ release_id: Number(id), date: dates[id] }] });
     });
-    expect([...apiHits.values()]).toEqual([2, 2, 2, 2]);
-    expect(slept).toEqual([400, 400, 400, 400]);
-    expect(first.coverage.find((c) => c.source.includes('api.stlouisfed.org'))?.detail).toBe('FRED API (FRED_API_KEY) answered for Consumer Price Index, Employment Situation, Gross Domestic Product, Personal Income and Outlays.');
+    expect([...apiHits.values()]).toEqual([2, 2, 2, 2, 2]);
+    expect(slept).toEqual([400, 400, 400, 400, 400]);
+    expect(first.coverage.find((c) => c.source.includes('api.stlouisfed.org'))?.detail).toBe('FRED API (FRED_API_KEY) answered for Consumer Price Index, Employment Situation, Gross Domestic Product, Personal Income and Outlays, Job Openings and Labor Turnover Survey (JOLTS).');
     expect(first.events.find((e) => e.kind === 'cpi' && e.title.includes('(FRED)'))?.time).toBe(t('2026-12-10T13:30:00Z'));
 
     vi.setSystemTime(new Date('2026-11-29T02:00:00Z'));
@@ -488,7 +512,7 @@ describe('eventCalendar', () => {
     expect(cpi?.source).toContain('FRED API last-good');
     expect(cpi?.source).toContain('age 2.0h');
     expect(cpi?.asOf).toBeUndefined();
-    expect(stale.coverage.find((c) => c.detail?.startsWith('FRED API last-good'))?.detail).toBe('FRED API last-good for Consumer Price Index (age 2.0h), Employment Situation (age 2.0h), Gross Domestic Product (age 2.0h), Personal Income and Outlays (age 2.0h). The live fetch failed; this is the cached release, not the dated BLS snapshot.');
+    expect(stale.coverage.find((c) => c.detail?.startsWith('FRED API last-good'))?.detail).toBe('FRED API last-good for Consumer Price Index (age 2.0h), Employment Situation (age 2.0h), Gross Domestic Product (age 2.0h), Personal Income and Outlays (age 2.0h), Job Openings and Labor Turnover Survey (JOLTS) (age 2.0h). The live fetch failed; this is the cached release, not the dated BLS snapshot.');
     expect(stale.events.some((e) => e.asOf === '2026-11-29' && (e.kind === 'cpi' || e.kind === 'employment'))).toBe(false);
     expect(stale.coverage.find((c) => c.source.includes('bls.ics'))?.status).toBe('unavailable');
 

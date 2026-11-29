@@ -396,9 +396,10 @@ export class BacktestService {
         throw new Error('preRegistered requires a hypothesis, a strategy config object and a declaredAt ISO date or timestamp.');
       }
       const date = Date.parse(r.declaredAt);
-      if (!/^\d{4}-\d{2}-\d{2}(?:T.*(?:Z|[+-]\d{2}:\d{2}))?$/.test(r.declaredAt) || !Number.isFinite(date) || date > Date.now() ||
+      const now = Date.now();
+      if (!/^\d{4}-\d{2}-\d{2}(?:T.*(?:Z|[+-]\d{2}:\d{2}))?$/.test(r.declaredAt) || !Number.isFinite(date) || date > now + 600_000 ||
           new Date(Date.parse(r.declaredAt.slice(0, 10))).toISOString().slice(0, 10) !== r.declaredAt.slice(0, 10)) {
-        throw new Error('preRegistered.declaredAt must be a valid ISO date or timestamp at or before this request.');
+        throw new Error(`preRegistered.declaredAt must be a valid ISO date or timestamp no more than 10 minutes ahead of server time (${new Date(now).toISOString()}).`);
       }
       req = { ...req, preRegistered: { hypothesis: r.hypothesis.trim(), config: r.config, declaredAt: new Date(date).toISOString() } };
     }
