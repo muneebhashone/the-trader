@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS fills (
   id TEXT PRIMARY KEY, account_id TEXT NOT NULL, order_id TEXT, trade_id TEXT, symbol TEXT NOT NULL, time REAL NOT NULL, json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS fills_trade ON fills(trade_id);
+CREATE TABLE IF NOT EXISTS option_journal_fills (
+  account_id TEXT NOT NULL, fill_id TEXT NOT NULL, run INTEGER NOT NULL, json TEXT NOT NULL,
+  PRIMARY KEY(account_id, fill_id)
+);
 CREATE TABLE IF NOT EXISTS positions (
   account_id TEXT NOT NULL, symbol TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(account_id, symbol)
 );

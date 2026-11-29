@@ -181,6 +181,20 @@ describe('annotateQuote', () => {
 });
 
 describe('trader-mcp tools', () => {
+  it('returns package rows from reset runs via journal_trades', async () => {
+    const row = { id: 'package', kind: 'options-package', run: 0, side: 'credit', entryNetPremium: -100, rMultiple: 0.5 };
+    const { f } = fakeServer({ 'GET /api/trades': (_, url) => {
+      expect(url.searchParams.get('run')).toBe('all');
+      return [row];
+    } });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const result = await call('journal_trades', { allRuns: true });
+    expect(result.error).toBe(false);
+    expect(result.json.provenance.endpoint).toBe('GET /api/trades');
+    expect(result.json.data).toEqual([row]);
+    await client.close();
+  });
+
   it('forwards research optimisation filters without changing omitted defaults', async () => {
     const bodies: any[] = [];
     const { f } = fakeServer({ 'POST /api/backtest': body => { bodies.push(body); return { result: {} }; } });

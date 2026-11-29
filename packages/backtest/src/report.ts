@@ -36,11 +36,11 @@ export function formatBacktest(r: BacktestResult): string {
   L.push(`  Avg win/loss ${num(m.avgWinR)}R / ${num(m.avgLossR)}R   avg hold ${num(m.avgHoldBars, 1)} bars   worst losing streak ${m.longestLossStreak}`);
   L.push(`  Costs       fees ${usd(m.fees)}  financing ${usd(m.financing)}${m.rejectedOrders ? `   rejected orders ${m.rejectedOrders}` : ''}`);
   L.push(`  PSR         ${pct(m.psr, 0)} probability the true Sharpe is above 0`);
-  if (m.monteCarlo) {
+  if (m.monteCarlo?.reliable) {
     const mc = m.monteCarlo;
-    L.push(`  Monte Carlo (${mc.sims} reshuffles of the trades): return p5 ${pct(mc.finalReturn.p5)} / p50 ${pct(mc.finalReturn.p50)} / p95 ${pct(mc.finalReturn.p95)}`);
-    L.push(`              closed-trade max DD p50 ${pct(mc.maxDrawdown.p50)} / p95 ${pct(mc.maxDrawdown.p95)} · P(loss) ${pct(mc.probLoss, 0)} · P(DD ≥ ${pct(mc.ruinDrawdown, 0)}) ${pct(mc.probRuin, 0)}`);
-  }
+    L.push(`  Monte Carlo (${mc.sims} trade block resamples): CAGR p5 ${pct(mc.cagr.p5)} / p50 ${pct(mc.cagr.p50)} / p95 ${pct(mc.cagr.p95)}`);
+    L.push(`              closed-trade max DD p5 ${pct(mc.maxDrawdown.p5)} / p50 ${pct(mc.maxDrawdown.p50)} / p95 ${pct(mc.maxDrawdown.p95)} · P(loss) ${pct(mc.probLoss, 0)} · P(DD ≥ ${pct(mc.ruinDrawdown, 0)}) ${pct(mc.probRuin, 0)}`);
+  } else if (m.monteCarlo) L.push(`  ${m.monteCarlo.note}`);
   L.push('');
   L.push(`Verdict: ${backtestVerdict(r)}`);
   for (const w of r.warnings) L.push(`  ! ${w}`);
