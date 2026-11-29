@@ -1,4 +1,4 @@
-import { fxRateSpread } from '@trader/data';
+import { dukascopyNewYorkCloses, fxRateSpread } from '@trader/data';
 import { candleFeed, type CandleInput, type FxRateSpread } from '@trader/shared';
 import type { FastifyInstance } from 'fastify';
 import { parseOptionAdds } from '@trader/shared';
@@ -11,6 +11,7 @@ interface Deps {
   proposedOptionLegs?(id: string, extra: { symbol: string; qty: number }[], requireObservedIv?: boolean): Promise<{ legs: OptionRiskLeg[]; unpriced: string[] }>;
   optionPositions(id: string): { symbol: string; contract: { underlying: string } }[];
   fxRateSpread?: typeof fxRateSpread;
+  fxCloses?: typeof dukascopyNewYorkCloses;
   getCandles(symbol: string, tf: string, range: { limit?: number }): Promise<CandleInput & { source: string }>;
 }
 const symbolPattern = /^[A-Z0-9^=._/-]{1,40}$/i;
@@ -106,7 +107,22 @@ export function registerScenarioRoutes(app: FastifyInstance, d: Deps) {
         } catch (e) { warnings.push(`${symbol}: rates spread unavailable. ${(e as Error).message}`); }
       }));
     }
-    const report = scenarioShock({ positions, options: legs, unpricedOptions }, history, b.summary().equity, shocks, rateSpreads);
+    const fxCloses: Record<string, Candle[]> = {};
+    const factors = [...new Set(shocks.flatMap(s => Object.keys(s.moves)))];
+    const needsFxAlignment = fxSymbols.length > 0 && fxSymbols.some(s => factors.some(f => f !== s)) || factors.some(isFxPair);
+    if (needsFxAlignment) {
+      const to = Math.floor(Date.now() / 1000);
+      const from = Math.min(to - 800 * 86400, ...Object.values(history).map(cs => cs[0].time));
+      await Promise.all([...new Set([...fxSymbols, ...factors.filter(isFxPair)])].map(async symbol => {
+        try {
+          const result = await (d.fxCloses ?? dukascopyNewYorkCloses)(symbol, from, to);
+          fxCloses[symbol] = result.candles;
+          warnings.push(...result.warnings);
+          sources.push({ symbol, source: result.source, ...candleFeed(result, symbol), bars: result.candles.length, from: result.candles[0]?.time, to: result.candles.at(-1)?.time });
+        } catch (e) { warnings.push(`${symbol} 16:00 New York close unavailable: ${(e as Error).message}`); }
+      }));
+    }
+    const report = scenarioShock({ positions, options: legs, unpricedOptions }, history, b.summary().equity, shocks, rateSpreads, fxCloses);
     return { accountId, ...report, sources, warnings: [...report.warnings, ...warnings] };
   });
 }

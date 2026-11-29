@@ -7,6 +7,8 @@
  */
 import type { Candle } from './types.ts';
 import { captureCandleSource, type CandleInput, type CandleSource } from './feeds.ts';
+import { fxAlignedSeries, fxDollarWarning, isFxPair, MAX_ALIGNED_GAP_DAYS, NY_FX_BASIS } from './fx-alignment.ts';
+import { ols } from './regression.ts';
 import { correlation, quantile } from './quant.ts';
 import { fixedQuoteUsd, resolveInstrument } from './instruments.ts';
 import { type VarValidation, shortfall, validateVar } from './varbacktest.ts';
@@ -51,7 +53,7 @@ export interface PortfolioRisk {
     /** share of the book's ES coming from this position (sums to 1) */
     esContribution: number;
   }[];
-  correlations: { a: string; b: string; rho: number }[];
+  correlations: { a: string; b: string; rho: number; observations?: number; alignment?: string; dollarFit?: { pair: string; factor: string; beta: number; r2: number } }[];
   /** standalone VaRs summed ÷ book VaR: > 1 means the positions diversify each other */
   diversification: number | null;
   worstDays: { time: number; pnl: number; drivers: { symbol: string; pnl: number }[] }[];
@@ -277,7 +279,7 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     warnings.push(`volatility is running above its 2-year average: the filtered (FHS) 99% VaR is ${validation.fhs99.varNow.toFixed(0)} vs ${var99.toFixed(0)} from plain history, and FHS ${validation.fhs99.pass ? 'passes' : 'also fails'} its 99% backtest${validation.fhs95 && !validation.fhs95.pass ? ' (and fails at 95%)' : ''}`);
   if (validation && validation.hs99 && !validation.hs99.pass) warnings.push(`plain historical VaR fails its own backtest on this book (${validation.hs99.kupiec.exceptions} breaks of the 99% level in ${validation.hs99.kupiec.n} days, ${validation.hs99.zone}${validation.hs99.christoffersen.pValueInd <= 0.05 ? ', clustered' : ''})`);
   if (equity > 0 && es975 / equity > 0.05) warnings.push(`a bad day (plain-historical ES 97.5%, full sample) costs ${((es975 / equity) * 100).toFixed(1)}% of equity — more than most risk desks allow (2–3%)`);
-  for (const c of corr) if (Math.abs(c.rho) >= 0.8 && sgnOf.get(c.a)! * sgnOf.get(c.b)! * Math.sign(c.rho) > 0) warnings.push(`${c.a} and ${c.b} move together (ρ ${c.rho.toFixed(2)}) and are held the same way — that is one bet, sized twice`);
+  for (const c of corr) if (!isFxPair(c.a) && !isFxPair(c.b) && Math.abs(c.rho) >= 0.8 && sgnOf.get(c.a)! * sgnOf.get(c.b)! * Math.sign(c.rho) > 0) warnings.push(`${c.a} and ${c.b} move together (ρ ${c.rho.toFixed(2)}) and are held the same way — that is one bet, sized twice`);
   const top = posOut.reduce((m, p) => (p.esContribution > (m?.esContribution ?? -Infinity) ? p : m), undefined as (typeof posOut)[number] | undefined);
   if (top && comps.length > 1 && top.esContribution > 0.6) warnings.push(`${top.symbol} drives ${(top.esContribution * 100).toFixed(0)}% of the tail risk`);
   return {
@@ -347,7 +349,9 @@ export async function usdPer(ccy: string, fetch: Fetch): Promise<number> {
   throw new Error(`no USD rate for ${ccy}`);
 }
 
-export async function bookRisk(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: Fetch, days = 500, options: OptionRiskLeg[] = [], volIndex: Record<string, Map<number, number>> = {}): Promise<PortfolioRisk> {
+export type FxCloseLoader = (symbol: string, from: number, to: number) => Promise<CandleInput & { warnings?: string[] }>;
+
+export async function bookRisk(positions: { symbol: string; qty: number }[], extra: RiskPosition[], equity: number, fetch: Fetch, days = 500, options: OptionRiskLeg[] = [], volIndex: Record<string, Map<number, number>> = {}, fxLoad?: FxCloseLoader): Promise<PortfolioRisk> {
   const sources: CandleSource[] = [];
   const tracked: Fetch = async (symbol, tf, range) => {
     const result = await fetch(symbol, tf, range);
@@ -377,6 +381,53 @@ export async function bookRisk(positions: { symbol: string; qty: number }[], ext
       /* reported as "no daily history" */
     }
   }
-  return { ...portfolioRisk(book, history, equity, options, volIndex), sources };
+  const report = portfolioRisk(book, history, equity, options, volIndex);
+  const fxRows = report.correlations.filter(row => isFxPair(row.a) || isFxPair(row.b));
+  if (fxRows.length) {
+    const fx = [...new Set(fxRows.flatMap(row => [row.a, row.b]).filter(isFxPair))];
+    const ny: Record<string, Candle[]> = {};
+    const now = Math.floor(Date.now() / 1000);
+    await Promise.all(fx.map(async symbol => {
+      if (!fxLoad) return;
+      try {
+        const result = await fxLoad(symbol, history[symbol]?.[0]?.time ?? now - (days + 1) * 86400, now);
+        ny[symbol] = result.candles;
+        report.warnings.push(...(result.warnings ?? []));
+        captureCandleSource(sources, symbol, result);
+      } catch (e) { report.warnings.push(`${symbol} 16:00 New York close unavailable: ${(e as Error).message}`); }
+    }));
+    const held = new Map(book.map(p => [p.symbol, Math.sign(p.exposureUsd)]));
+    report.correlations = report.correlations.flatMap(row => {
+      if (!isFxPair(row.a) && !isFxPair(row.b)) return [row];
+      const omit = (why: string) => { report.warnings.push(`${row.a} / ${row.b} correlation omitted: ${why}.`); return []; };
+      const a = fxAlignedSeries(row.a, history, ny), b = fxAlignedSeries(row.b, history, ny);
+      if (!a?.length || !b?.length) return omit('synchronized 16:00 New York closes unavailable for both instruments');
+      const key = (c: Candle) => Math.floor(c.time / DAY);
+      const priced = (c: Candle) => Number.isFinite(c.close) && c.close > 0;
+      const right = new Map(b.filter(priced).map(c => [key(c), c.close]));
+      const common = a.filter(c => priced(c) && right.has(key(c))).slice(-(days + 1));
+      const steps = common.slice(1).map((end, i) => [common[i], end]).filter(([start, end]) => key(end) - key(start) <= MAX_ALIGNED_GAP_DAYS);
+      if (steps.length < 3) return omit('fewer than three aligned returns');
+      const ra = steps.map(([start, end]) => end.close / start.close - 1);
+      const rb = steps.map(([start, end]) => right.get(key(end))! / right.get(key(start))! - 1);
+      if (ra.every(x => x === ra[0]) || rb.every(x => x === rb[0])) return omit('one aligned series has no return variation');
+      const aligned: PortfolioRisk['correlations'][number] = { ...row, rho: correlation(ra, rb), observations: ra.length, alignment: NY_FX_BASIS };
+      const dollar = row.a === 'UUP' ? row.a : row.b === 'UUP' ? row.b : undefined;
+      if (dollar) {
+        const [pair, y, x] = dollar === row.a ? [row.b, rb, ra] as const : [row.a, ra, rb] as const;
+        const fit = ols(y, x.map(r => [r]), { lags: 0 });
+        aligned.dollarFit = { pair, factor: dollar, beta: fit.beta[1], r2: fit.r2 };
+        const warning = fxDollarWarning(pair, dollar, fit.beta[1], fit.r2);
+        if (warning) report.warnings.push(`${pair}: ${warning}`);
+      }
+      if (Math.abs(aligned.rho) >= 0.8 && (held.get(row.a) ?? 0) * (held.get(row.b) ?? 0) * Math.sign(aligned.rho) > 0) {
+        report.warnings.push(`${row.a} and ${row.b} move together (ρ ${aligned.rho.toFixed(2)}) and are held the same way — that is one bet, sized twice`);
+      }
+      if (ra.length < 60) report.warnings.push(`${row.a} / ${row.b}: only ${ra.length} aligned returns.`);
+      return [aligned];
+    }).sort((x, y) => Math.abs(y.rho) - Math.abs(x.rho));
+    report.warnings.push('FX clock alignment applies to the pairwise correlation and dollar fit shown here. Historical VaR and ES use the book’s existing daily scenario bars.');
+  }
+  return { ...report, sources };
 }
 

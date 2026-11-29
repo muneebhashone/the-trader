@@ -142,7 +142,7 @@ export interface BacktestConfig {
   slippage?: 'off' | 'realistic' | 'harsh';
   /** Frozen per-symbol public depth curves supplied by the research service. */
   publicBooks?: Record<string, import('@trader/shared').BookCostCurve>;
-  /** Scale execution fees and adverse slippage in replay. */
+  /** Reprice non-negative fees and adverse execution on the default fill path; does not resize or refill orders. */
   costMultiplier?: number;
   /** resting limits (entries and targets): 'through' (default) needs price to trade beyond them; 'touch' fills at a touch */
   limitFill?: 'touch' | 'through';
@@ -185,6 +185,8 @@ export interface BacktestConfig {
 export interface EquityPoint {
   time: number;
   equity: number;
+  /** Equity on the frozen default execution path, present for cost-only sensitivities. */
+  referenceEquity?: number;
   /** buy-and-hold equity on the same capital */
   hold: number;
   exposure: number; // signed position notional / equity
@@ -221,6 +223,7 @@ export interface BacktestMetrics {
   /** Peak absolute position notional / equity at bar closes; not an intrabar maximum. */
   maxExposure: number;
   positionSizing?: PositionSizing;
+  executionSensitivity?: { reference: Pick<BacktestMetrics, 'sharpe' | 'sortino' | 'totalReturn' | 'calmar' | 'expectancyR' | 'expectancyUsd' | 'profitFactor' | 'maxDrawdown'>; conventionalSharpe: number; label: string };
   perpExposure?: {
     rebalance: ExposureRebalance;
     maxExposureToTarget: number | null;

@@ -32,6 +32,7 @@ import * as repo from './repo.ts';
 import { loadedStrategyNames, priorTrials, recordTrials } from './trials-ledger.ts';
 import { PIT_UNIVERSES, isPitSpec, resolvePitUniverse } from './pit-universe.ts';
 import { membershipCoverage } from '@trader/backtest';
+import { loadResearchHistory, researchCoverage, type ResearchCoverage } from './research-coverage.ts';
 import { ResearchCostService, type ResearchCostReport } from './research-costs.ts';
 
 export interface FinancingPayload {
@@ -44,6 +45,7 @@ interface Registration { hypothesis: string; config: Params; declaredAt: string 
 interface RegistrationTrial { runId: string | null; tf: string; trials: number; ranAt: string; inDeskDsr: boolean }
 
 export interface BacktestJob {
+  historyCoverage?: ResearchCoverage;
   costs?: ResearchCostReport;
   preRegistered?: Registration;
   registrationPrior?: RegistrationTrial[];
@@ -246,7 +248,7 @@ export class BacktestService {
         while (next < symbols.length) {
           const s = symbols[next++];
           try {
-            const r = await loadHistory(fetch, s, tf, { from: fetchFrom, to: req.to, limit: fetchFrom === undefined ? 3000 : undefined });
+            const r = await loadResearchHistory(fetch, s, tf, { from: fetchFrom, to: req.to, limit: fetchFrom === undefined ? 3000 : undefined }, req);
             if (r.candles.length < 30) throw new Error(`${r.candles.length} bars`);
             universe[resolveInstrument(s).symbol] = r.candles;
             r.sources.forEach((x) => sources.add(x));
@@ -327,6 +329,11 @@ export class BacktestService {
     };
     const syms = Object.keys(universe);
     const range: [number, number] = [req.from === undefined ? span[0] : Math.max(span[0], req.from), span[1]];
+    // PIT members intentionally enter and leave. Other portfolios need each requested constituent.
+    const samples = pit ? [[...new Map(Object.values(universe).flat().map(c => [c.time, c])).values()].sort((a, b) => a.time - b.time)]
+      : symbols.map(s => universe[resolveInstrument(s).symbol] ?? []);
+    job.historyCoverage = samples.map(cs => researchCoverage(cs, tf, req)).reduce((worst, next) => next.fraction < worst.fraction ? next : worst);
+    if (!pit) job.historyCoverage.note += ' For the portfolio this shows the least-covered requested constituent.';
     if (pit) job.membership = { source: pit.mem.source, intervals: [...pit.mem.intervals] };
     const coverage = pit ? membershipCoverage(pit.mem, pit.symbols, universe, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
     const prior = mode !== 'portfolio' || req.preRegistered ? priorTrials(syms, tf, ...range, req.strategy) : undefined;
@@ -433,7 +440,7 @@ export class BacktestService {
     const requestedWarmup = Math.max(warmupBars(strategy, { ...defaults, ...req.params }), warmupBars(strategy, maxParams)) * 3;
     // Extra calendar time allows for market closures; only actual bars count as warm-up.
     const fetchFrom = req.from === undefined ? effectiveFrom : req.from - requestedWarmup * tfSeconds(tf) * 2;
-    const { candles, sources, feeds: candleFeeds, warnings: historyWarnings } = own ? { candles: own.candles.filter(c => (fetchFrom === undefined || c.time >= fetchFrom) && (req.to === undefined || c.time <= req.to)), sources: [own.source], feeds: [], warnings: own.warnings } : await loadHistory(fetch, inst.symbol, tf, { from: fetchFrom, to: req.to, limit: fetchFrom === undefined ? 5000 : undefined });
+    const { candles, sources, feeds: candleFeeds, warnings: historyWarnings } = own ? { candles: own.candles.filter(c => (fetchFrom === undefined || c.time >= fetchFrom) && (req.to === undefined || c.time <= req.to)), sources: [own.source], feeds: [], warnings: own.warnings } : await loadResearchHistory(fetch, inst.symbol, tf, { from: fetchFrom, to: req.to, limit: fetchFrom === undefined ? 5000 : undefined }, req);
     const warmupUsed = req.from === undefined ? 0 : candles.filter(c => c.time < req.from!).length;
     if (candles.length - warmupUsed < (own ? 2 : 50)) throw new Error(`only ${candles.length - warmupUsed} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
     if (req.from !== undefined && warmupUsed < requestedWarmup) historyWarnings.push(`Warm-up history limited: ${warmupUsed} bars available; ${requestedWarmup} requested.`);
@@ -492,6 +499,7 @@ export class BacktestService {
       embargo: req.embargo,
     };
     const range: [number, number] = [candles[warmupUsed].time, candles[candles.length - 1].time];
+    job.historyCoverage = researchCoverage(candles.slice(warmupUsed), tf, req);
     const prior = mode !== 'backtest' || req.preRegistered ? priorTrials([inst.symbol], tf, ...range, req.strategy) : undefined;
     const identity = await prepareTrials(job, prior, sources, candleFeeds, req.excludeNotLoadedTrials);
     const out = await this.spawn(job, id);
@@ -510,7 +518,7 @@ export class BacktestService {
           // The diagnostic tests the same configs: replace the main run's ledger contribution
           // in its DSR calculation, rather than counting both windows as independent searches.
           const mainEntry = identity ? repo.trialIdentity(identity.fingerprint) : undefined;
-          const fullJob: BacktestJob = { ...job, candles: full.candles, config: { ...job.config, tradeFrom: 0 }, fx: fullFx.fx, financing: fullFinancing, assets: fullAssets, dividends: fullDividends, skipEmbeddedWalkForward: true };
+          const fullJob: BacktestJob = { ...job, historyCoverage: researchCoverage(full.candles, tf, { to: req.to }), candles: full.candles, config: { ...job.config, tradeFrom: 0 }, fx: fullFx.fx, financing: fullFinancing, assets: fullAssets, dividends: fullDividends, skipEmbeddedWalkForward: true };
           const fullIdentity = await prepareTrials(fullJob, fullPrior, full.sources, full.feeds, req.excludeNotLoadedTrials, mainEntry?.id);
           const fullOut = await this.spawn(fullJob, `${id}-full-history`);
           // This diagnostic repeats the same configuration search, so it is not added a second time.

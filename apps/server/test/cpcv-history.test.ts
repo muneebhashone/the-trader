@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('@trader/data', async original => ({
   ...(await original<typeof import('@trader/data')>()),
   fetchPublicBook: async () => { throw new Error('depth unavailable in this fixture'); },
+  dukascopyFxHistory: vi.fn(async () => { throw new Error('archive unavailable in this fixture'); }),
 }));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-full-history-'));
 process.env.TRADER_DB = path.join(root, 'test.db');
@@ -36,7 +37,7 @@ describe('daily CPCV history', () => {
     expect(short.trials.hypothesis.includingThisRun).toBeLessThanOrEqual(short.trials.desk.includingThisRun);
     expect(short.trials.label).toMatch(/global desk ledger by design/);
   }, 120000);
-  it('deduplicates identical searches, counts changed costs, and flags low turnover unless forced', async () => {
+  it('deduplicates identical searches and cost sensitivities, and flags low turnover unless forced', async () => {
     const service = new BacktestService(hub);
     const base = { mode: 'optimize' as const, strategy: 'buy-and-hold', symbol: 'BTCUSDT', tf: '1d', minTrades: 0, maxTrials: 1, config: { financing: false, dividends: false, fast: true } };
     const first: any = await service.run(base, 'identity-first');
@@ -49,10 +50,32 @@ describe('daily CPCV history', () => {
     expect(repeat.trialDeflation.myTrials).toBe(first.trialDeflation.myTrials);
     expect(repeat.trialDeflation.headline).toBe(first.trialDeflation.headline);
     const changed: any = await service.run({ ...base, costMultiplier: 2, force: true }, 'identity-cost');
-    expect(changed.trials.thisRun).toBeGreaterThan(0);
+    expect(changed.trials).toMatchObject({ rerunOf: 'identity-first', thisRun: 0 });
+    expect(changed.trials.desk.includingThisRun).toBe(first.trials.desk.includingThisRun);
+    expect(changed.manifest.dataHash).toBe(first.manifest.dataHash);
     expect(changed.result.turnoverPrecheck.flagged).toBe(false);
     expect(changed.trialDeflation.inheritedTrials).toBeGreaterThan(0);
     expect(changed.trialDeflation.inheritedOnly).not.toBeNull();
+  }, 120000);
+
+  it('caps a late-start FX verdict when the archive is down and uses a deeper archive when available', async () => {
+    const { dukascopyFxHistory } = await import('@trader/data');
+    const shallow = { getCandles: async (_s: string, _t: string, range: any) => ({
+      source: 'shallow-fx', candles: bars.slice(300).filter(c => c.time >= range.from && c.time <= range.to),
+    }) } as any;
+    const service = new BacktestService(shallow);
+    const req = { mode: 'cpcv' as const, strategy: 'sma-trend', symbol: 'EURUSD', tf: '1d', from: start, to: bars.at(-1)!.time, minTrades: 0,
+      params: { fast: 5, slow: 20 }, preRegistered: undefined, maxTrials: 1, force: true, config: { financing: false, dividends: false } };
+    const short: any = await service.run(req, 'fx-short-history');
+    expect(short.result.headline).toMatchObject({ verdict: 'inconclusive', coverage: { requested: { from: start }, actual: { from: bars[300].time }, fraction: 0.4, meetsMinimum: false } });
+    expect(short.result.headline.reasons.join(' ')).toMatch(/Requested 2017-01-01.*evaluated.*less than 90%/);
+    expect(short.warnings.join(' ')).toContain('archive unavailable');
+    const optimized: any = await service.run({ ...req, mode: 'optimize' }, 'fx-short-optimize');
+    expect(optimized.result.verdict).toMatch(/^INCONCLUSIVE: less than 90%/);
+    vi.mocked(dukascopyFxHistory).mockResolvedValueOnce({ candles: bars, source: 'Dukascopy mock', venue: 'dukascopy', transport: 'rest', warnings: [] });
+    const extended: any = await service.run(req, 'fx-extended-history');
+    expect(extended.result.headline.coverage).toMatchObject({ actual: { from: start }, fraction: 1, meetsMinimum: true });
+    expect(extended.candleFeeds[0]).toMatchObject({ venue: 'dukascopy', source: 'Dukascopy mock' });
   }, 120000);
 
   it('does not add diagnostic full-history searches to the ledger twice', async () => {
