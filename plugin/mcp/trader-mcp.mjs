@@ -42354,14 +42354,16 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   );
   tool(
     "risk_hedge",
-    "When the options book breaches the account rules (max loss at expiry above the per-trade limit, or unlimited loss with stops required): the cheapest one- or two-leg trades on the same expiry that bring it inside, from the live chain at the touch with fees, ranked by cash out, with max loss and % of equity after; closeAll (cost of closing it), closest (partial fixes ranked by max loss removed per dollar) and wings (protective strikes on each short leg), each with its worst crisis replay before and after. Preview the chosen fix as one package with exec_combo_preview.",
+    "When the options book breaches the account rules (max loss at expiry above the per-trade limit, or unlimited loss with stops required): the cheapest one- or two-leg trades on the same expiry that bring it inside, from the live chain at the touch with fees, ranked by cash out, with max loss and % of equity after; closeAll (cost of closing it), closest (partial fixes ranked by the loss they remove at expiry with the underlying 30% lower, per dollar) and wings (protective strikes on each short leg, same ranking), each with its worst crisis replay before and after. Preview the chosen fix as one package with exec_combo_preview.",
     { accountId: acctId, top: external_exports.number().int().min(1).max(10).optional() },
     RO,
     async ({ accountId, top }) => {
       const h = await api.get("options/hedge", { accountId, top }, 12e4);
       const worst = (s) => (s?.results ?? []).filter((r) => r.complete !== false && r.pnl != null).reduce((w, r) => !w || r.pnl < w.pnl ? r : w, null);
       try {
-        const before = worst(await api.get("stress", { accountId }, 18e4));
+        const sBefore = await api.get("stress", { accountId, roll: "false" }, 18e4);
+        const before = worst(sBefore);
+        const byId = (s, id) => (s?.results ?? []).find((r) => r.crisis?.id === id && r.pnl != null);
         for (const r of h.results ?? []) {
           r.worstCrisisBefore = before && { id: before.crisis?.id, pnl: before.pnl };
           const lists = [r.fixes, r.closest, r.wings].filter(Array.isArray);
@@ -42369,9 +42371,15 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
           await Promise.all(
             all.map(async (f) => {
               const addOptions = f.legs.map((l) => `${l.symbol}:${(l.side === "buy" ? 1 : -1) * l.qty}`).join(",");
-              const w = worst(await api.get("stress", { accountId, addOptions }, 18e4));
+              const sAfter = await api.get("stress", { accountId, addOptions, roll: "false" }, 18e4);
+              const w = worst(sAfter);
               f.worstCrisisAfter = w && { id: w.crisis?.id, pnl: w.pnl };
-              if (w && before) f.tailCutUsd = w.pnl - before.pnl;
+              const same = before && byId(sAfter, before.crisis?.id);
+              if (same && before) {
+                f.tailCutUsd = same.pnl - before.pnl;
+                f.tailCutNetUsd = f.tailCutUsd - (f.cashOutUsd ?? 0);
+                f.tailCutBasis = `${before.crisis?.id}: same window before and after, held to expiry; net subtracts the cash the fix costs today`;
+              }
             })
           );
         }

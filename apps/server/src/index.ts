@@ -412,7 +412,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const cal = await eventCalendar({ from, to, symbols });
     // an event already behind us (a notice published earlier, an expiry today that has passed) is marked, not mixed in
     const events = cal.events.map((e: any) => (e.time < nowSec ? { ...e, past: true } : e));
-    return { ...cal, events, window: { from: new Date(from * 1000).toISOString(), to: new Date(to * 1000).toISOString(), ...(q.to === undefined && to > from + 14 * 86400 ? { note: 'extended to the last held option expiry' } : {}) } };
+    const farExpiry = q.to === undefined && lastExpiry - from > 120 * 86400;
+    return { ...cal, events, window: { from: new Date(from * 1000).toISOString(), to: new Date(to * 1000).toISOString(), ...(q.to === undefined && to > from + 14 * 86400 ? { note: 'extended to the last held option expiry' } : farExpiry ? { note: `a held option expires ${new Date(lastExpiry * 1000).toISOString().slice(0, 10)}, beyond the 120-day default: pass \`to\` to cover it` } : {}) } };
   });
 
   // execution algos (TWAP / VWAP)

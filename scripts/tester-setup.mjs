@@ -30,9 +30,9 @@ try {
 
 const acct = await call('POST', 'accounts', { name: 'Pro Day', mode: 'live', balance: 200000 });
 const id = acct.id ?? acct.account?.id;
-await call('POST', `accounts/${id}/activate`);
-console.log(`Created paper account "Pro Day" (${id}), $200,000, active.`);
+console.log(`Created paper account "Pro Day" (${id}), $200,000.`);
 
+try {
 if (!clean) {
   await call('PATCH', `accounts/${id}`, rules(false));
   const now = Date.now() / 1000;
@@ -53,6 +53,18 @@ if (!clean) {
   console.log(`Seagull on (${ymd}): ${legs.map((l) => `${l.side} ${l.qty} ${l.symbol}`).join(', ')}; net ${(r.preview.netPerPackageUsd >= 0 ? 'paid ' : 'received ') + Math.abs(r.preview.netPerPackageUsd).toFixed(0)} USD.`);
 }
 
-await call('PATCH', `accounts/${id}`, rules(true));
-console.log('Rules ON: stops required, 1% max risk per trade.' + (clean ? '' : ' The seagull breaches them (a naked short put): that is the scenario.'));
+} finally {
+  // rules go back on whatever happened above, so a failed setup never leaves an account with them off
+  await call('PATCH', `accounts/${id}`, rules(true));
+}
+console.log('Rules ON: stops required, 1% max risk per trade.');
+if (!clean) {
+  // only hand the trader the account once its breach is confirmed by the server itself
+  const a = (await call('GET', 'accounts')).accounts.find((x) => x.id === id);
+  const breaches = a?.options?.ruleBreaches ?? [];
+  if (!breaches.length) throw new Error(`the seagull went on but the server reports no rule breach for ${id}: not activating it`);
+  console.log(`Confirmed: ${breaches[0].underlying} options breach the rules (${breaches[0].rule.split(';')[0]}). That is the scenario.`);
+}
+await call('POST', `accounts/${id}/activate`);
+console.log(`"Pro Day" (${id}) is now the active account.`);
 console.log('\nNext: open Claude Code in an empty folder with the plugin installed and start with /premarket. See docs/TESTER-GUIDE.md.');

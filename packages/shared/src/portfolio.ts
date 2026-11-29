@@ -259,7 +259,7 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
   if (validation && validation.recommended === 'fhs' && validation.fhs99 && validation.hs99 && validation.fhs99.varNow > var99 * 1.2)
     warnings.push(`volatility is running above its 2-year average: the filtered (FHS) 99% VaR is ${validation.fhs99.varNow.toFixed(0)} vs ${var99.toFixed(0)} from plain history, and FHS ${validation.fhs99.pass ? 'passes' : 'also fails'} its 99% backtest${validation.fhs95 && !validation.fhs95.pass ? ' (and fails at 95%)' : ''}`);
   if (validation && validation.hs99 && !validation.hs99.pass) warnings.push(`plain historical VaR fails its own backtest on this book (${validation.hs99.kupiec.exceptions} breaks of the 99% level in ${validation.hs99.kupiec.n} days, ${validation.hs99.zone}${validation.hs99.christoffersen.pValueInd <= 0.05 ? ', clustered' : ''})`);
-  if (equity > 0 && es975 / equity > 0.05) warnings.push(`a bad day (ES 97.5%) costs ${((es975 / equity) * 100).toFixed(1)}% of equity — more than most risk desks allow (2–3%)`);
+  if (equity > 0 && es975 / equity > 0.05) warnings.push(`a bad day (plain-historical ES 97.5%, full sample) costs ${((es975 / equity) * 100).toFixed(1)}% of equity — more than most risk desks allow (2–3%)`);
   for (const c of corr) if (Math.abs(c.rho) >= 0.8 && sgnOf.get(c.a)! * sgnOf.get(c.b)! * Math.sign(c.rho) > 0) warnings.push(`${c.a} and ${c.b} move together (ρ ${c.rho.toFixed(2)}) and are held the same way — that is one bet, sized twice`);
   const top = posOut.reduce((m, p) => (p.esContribution > (m?.esContribution ?? -Infinity) ? p : m), undefined as (typeof posOut)[number] | undefined);
   if (top && comps.length > 1 && top.esContribution > 0.6) warnings.push(`${top.symbol} drives ${(top.esContribution * 100).toFixed(0)}% of the tail risk`);
@@ -286,12 +286,13 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
       const fhs = validation?.recommended === 'fhs' && validation.fhs99 && validation.fhs95;
       const m95 = fhs ? validation!.fhs95 : validation?.hs95;
       const m99 = fhs ? validation!.fhs99 : validation?.hs99;
-      const es = fhs ? shortfall(pnl, { model: 'fhs' }) ?? es975 : es975;
+      // the quoted numbers come from the estimator the backtest validated (the last 250 days), for HS as for FHS
+      const es = fhs ? shortfall(pnl, { model: 'fhs' }) ?? es975 : validation ? shortfall(pnl, { model: 'hs' }) ?? es975 : es975;
       const validated = { var95: m95 ? m95.pass : null, var99: m99 ? m99.pass : null };
       return {
         model: fhs ? 'FHS' : 'HS',
-        var95: fhs ? validation!.fhs95!.varNow : var95,
-        var99: fhs ? validation!.fhs99!.varNow : var99,
+        var95: fhs ? validation!.fhs95!.varNow : validation?.hs95 ? validation.hs95.varNow : var95,
+        var99: fhs ? validation!.fhs99!.varNow : validation?.hs99 ? validation.hs99.varNow : var99,
         es975: es,
         validated,
         headline: validated.var99 && validated.var95 === false ? 'var99' : 'var95',
