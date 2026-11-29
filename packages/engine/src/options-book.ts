@@ -662,7 +662,7 @@ export class OptionsBook {
    * (premium paid + fees, net of any credit). Returns up to `top` fixes with the max loss, % of equity and greeks
    * change after each, or why none was found.
    */
-  hedgeToRule(underlying: string, contracts: OptionContract[], top = 3) {
+  hedgeToRule(underlying: string, contracts: OptionContract[], top = 3, opts: { minDelta?: number; maxDelta?: number } = {}) {
     const status = this.ruleStatus(underlying);
     if (!status) return { status: null, fixes: [], note: 'rules are off: nothing to fix against' };
     if (status.within) return { status, fixes: [], note: 'already within the rules' };
@@ -781,11 +781,16 @@ export class OptionsBook {
     const withDelta = <T extends { legs: unknown[] }>(v: T, ms: Move[]) => {
       const after = deltaOf(apply(ms));
       const flips = Math.abs(deltaBefore) > 0.05 && Math.sign(after) !== Math.sign(deltaBefore) && Math.abs(after) > 0.05;
-      return { ...v, deltaBefore, deltaAfter: after, ...(flips ? { viewChange: `flips the book's delta from ${deltaBefore.toFixed(2)} to ${after.toFixed(2)}: a change of view, not a hedge` } : {}) };
+      // keeping less than a quarter of the directional exposure is giving up the view, even without a sign flip
+      const removes = !flips && Math.abs(deltaBefore) > 0.05 && Math.abs(after) < 0.25 * Math.abs(deltaBefore);
+      const viewChange = flips ? `flips the book's delta from ${deltaBefore.toFixed(2)} to ${after.toFixed(2)}: a change of view, not a hedge` : removes ? `takes the book's delta from ${deltaBefore.toFixed(2)} to ${after.toFixed(2)}: it gives up the view (keeps under a quarter of it), not just the tail` : undefined;
+      const outside = (opts.minDelta !== undefined && after < opts.minDelta - 1e-9) || (opts.maxDelta !== undefined && after > opts.maxDelta + 1e-9);
+      return { ...v, deltaBefore, deltaAfter: after, ...(viewChange ? { viewChange } : {}), ...(outside ? { outsideDeltaBounds: true } : {}) };
     };
     const view = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => withDelta({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, maxLossFromMarkAfterUsd: x.st!.maxLossFromMarkUsd ?? null, pctEquityAfter: x.st!.pctEquity }, x.ms);
     const fixes = uniq(ok)
       .map(view)
+      .filter((f: any) => !f.outsideDeltaBounds)
       // fixes that keep the book's view first (a hedge), then the ones that flip its delta; each group by cash out
       .sort((a, b) => Number(!!(a as any).viewChange) - Number(!!(b as any).viewChange) || a.cashOutUsd - b.cashOutUsd || (b.maxLossAfterUsd ?? 0) - (a.maxLossAfterUsd ?? 0))
       .slice(0, top);
@@ -825,7 +830,8 @@ export class OptionsBook {
       ...(closest.length ? { closest } : {}),
       ...(wings.length ? { wings } : {}),
       method: 'single legs, pairs, three-leg combinations of the 12 most improving moves, and rolls of each short leg (alone and with a protective buy) on the given expiry at the touch, with fees; maxLossAfterUsd is on the same basis as the rules and exec_combo_preview (held legs at their fills, new legs at the touch), maxLossFromMarkAfterUsd from today’s marks; fixes ranked by cash out, partial fixes and wings by loss removed at −30% per dollar',
-      ...(fixes.length ? {} : { note: `no one-, two- or three-leg trade on this expiry brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity: closeAll is the fix that fits${closest.length ? '; closest and wings are ranked by the loss they remove with the underlying 30% lower at expiry, per dollar spent (shockCutPerUsd), with max loss after shown too' : ''}` }),
+      ...(opts.minDelta !== undefined || opts.maxDelta !== undefined ? { deltaBounds: { min: opts.minDelta ?? null, max: opts.maxDelta ?? null, note: 'fixes whose delta after falls outside these bounds are left out' } } : {}),
+      ...(fixes.length ? {} : opts.minDelta !== undefined || opts.maxDelta !== undefined ? { note: `no trade on this expiry both brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity and keeps delta inside your bounds: relax the bounds, add size on another expiry, or close (closeAll, which goes flat)` } : { note: `no one-, two- or three-leg trade on this expiry brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity: closeAll is the fix that fits${closest.length ? '; closest and wings are ranked by the loss they remove with the underlying 30% lower at expiry, per dollar spent (shockCutPerUsd), with max loss after shown too' : ''}` }),
     };
   }
 
