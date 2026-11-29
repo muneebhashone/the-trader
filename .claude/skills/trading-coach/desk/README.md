@@ -1,6 +1,6 @@
 # The Desk
 
-The coach's running market memory. The learner wants an **expert trading buddy with opinions and judgment**, not a statistics machine. This folder is how views, reasoning and track record persist across sessions. The app shows it under **Coach → Desk**.
+The coach's running market memory. The learner wants an **expert trading buddy with opinions and judgment**, not a statistics machine. This folder is how views, reasoning and track record persist across sessions. The app shows it on the **Desk** screen. Everything here except this README is personal and is not committed (see `.gitignore`); the files are created as the desk works.
 
 ## Files
 | File | What it holds |

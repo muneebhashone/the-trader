@@ -9,10 +9,12 @@
   "homepage": "https://github.com/muneebhashone/the-trader",
   "keywords": [
     "trading",
-    "quant",
+    "claude-code",
+    "mcp",
+    "paper-trading",
     "backtesting",
-    "risk",
-    "options",
-    "mcp"
+    "quant",
+    "risk-management",
+    "options"
   ]
 }
