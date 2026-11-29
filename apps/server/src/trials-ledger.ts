@@ -19,10 +19,12 @@ export function priorTrials(symbols: string[], tf: string, from: number, to: num
   }
 }
 
-export function recordTrials(symbols: string[], tf: string, strategy: string, kind: string, from: number, to: number, stats: TrialStats | undefined) {
+export function recordTrials(symbols: string[], tf: string, strategy: string, kind: string, from: number, to: number, stats: TrialStats | undefined, identity?: { fingerprint: string; runId: string }) {
   if (!stats || stats.n <= 0) return;
   try {
-    repo.addTrials({ key: datasetKey(symbols, tf), strategy, kind, from, to, n: stats.n, sum: stats.sum, sumSq: stats.sumSq, time: Date.now() / 1000 });
+    const row = { key: datasetKey(symbols, tf), strategy, kind, from, to, n: stats.n, sum: stats.sum, sumSq: stats.sumSq, time: Date.now() / 1000 };
+    if (identity) return repo.addUniqueTrials(row, identity.fingerprint, identity.runId);
+    repo.addTrials(row);
   } catch {
     /* ledger is best effort */
   }

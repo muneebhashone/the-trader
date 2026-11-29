@@ -1,4 +1,4 @@
-import { type ReplayReport, compareReplay, loadRun, recordRun } from './manifest.ts';
+import { type ReplayReport, compareReplay, loadRun, recordRun, searchFingerprint } from './manifest.ts';
 import { Worker } from 'node:worker_threads';
 import {
   allPortfolioStrategies,
@@ -75,12 +75,14 @@ export interface BacktestJob {
   /** multiple-testing ledger: trials already run on this data */
   priorTrials?: TrialStats;
   skipEmbeddedWalkForward?: boolean;
+  force?: boolean;
   /** point-in-time universe membership (intervals, structured-clone safe) */
   membership?: { source: string; intervals: [string, [number, number][]][] };
 }
 
 export interface BacktestRequest {
   /** apply the cost calibration fitted from real broker fills (`trader calibrate --apply`) */
+  force?: boolean;
   calibrated?: boolean;
   costMultiplier?: number;
   mode?: BacktestJob['mode'];
@@ -113,6 +115,27 @@ export interface BacktestRequest {
   testGroups?: number;
   purge?: number;
   embargo?: number;
+}
+
+function prepareTrials(job: BacktestJob, prior: ReturnType<typeof priorTrials> | undefined, sources: unknown) {
+  if (!prior) return undefined;
+  const fingerprint = searchFingerprint(job, sources);
+  let existing: ReturnType<typeof repo.trialIdentity>;
+  try { existing = repo.trialIdentity(fingerprint); } catch { /* ledger is best effort */ }
+  job.priorTrials = existing ? { n: Math.max(0, prior.stats.n - existing.n), sum: prior.stats.sum - existing.sum, sumSq: prior.stats.sumSq - existing.sumSq } : prior.stats;
+  return { fingerprint, existing };
+}
+
+function finishTrials(job: BacktestJob, id: string, syms: string[], range: [number, number], prior: ReturnType<typeof priorTrials> | undefined, identity: ReturnType<typeof prepareTrials>, out: any) {
+  if (!prior || !identity) return undefined;
+  const stats = out?.result?.trialStats as TrialStats | undefined;
+  const duplicate = recordTrials(syms, job.tf, job.strategy, job.mode, ...range, stats, { fingerprint: identity.fingerprint, runId: id }) ?? identity.existing?.runId;
+  const tested = stats?.n ?? 0;
+  const added = duplicate ? 0 : tested;
+  const inherited = job.priorTrials?.n ?? 0;
+  const dsr = { myTrials: tested, inheritedTrials: inherited, myOnly: out?.result?.runOnlyDeflatedSharpe ?? null, inheritedOnly: out?.result?.inheritedOnlyDeflatedSharpe ?? null, headline: out?.result?.deflatedSharpe ?? null, label: 'Headline DSR uses the global ledger by design; sensitivities use this run or inherited trials alone. An identical rerun replaces its original contribution in the calculation.' };
+  if (out?.result) out.trialDeflation = dsr;
+  return { hypothesis: { strategy: job.strategy, symbols: syms, tf: job.tf, previous: prior.hypothesisStats.n, includingThisRun: prior.hypothesisStats.n + added }, desk: { previous: prior.stats.n, includingThisRun: prior.stats.n + added, rawUsedForDeflation: out?.result?.cumulativeTrials ?? null, effectiveUsedForDeflation: out?.result?.ledgerEffectiveTrials ?? null }, thisRun: added, testedThisRun: tested, myTrials: tested, inheritedTrials: inherited, ...(duplicate ? { rerunOf: duplicate, note: `rerun of ${duplicate}, no new trials` } : {}), label: 'My N is this strategy and dataset; desk N pools overlapping searches across strategies. Deflation uses the global desk ledger by design.' };
 }
 
 export class BacktestService {
@@ -214,6 +237,7 @@ export class BacktestService {
     const job: BacktestJob = {
       mode,
       strategy: req.strategy,
+      force: req.force,
       strategyDir: STRATEGY_DIRS,
       strategyPath: selectedStrategy.source,
       symbol: '',
@@ -243,12 +267,10 @@ export class BacktestService {
     if (pit) job.membership = { source: pit.mem.source, intervals: [...pit.mem.intervals] };
     const coverage = pit ? membershipCoverage(pit.mem, pit.symbols, universe, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
     const prior = mode !== 'portfolio' ? priorTrials(syms, tf, ...range, req.strategy) : undefined;
-    if (prior) job.priorTrials = prior.stats;
+    const identity = prepareTrials(job, prior, [...sources]);
     const out = await this.spawn(job, id);
+    const trials = finishTrials(job, id, syms, range, prior, identity, out);
     const manifest = this.record(id, req, job, out, [...sources]);
-    if (mode !== 'portfolio') recordTrials(syms, tf, req.strategy, mode, ...range, out?.result?.trialStats);
-    const nowTrials = out?.result?.trialStats?.n ?? 0;
-    const trials = prior ? { hypothesis: { strategy: req.strategy, symbols: syms, tf, previous: prior.hypothesisStats.n, includingThisRun: prior.hypothesisStats.n + nowTrials }, desk: { previous: prior.stats.n, includingThisRun: prior.stats.n + nowTrials, rawUsedForDeflation: out?.result?.cumulativeTrials ?? null, effectiveUsedForDeflation: out?.result?.ledgerEffectiveTrials ?? null }, thisRun: nowTrials, label: 'My N is this strategy and dataset; desk N pools overlapping searches across strategies. Deflation uses the global desk ledger by design. This run includes the embedded walk-forward when recorded.' } : undefined;
     return { id, manifest, sources: [...sources], warnings: dataWarnings.sort(), trials, coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
   }
 
@@ -345,6 +367,7 @@ export class BacktestService {
       financing,
       dividends,
       strategy: req.strategy,
+      force: req.force,
       strategyDir: STRATEGY_DIRS,
       strategyPath: (strategy as { source?: string }).source,
       symbol: inst.symbol,
@@ -372,12 +395,10 @@ export class BacktestService {
     };
     const range: [number, number] = [candles[0].time, candles[candles.length - 1].time];
     const prior = mode !== 'backtest' ? priorTrials([inst.symbol], tf, ...range, req.strategy) : undefined;
-    if (prior) job.priorTrials = prior.stats;
+    const identity = prepareTrials(job, prior, sources);
     const out = await this.spawn(job, id);
+    const trials = finishTrials(job, id, [inst.symbol], range, prior, identity, out);
     const manifest = this.record(id, req, job, out, sources);
-    if (prior) recordTrials([inst.symbol], tf, req.strategy, mode, ...range, out?.result?.trialStats);
-    const nowTrials = out?.result?.trialStats?.n ?? 0;
-    const trials = prior ? { hypothesis: { strategy: req.strategy, symbols: [inst.symbol], tf, previous: prior.hypothesisStats.n, includingThisRun: prior.hypothesisStats.n + nowTrials }, desk: { previous: prior.stats.n, includingThisRun: prior.stats.n + nowTrials, rawUsedForDeflation: out?.result?.cumulativeTrials ?? null, effectiveUsedForDeflation: out?.result?.ledgerEffectiveTrials ?? null }, thisRun: nowTrials, label: 'My N is this strategy and dataset; desk N pools overlapping searches across strategies. Deflation uses the global desk ledger by design. This run includes the embedded walk-forward when recorded.' } : undefined;
     let fullHistoryComparison: Record<string, unknown> | undefined;
     if (fullDailyCrypto && req.from !== undefined && req.from > historyStart) {
       try {
@@ -388,10 +409,20 @@ export class BacktestService {
           const fullRange: [number, number] = [full.candles[0].time, full.candles.at(-1)!.time];
           const [fullFx, fullFinancing, fullAssets, fullDividends] = await Promise.all([conversionSeries(fetch, [inst.symbol], ...fullRange), req.config?.financing === false ? Promise.resolve(undefined) : this.financing(traded, full.candles), loadStrategyAssets(fetch, strategy, tf, full.candles), req.config?.dividends === false ? Promise.resolve([]) : dividendsFor(inst, fullRange[0], fullRange[1] + 86400)]);
           const fullPrior = priorTrials([inst.symbol], tf, ...fullRange, req.strategy);
-          const fullJob: BacktestJob = { ...job, candles: full.candles, fx: fullFx.fx, financing: fullFinancing, assets: fullAssets, dividends: fullDividends, priorTrials: fullPrior.stats, skipEmbeddedWalkForward: true };
+          // The diagnostic tests the same configs: replace the main run's ledger contribution
+          // in its DSR calculation, rather than counting both windows as independent searches.
+          const mainEntry = identity ? repo.trialIdentity(identity.fingerprint) : undefined;
+          const comparisonPrior = mainEntry ? { n: Math.max(0, fullPrior.stats.n - mainEntry.n), sum: fullPrior.stats.sum - mainEntry.sum, sumSq: fullPrior.stats.sumSq - mainEntry.sumSq } : fullPrior.stats;
+          const fullJob: BacktestJob = { ...job, candles: full.candles, fx: fullFx.fx, financing: fullFinancing, assets: fullAssets, dividends: fullDividends, priorTrials: comparisonPrior, skipEmbeddedWalkForward: true };
+          const fullFingerprint = searchFingerprint(fullJob, full.sources);
+          const oldComparison = !mainEntry ? repo.trialIdentity(fullFingerprint) : undefined;
+          if (oldComparison) fullJob.priorTrials = { n: Math.max(0, comparisonPrior.n - oldComparison.n), sum: comparisonPrior.sum - oldComparison.sum, sumSq: comparisonPrior.sumSq - oldComparison.sumSq };
           const fullOut = await this.spawn(fullJob, `${id}-full-history`);
-          recordTrials([inst.symbol], tf, req.strategy, 'cpcv-full-history-comparison', ...fullRange, fullOut?.result?.trialStats);
-          fullHistoryComparison = { available: true, source: full.sources, range: fullRange, bars: full.candles.length, paths: fullOut.result.pathSharpes.length, verdict: fullOut.result.headline.verdict, reasons: fullOut.result.headline.reasons, groups: fullOut.result.groups, testGroups: fullOut.result.testGroups, purgeCapped: fullOut.result.purgeCapped, trials: fullOut.result.trialStats.n, note: 'Actual separate CPCV on available full history, with the same settings; extend the requested start date to use it. Comparison trials count in subsequent desk deflation.' };
+          // This diagnostic repeats the same configuration search, so it is not added a second time.
+          if (!out?.result?.trialStats?.n && fullOut?.result?.trialStats?.n) {
+            recordTrials([inst.symbol], tf, req.strategy, 'cpcv-full-history-comparison', ...fullRange, fullOut.result.trialStats, { fingerprint: fullFingerprint, runId: `${id}-full-history` });
+          }
+          fullHistoryComparison = { available: true, source: full.sources, range: fullRange, bars: full.candles.length, paths: fullOut.result.pathSharpes.length, verdict: fullOut.result.headline.verdict, reasons: fullOut.result.headline.reasons, groups: fullOut.result.groups, testGroups: fullOut.result.testGroups, purgeCapped: fullOut.result.purgeCapped, trials: fullOut.result.trialStats.n, note: 'Actual separate CPCV on available full history, with the same settings; extend the requested start date to use it. The same configuration search is counted once per request; this comparison is diagnostic and adds no trials when the main run recorded them. If the main run tested nothing, eligible comparison trials are recorded.' };
         }
       } catch (e) { fullHistoryComparison = { available: false, reason: `Full-history comparison unavailable: ${(e as Error).message}` }; }
     }

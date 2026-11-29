@@ -114,13 +114,29 @@ function headline(out: any): RunManifest['headline'] {
   };
 }
 
-export function recordRun(id: string, request: unknown, job: any, out: any, extra: { sources?: unknown } = {}): RunManifest {
-  fs.mkdirSync(RUNS_DIR, { recursive: true });
+function priceIdentity(job: any, sources?: unknown) {
   const ordered = (candles: any[] | undefined) => candles?.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume })).sort((a, b) => a.time - b.time);
   const prices = job.universe ? Object.fromEntries(Object.entries(job.universe as Record<string, any[]>).map(([s, cs]) => [s, ordered(cs)])) : ordered(job.candles);
-  const priceSources = Array.isArray(extra.sources) ? [...extra.sources].sort() : extra.sources;
+  const priceSources = Array.isArray(sources) ? [...sources].sort() : sources;
   // Price identity is independent of strategy, financing availability, fetch metadata and source ordering.
   const data = { symbols: job.universe ? Object.keys(job.universe).sort() : [job.symbol], tf: job.tf, prices, sources: priceSources };
+  return data;
+}
+
+export function dataFingerprint(job: any, sources?: unknown): string {
+  return sha(canonical(priceIdentity(job, sources)));
+}
+
+/** Identity of the actual search, independent of ledger state and request time. */
+export function searchFingerprint(job: any, sources?: unknown): string {
+  const { priorTrials, dataWarnings, strategyDir, candles, universe, force, ...settings } = job;
+  const strategyHash = job.strategyPath ? sha(fs.readFileSync(job.strategyPath)) : undefined;
+  return sha(canonical({ dataHash: dataFingerprint(job, sources), settings, strategyHash }));
+}
+
+export function recordRun(id: string, request: unknown, job: any, out: any, extra: { sources?: unknown } = {}): RunManifest {
+  fs.mkdirSync(RUNS_DIR, { recursive: true });
+  const data = priceIdentity(job, extra.sources);
   const replayInputs = { data, magnifier: job.magnifier, assets: job.assets, fx: job.fx, financing: job.financing, financingBySymbol: job.financingBySymbol, dividends: job.dividends, dividendsBySymbol: job.dividendsBySymbol, membership: job.membership, inst: job.inst, instruments: job.instruments, config: job.config };
 
   const symbols = job.universe ? Object.keys(job.universe) : [job.symbol];
