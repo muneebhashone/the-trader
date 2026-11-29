@@ -5,9 +5,9 @@ import { tx } from './db.ts';
 
 /** Mark snapshots are optional: missing marks never become fabricated excursions. */
 export interface OptionMarkSnapshot { time: number; marks: Record<string, number> }
-type Leg = { symbol: string; contract: OptionContract; qty: number; remaining: number; price: number; openedAt: number };
+type Leg = { symbol: string; contract: OptionContract; qty: number; remaining: number; price: number; openedAt: number; adjustment?: boolean };
 type Event = { time: number; symbol: string; signed: number; price: number; multiplier: number };
-type Package = { id: string; ticket?: string; underlying: string; expiry: number; openedAt: number; closedAt: number | null; legs: Leg[]; events: Event[]; realized: number; fees: number; entryFees: number };
+type Package = { id: string; ticket?: string; underlying: string; expiry: number; openedAt: number; closedAt: number | null; legs: Leg[]; events: Event[]; realized: number; fees: number; entryFees: number; adjustedAt?: number; adjustments?: number };
 
 /** Reconstruct packages FIFO from retained fills. Fill history is capped by the options book. */
 export type JournalMark = { symbol: string; qty: number; mark: number | null };
@@ -19,6 +19,8 @@ export function optionsJournal(fills: OptionFill[], positions: JournalMark[], op
   const windowSec = opts.windowSec ?? 300;
   if (opts.retainedOnly !== false && fills.length >= 500) warnings.push('Options fill history is capped at 500; older openings and package results may be incomplete.');
   const ordered = [...fills].filter(f => f.time > (opts.reset ?? 0)).sort((a, b) => a.time - b.time);
+  // a ticket that closes legs of a held structure adjusts it: legs that ticket opens join that structure
+  const adjusting = new Map<string, Package>();
   for (const f of ordered) {
     const c = parseOption(f.symbol);
     if (!c || !(f.qty > 0)) { warnings.push(`Cannot reconstruct option fill ${f.id}.`); continue; }
@@ -33,6 +35,7 @@ export function optionsJournal(fills: OptionFill[], positions: JournalMark[], op
       p.realized += -sign * qty * c.multiplier * (f.price - l.price);
       p.fees += f.fee * qty / f.qty;
       p.events.push({ time: f.time, symbol: f.symbol, signed: sign * qty, price: f.price, multiplier: c.multiplier });
+      if (f.packageId && p.ticket !== f.packageId) adjusting.set(f.packageId, p);
       left -= qty;
       if (p.legs.every(x => x.remaining === 0)) {
         p.closedAt = f.time;
@@ -41,7 +44,10 @@ export function optionsJournal(fills: OptionFill[], positions: JournalMark[], op
     }
     if (left > 1e-9 && f.kind !== 'trade') { warnings.push(`Unmatched ${f.kind} fill ${f.id}; its opening is unavailable.`); continue; }
     if (left > 1e-9) {
-      let p = [...active].find(x => x.underlying === c.underlying && x.closedAt === null && (f.packageId ? x.ticket === f.packageId : !x.ticket && (x.expiry === c.expiry || x.openedAt === f.time) && f.time - x.openedAt <= windowSec));
+      const adjusted = f.packageId ? adjusting.get(f.packageId) : undefined;
+      if (adjusted && adjusted.closedAt === null) { adjusted.adjustedAt = f.time; adjusted.adjustments = (adjusted.adjustments ?? 0) + 1; }
+      else if (adjusted) { adjusted.closedAt = null; active.add(adjusted); adjusted.adjustedAt = f.time; adjusted.adjustments = (adjusted.adjustments ?? 0) + 1; }
+      let p = adjusted ?? [...active].find(x => x.underlying === c.underlying && x.closedAt === null && (f.packageId ? x.ticket === f.packageId : !x.ticket && (x.expiry === c.expiry || x.openedAt === f.time) && f.time - x.openedAt <= windowSec));
       if (!p) {
         p = { id: f.id, ticket: f.packageId, underlying: c.underlying, expiry: c.expiry, openedAt: f.time, closedAt: null, legs: [], events: [], realized: 0, fees: 0, entryFees: 0 };
         packages.push(p);
@@ -49,7 +55,7 @@ export function optionsJournal(fills: OptionFill[], positions: JournalMark[], op
       }
       const fee = f.fee * left / f.qty;
       p.fees += fee; p.entryFees += fee;
-      p.legs.push({ symbol: f.symbol, contract: c, qty: sign * left, remaining: sign * left, price: f.price, openedAt: f.time });
+      p.legs.push({ symbol: f.symbol, contract: c, qty: sign * left, remaining: sign * left, price: f.price, openedAt: f.time, ...(adjusted ? { adjustment: true } : {}) });
       p.events.push({ time: f.time, symbol: f.symbol, signed: sign * left, price: f.price, multiplier: c.multiplier });
     }
   }
@@ -59,10 +65,20 @@ export function optionsJournal(fills: OptionFill[], positions: JournalMark[], op
   const mismatch = new Set([...new Set([...live.keys(), ...reconstructed.keys()])].filter(s => Math.abs((live.get(s)?.qty ?? 0) - (reconstructed.get(s) ?? 0)) > 1e-8));
   if (mismatch.size) warnings.push(`Incomplete fill history or reset boundary for ${[...mismatch].join(', ')}; open package marks are unknown.`);
   const trades = packages.filter(p => (p.closedAt ?? p.openedAt) >= (opts.since ?? 0)).map(p => {
-    const atEntry: OptionPosition[] = p.legs.map(l => ({ symbol: l.symbol, contract: l.contract, qty: l.qty, avgPrice: l.price, openedAt: l.openedAt, realized: 0, fees: 0 }));
+    // 1R is the structure as first opened: legs added by a later adjustment are not part of it
+    const atEntry: OptionPosition[] = p.legs.filter(l => !l.adjustment).map(l => ({ symbol: l.symbol, contract: l.contract, qty: l.qty, avgPrice: l.price, openedAt: l.openedAt, realized: 0, fees: 0 }));
     const payoff = expiryPayoff(atEntry, Math.max(...p.legs.map(l => l.contract.strike)));
     const risk = payoff.maxLossUsd === null ? null : Math.max(0, -payoff.maxLossUsd) + p.entryFees;
     const riskUsd = risk && risk > 0 ? risk : null;
+    // after an adjustment, the structure still held has its own max loss: 1R restated on it (at each leg's own price)
+    let restatedRiskUsd: number | null = null;
+    if (p.adjustments) {
+      const held: OptionPosition[] = p.legs.filter(l => Math.abs(l.remaining) > 1e-9).map(l => ({ symbol: l.symbol, contract: l.contract, qty: l.remaining, avgPrice: l.price, openedAt: l.openedAt, realized: 0, fees: 0 }));
+      if (held.length) {
+        const after = expiryPayoff(held, Math.max(...held.map(l => l.contract.strike)));
+        restatedRiskUsd = after.maxLossUsd === null ? null : Math.max(0, -after.maxLossUsd) - Math.min(0, p.realized) + p.fees || null;
+      }
+    }
     let unrealized: number | null = 0;
     for (const l of p.legs) if (l.remaining) {
       const mark = live.get(l.symbol)?.mark;
@@ -84,7 +100,7 @@ export function optionsJournal(fills: OptionFill[], positions: JournalMark[], op
     const entryNetPremium = p.legs.reduce((sum, l) => sum + l.qty * l.contract.multiplier * l.price, 0);
     const side = entryNetPremium > 1e-9 ? 'debit' : entryNetPremium < -1e-9 ? 'credit' : 'flat';
     const symbol = p.legs.map(l => `${l.qty > 0 ? '+' : ''}${l.qty} ${l.symbol}`).join(' / ');
-    return { id: p.id, kind: 'options-package' as const, symbol, side, entryNetPremium, underlying: p.underlying, expiry: p.expiry, openedAt: p.openedAt, closedAt: p.closedAt, status: p.closedAt === null ? 'open' as const : 'closed' as const, legs: p.legs.map(({ contract, ...l }) => ({ ...l, expiry: contract.expiry })), maxLossAtEntry: riskUsd, riskNote: riskUsd === null ? (payoff.note ?? '1R unknown: unlimited or zero defined loss.') : '1R is entry expiry max loss plus entry fees.', realized: p.realized, unrealized, fees: p.fees, pnl, rMultiple: pnl === null || riskUsd === null ? null : pnl / riskUsd, mae: excursions.length ? Math.min(...excursions) : null, mfe: excursions.length ? Math.max(...excursions) : null, excursionNote: excursions.length ? 'Premium P&L at recorded mark snapshots; excludes fees.' : 'unknown: no complete historical premium marks recorded.' };
+    return { id: p.id, kind: 'options-package' as const, symbol, side, entryNetPremium, underlying: p.underlying, expiry: p.expiry, openedAt: p.openedAt, closedAt: p.closedAt, status: p.closedAt === null ? 'open' as const : 'closed' as const, legs: p.legs.map(({ contract, ...l }) => ({ ...l, expiry: contract.expiry })), maxLossAtEntry: riskUsd, riskNote: riskUsd === null ? (payoff.note ?? '1R unknown: unlimited or zero defined loss.') : '1R is entry expiry max loss plus entry fees.', realized: p.realized, unrealized, fees: p.fees, pnl, rMultiple: pnl === null || riskUsd === null ? null : pnl / riskUsd, ...(p.adjustments ? { adjustments: p.adjustments, adjustedAt: p.adjustedAt, restatedRiskUsd, rMultipleRestated: pnl === null || !restatedRiskUsd ? null : pnl / restatedRiskUsd, adjustmentNote: '1R (maxLossAtEntry) is the structure as first opened; restatedRiskUsd is the max loss of the structure held now plus the loss already realised and all fees, so R on the adjusted trade reads against what it can still lose' } : {}), mae: excursions.length ? Math.min(...excursions) : null, mfe: excursions.length ? Math.max(...excursions) : null, excursionNote: excursions.length ? 'Premium P&L at recorded mark snapshots; excludes fees.' : 'unknown: no complete historical premium marks recorded.' };
   });
   return summarizePackages(trades, warnings, windowSec);
 }

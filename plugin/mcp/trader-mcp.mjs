@@ -42250,14 +42250,14 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   });
   tool(
     "market_quotes",
-    "Live bid/ask quotes with source, spread in bp and age in seconds. closedMarket is set when that instrument's session is not in its regular open (pre-market, after-hours, or shut). When it is set, closedSince is the last regular-session close and ageSec is omitted. wideSpread is set when an equity or ETF spread is over 100bp, or a major FX pair (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD) is over 30bp. Either flag means the quote is not a tradable price. Omit symbols for every streamed symbol.",
+    "Live bid/ask quotes with source, spread in bp, changePct in percent (changeUnit, changeBasis) and age in seconds. closedMarket is set when that instrument's session is not in its regular open (pre-market, after-hours, or shut). When it is set, closedSince is the last regular-session close and ageSec is omitted. wideSpread is set when an equity or ETF spread is over 100bp, or a major FX pair (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD) is over 30bp. Either flag means the quote is not a tradable price. Omit symbols for every streamed symbol.",
     { symbols: external_exports.array(external_exports.string()).optional().describe('e.g. ["BTCUSDT","EURUSD","SPY","XAUUSD"]') },
     RO,
     async ({ symbols }) => {
       const all = await api.get("quotes");
       const want = symbols?.map((s) => s.toUpperCase().replace(/[/\s]/g, ""));
       const now = Date.now() / 1e3;
-      const rows = all.filter((q) => !want || want.includes(q.symbol)).map((q) => annotateQuote(q, now));
+      const rows = all.filter((q) => !want || want.includes(q.symbol)).map((q) => ({ ...annotateQuote(q, now), ...q.changePct != null ? { changePct: percentFromFraction(q.changePct), changeUnit: "percent", changeBasis: quoteChangeBasis(q.source, q.symbol) } : {} }));
       const missing = want?.filter((s) => !rows.some((r) => r.symbol === s)) ?? [];
       return text(envelope("GET /api/quotes", rows, { notes: missing.length ? [`Not streaming yet: ${missing.join(", ")}. Use market_bars or add them to the watchlist.`] : void 0 }));
     }
@@ -42650,7 +42650,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     side: external_exports.enum(["buy", "sell"]),
     type: external_exports.enum(["market", "limit", "stop", "stop_limit", "trailing_stop"]).default("market"),
     qty: external_exports.number().positive().optional().describe("units (shares, coins, FX units, contracts); or give riskPct + stopLoss"),
-    riskPct: external_exports.number().positive().max(0.05).optional().describe("size so the stop loses this fraction of equity, e.g. 0.005"),
+    riskPct: external_exports.number().positive().max(0.05).optional().describe("size so the stop loses this FRACTION of equity: 0.005 = 0.5% (not 0.5)"),
     price: external_exports.number().optional().describe("limit price"),
     stopPrice: external_exports.number().optional().describe("trigger price"),
     trailPercent: external_exports.number().optional(),
@@ -42796,7 +42796,11 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
         const probe = await api.post("orders/preview", { accountId, ...o, qty: probeQty });
         if (probe.riskUsd === void 0 && probe.error) throw new Error(`Cannot size: ${probe.error}`);
         const perUnit = (probe.riskUsd ?? 0) / probeQty;
-        if (!(perUnit > 0)) throw new Error("Cannot size: the stop is at the entry price or no quote is available.");
+        if (!(perUnit > 0)) {
+          if (probe.marketOpen === false && (o.type ?? "market") === "market") throw new Error(`Cannot size: ${o.symbol} market is closed, so a market order has no live price to measure the stop against. Use a limit order (it rests until the open) or wait for the open.`);
+          if (probe.refPrice == null) throw new Error(`Cannot size: no quote for ${o.symbol} right now.`);
+          throw new Error(`Cannot size: the stop ${o.stopLoss} is at the entry price ${probe.refPrice}, so the risk per unit is zero.`);
+        }
         const step = inst.qtyStep ?? 1;
         body.qty = Number((Math.floor(riskPct * probe.equity / perUnit / step + 1e-9) * step).toFixed(Math.max(0, Math.ceil(-Math.log10(step) - 1e-9))));
         if (!(body.qty > 0)) throw new Error(`At ${(riskPct * 100).toFixed(2)}% risk the size rounds to 0 (minimum ${probeQty}). Widen risk or tighten the stop.`);
