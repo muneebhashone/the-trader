@@ -26,7 +26,9 @@ export interface ChartConfig {
 }
 
 export type Tool = 'cursor' | DrawingType | 'eraser';
-export type RightTab = 'trade' | 'book' | 'learn' | 'coach';
+export type RightTab = 'trade' | 'book';
+/** desk: the book, risk, today and research on one screen (home); chart: the trading screen */
+export type View = 'desk' | 'chart';
 export type BottomTab = 'positions' | 'orders' | 'history' | 'journal' | 'stats' | 'risk' | 'runs' | 'account';
 
 export interface OrderDraft {
@@ -56,6 +58,7 @@ export interface LessonBaseline {
 }
 
 interface UiPrefs {
+  view: View;
   charts: ChartConfig[];
   layout: 1 | 2 | 4;
   activeChart: number;
@@ -153,6 +156,7 @@ export const useStore = create<State>((set) => ({
   theme: 'dark',
   tz: 'Asia/Karachi',
   rightTab: 'trade',
+  view: 'desk',
   bottomTab: 'positions',
   bottomHeight: 230,
   magnet: false,
@@ -212,6 +216,7 @@ export function savePrefsSoon() {
       theme: s.theme,
       tz: s.tz,
       rightTab: s.rightTab,
+      view: s.view,
       bottomTab: s.bottomTab,
       bottomHeight: s.bottomHeight,
       magnet: s.magnet,

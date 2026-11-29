@@ -3,7 +3,6 @@ import { S, loadPrefs, pushWatch, toast } from './store';
 import { chartRegistry } from '../chart/ChartPane';
 import { activeChartCfg } from './store';
 import { post } from './api';
-import { refreshLessons } from './actions';
 
 let started = false;
 
@@ -66,22 +65,12 @@ export async function startLive() {
   socket.on('replay_bars', (m) => S().set({ replay: m.state }));
 
   socket.on('coach', (m) => {
-    const prev = S().coach;
     const { t: _t, ...coach } = m;
     void _t;
-    const newMsgs = coach.messages.filter((x: any) => !x.read && !prev.messages.some((p) => p.id === x.id));
-    const newAnn = coach.annotations.filter((x: any) => !prev.annotations.some((p) => p.id === x.id));
-    const newMissions = coach.missions.filter((x: any) => !prev.missions.some((p) => p.id === x.id));
-    S().set({ coach, missions: coach.missions });
-    if (S().ready) {
-      for (const x of newMsgs) toast(x.title ?? x.body.slice(0, 120), 'coach', 'Coach');
-      if (newAnn.length) toast(`Coach marked ${newAnn.length} thing${newAnn.length > 1 ? 's' : ''} on your chart${newAnn[0] ? ` (${newAnn[0].symbol})` : ''}.`, 'coach', 'Coach');
-      if (newMissions.length) toast(`New mission: ${newMissions[0].title}`, 'coach', 'Coach');
-    }
+    S().set({ coach });
   });
   socket.on('coach_feedback', () => {
     S().set({ tradesVersion: S().tradesVersion + 1 });
-    toast('Coach reviewed a trade — see the Journal.', 'coach', 'Coach');
   });
 
   socket.on('event', (m) => {
@@ -130,13 +119,11 @@ export async function startLive() {
   });
 
   socket.connect();
-  refreshLessons().catch(() => {});
 
   // share what the user is looking at with the coach (bridge/state.json)
   setInterval(() => {
     const s = S();
     if (!s.connected) return;
-    const lesson = s.activeLesson ? [...s.lessons, ...s.missions].find((l) => l.id === s.activeLesson) : null;
     socket.send({
       t: 'client_state',
       state: {
@@ -150,7 +137,7 @@ export async function startLive() {
           const vr = h?.visibleRange() ?? null;
           return { id: c.id, symbol: h?.symbol ?? c.symbol, tf: h?.tf ?? c.tf, chartType: c.chartType, indicators: c.indicators, visibleRange: vr && { ...vr, fromISO: new Date(vr.from * 1000).toISOString(), toISO: new Date(vr.to * 1000).toISOString() }, replay: !!s.replay && s.replayChartId === c.id };
         }),
-        lesson: lesson ? { id: lesson.id, title: lesson.title, task: lesson.task, status: s.progress.find((p) => p.lessonId === lesson.id)?.status ?? 'started' } : null,
+        lesson: null,
       },
     });
   }, 2000);

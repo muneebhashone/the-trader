@@ -36,6 +36,8 @@ claude --plugin-dir /path/to/the-trader/plugin
 
 Restart Claude Code. The session opens with a desk brief: book, rule breaches, feeds, desk calls and their track record.
 
+The web app at http://localhost:5173 opens on the **Desk** screen: the same book, breach fixes, validated VaR, crisis replays, calendar and calls, read from the endpoints Claude uses. **Chart** in the top bar switches to the trading screen.
+
 ## 2. Your day
 
 Use the desk the way you would on a real morning, and push back where you'd push back on a junior.
