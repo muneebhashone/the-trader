@@ -11,6 +11,7 @@ import type { MarketHub } from '@trader/data';
 import type { BrokerManager } from './brokers.ts';
 import type { Bus } from './bus.ts';
 import * as repo from './repo.ts';
+import { optionsJournal } from './options-journal.ts';
 
 type Chain = Awaited<ReturnType<typeof optionChain>>;
 
@@ -312,6 +313,13 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
      * marks and P&L, net greeks per underlying, and what options realised and paid in fees since the last reset
      * (from the cash ledger, so it is the same money the balance moved by). null when the account never traded one.
      */
+    optionsJournal: (accountId: string, since = 0, includePreviousRuns = false) => {
+      const book = bookFor(accountId);
+      const resets = repo.ledger(accountId, 5000).filter((r: any) => r.reason === 'reset');
+      const reset = includePreviousRuns ? 0 : Math.max(0, ...resets.map((r: any) => r.time));
+      const positions = [...book.positions.values()].map(p => { const q = quoteOf(p.symbol); const canMark = (q?.mark != null && q.mark >= 0) || (q?.bid != null && q.ask != null) || !!q?.underlyingPrice || !!q?.indexPrice || !!spotOf(p.contract.underlying); return { symbol: p.symbol, qty: p.qty, mark: canMark ? book.mark(p.contract) : null }; });
+      return optionsJournal(book.fills, positions, { since, reset });
+    },
     optionsSummary: (accountId: string, since = 0) => {
       const hasState = books.has(accountId) || !!repo.kvGet<OptionsState | null>(`options:${accountId}`, null);
       const all = repo.ledger(accountId, 5000);

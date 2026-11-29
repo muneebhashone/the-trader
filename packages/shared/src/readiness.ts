@@ -32,6 +32,8 @@ export interface Readiness {
 export interface ReadinessOptions {
   minTrades?: number;
   maxDrawdown?: number;
+  /** Current held options positions that breach account risk rules. */
+  ruleBreaches?: number;
 }
 
 export function computeReadiness(all: Trade[], startingBalance: number, opts: ReadinessOptions = {}): Readiness {
@@ -154,16 +156,17 @@ export function computeReadiness(all: Trade[], startingBalance: number, opts: Re
     why: 'One great month in a flat year is variance. The latest third matters most: it is the trader you are now.',
   });
 
+  if ((opts.ruleBreaches ?? 0) > 0) checks.push({ id: 'held_rule_breach', label: 'Resolve held rule breaches', pass: false, status: 'fail', progress: 0, value: `${opts.ruleBreaches} held options rule breach(es)`, target: '0', why: 'A held position exceeds an account rule.' });
   const passed = checks.filter((c) => c.pass).length;
   const ready = passed === checks.length;
   const firstFail = checks.find((c) => !c.pass);
-  const next = ready
+  const next = (opts.ruleBreaches ?? 0) > 0 ? 'Resolve the rule breach first before continuing to trade.' : ready
     ? 'Every check passes. Start live with a small fraction of the planned size, and keep journaling. The same checks apply to live results.'
     : firstFail!.id === 'sample'
       ? `Keep trading the same method: ${minTrades - n} more trades before the statistics mean anything.`
       : `Next: ${firstFail!.label.toLowerCase()} (${firstFail!.value}; target ${firstFail!.target}).`;
   for (const c of checks) {
-    c.status = c.pass ? 'pass' : n === 0 && c.id !== 'sample' ? 'no-data' : 'fail';
+    c.status = c.pass ? 'pass' : n === 0 && c.id !== 'sample' && c.id !== 'held_rule_breach' ? 'no-data' : 'fail';
     if (c.status === 'no-data') c.value = `no closed trades yet (${c.value})`;
   }
   return { ready, passed, total: checks.length, checks, next };

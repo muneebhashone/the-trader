@@ -368,7 +368,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     }
   }
   const srVar = statsVariance(prior ? mergeStats(prior, trialStats) : trialStats) ?? moments(cols.map((c) => c.srBar)).std ** 2;
-  const haveYears = barsPerYear > 0 ? T / barsPerYear : 0;
+  const haveYears = T > 1 ? (times[T - 1] - times[0]) / (365.25 * 86400) : 0;
   // effective number of independent configs: participation ratio of the correlation matrix, M² / Σ ρ²
   const z = cols.map((c) => {
     const m = c.rets.reduce((a, x) => a + x, 0) / T;
