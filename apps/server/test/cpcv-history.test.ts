@@ -122,6 +122,7 @@ describe('daily CPCV history', () => {
     await expect(service.run({ ...base, preRegistered: { ...base.preRegistered, declaredAt: '2024-02-30' } })).rejects.toThrow(/declaredAt/);
     const result: any = await service.run(base, 'registered-baseline');
     expect(result.result.params).toMatchObject(base.preRegistered.config);
+    expect(result.manifest.headline).toMatchObject({ outOfSample: 'no', sharpe: result.result.metrics.sharpe });
     expect(result.result.preRegistered).toMatchObject({
       hypothesis: 'Trend persists', declaredAt: '2024-09-01T00:00:00.000Z', priorTrials: 205,
       priorRuns: [
@@ -135,10 +136,15 @@ describe('daily CPCV history', () => {
     });
     expect(result.result.headline.dsr).toBe(result.result.headline.deflation.deskLedger.value);
     expect(result.trials.thisRun).toBe(1);
-    const same: any = await service.run({ ...base, preRegistered: { ...base.preRegistered, hypothesis: 'Same config, new wording' } }, 'registered-repeat');
+    const clock = Date.now();
+    const ahead = new Date(clock + 120_000).toISOString();
+    await expect(service.run({ ...base, preRegistered: { ...base.preRegistered, declaredAt: new Date(clock + 11 * 60_000).toISOString() } })).rejects.toThrow(/10 minutes ahead of server time \(\d{4}-/);
+    const same: any = await service.run({ ...base, preRegistered: { ...base.preRegistered, hypothesis: 'Same config, new wording', declaredAt: ahead } }, 'registered-repeat');
+    expect(same.result.preRegistered.declaredAt).toBe(ahead);
     expect(same.trials.rerunOf).toBe('registered-baseline');
     const cpcv: any = await service.run({ ...base, mode: 'cpcv', minTrades: 0, purge: 200, groups: 3 }, 'registered-thin');
     expect(cpcv.result.pathSharpes.length).toBeLessThan(6);
+    expect(cpcv.manifest.headline.outOfSample).toBe('yes');
     expect(cpcv.trials.testedThisRun).toBe(1);
     expect(cpcv.result.trialConfigurations).toHaveLength(1);
     expect(cpcv.result.walkForward.setup.gridSize).toBe(1);
@@ -174,6 +180,9 @@ describe('daily CPCV history', () => {
     const service = new BacktestService(hub);
     const r: any = await service.run({ mode: 'cpcv', strategy: 'ema-trend', symbol: 'BTCUSDT', tf: '1d', params: { fast: 10, slow: 50 }, optimize: ['fast'], from: start + 20 * day, minTrades: 0, maxTrials: 3, force: true, config: { financing: false, dividends: false } }, 'config-count-test');
     expect(r.result.walkForward).not.toBeNull();
+    expect(r.result.turnoverPrecheck).toMatchObject({
+      measured: 'requested configuration', params: { fast: 10, slow: 50 }, trades: r.result.requestedConfig.metrics.trades,
+    });
     expect(r.trials.testedThisRun).toBe(4); // three sampled grid points plus the separately requested configuration
     expect(r.trials.label).toMatch(/distinct configurations once/);
   }, 120000);

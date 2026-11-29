@@ -35,6 +35,15 @@ function series(n: number, drift: number, seed: number, start = 0): Candle[] {
   });
 }
 
+it('uses benchmark alpha for the plain backtest verdict even with a high cash PSR', async () => {
+  const { backtestVerdict } = await import('../src/index.ts');
+  const metrics = { totalReturn: 0.2, holdReturn: 0.3, trades: 150, psr: 0.99, vsHold: { alphaAnn: -0.001, alphaT: -0.01 } };
+  const verdict = () => backtestVerdict({ metrics } as Parameters<typeof backtestVerdict>[0]);
+  expect(verdict()).toMatch(/beats cash, not the asset.*-0.01.*positive alpha is not established/i);
+  metrics.vsHold = { alphaAnn: 0.02, alphaT: 2.5 };
+  expect(verdict()).toMatch(/statistically supported positive alpha.*full sample/i);
+});
+
 describe('point-in-time membership', () => {
   const csv = ['ticker,start_date,end_date', `AAA,${d(0)},${d(100)}`, `BBB,${d(0)},`, `CCC,${d(50)},`, `AAA,${d(150)},`, `DDD,${d(0)},${d(20)}`].join('\n');
   const m = parseMembershipCsv(csv, 'test');

@@ -106,6 +106,8 @@ function headline(out: any): RunManifest['headline'] {
   // backtest: result.metrics · optimise: bestResult.metrics + deflatedSharpe · walk-forward: oos* fields
   const m = r.metrics ?? r.bestResult?.metrics ?? {};
   const pick = (...xs: unknown[]) => (xs.find((x) => typeof x === 'number') as number | undefined) ?? null;
+  const cpcvOos = out?.kind === 'cpcv' && r.pathSharpes?.length > 0 && r.chosen?.length > 0;
+  const walkOos = (out?.kind === 'walkforward' || out?.kind === 'portfolio-walkforward') && r.folds?.some((f: { oos: unknown }) => f.oos != null);
   return {
     kind: out?.kind ?? null,
     trades: pick(m.trades, r.oosTrades),
@@ -114,8 +116,10 @@ function headline(out: any): RunManifest['headline'] {
     maxDrawdown: pick(m.maxDrawdown, r.oosMaxDrawdown),
     deflatedSharpe: pick(r.deflatedSharpe),
     efficiency: pick(r.efficiency),
-    outOfSample: typeof r.oosSharpe === 'number' || r.headline ? 'yes' : 'no',
-    ...(r.headline ? { sharpe: r.headline.oosSharpeStatistic?.value ?? r.headline.oosSharpeMedian, pbo: r.headline.pbo, verdict: r.headline.verdict } : {}),
+    outOfSample: cpcvOos || walkOos ? 'yes' : 'no',
+    sampleBasis: cpcvOos ? 'CPCV path Sharpe from held-out segments. DSR and PBO use full-sample returns.'
+      : walkOos ? 'Walk-forward headline reports held-out fold metrics.' : 'No evaluated held-out segment in the headline.',
+    ...(out?.kind === 'cpcv' ? { sharpe: r.headline?.oosSharpeStatistic?.value ?? r.headline?.oosSharpeMedian ?? null, pbo: r.headline?.pbo ?? null, verdict: r.headline?.verdict ?? null } : {}),
   };
 }
 

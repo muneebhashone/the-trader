@@ -97,10 +97,10 @@ async function portfolio() {
   if (job.mode === 'portfolio') {
     const r = membership ? runPortfolioBacktestWithSurvivorship(data, strategy, { ...base, onProgress: progress }) : runPortfolioBacktest(data, strategy, { ...base, onProgress: progress });
     const audit = job.audit ? portfolioLookaheadAudit(data, strategy, base) : undefined;
-    return { kind: 'portfolio', result: { ...r, ...registration(r) }, audit, financingSources: Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, f.source])) };
+    return { kind: 'portfolio', result: { ...r, ...registration(r) }, verdict: backtestVerdict(r), audit, financingSources: Object.fromEntries(Object.entries(job.financingBySymbol ?? {}).map(([s, f]) => [s, f.source])) };
   }
-  const baseline = job.mode === 'portfolio-optimize' || job.mode === 'cpcv' ? runPortfolioBacktest(data, strategy, { ...base, params: job.preRegistered ? job.params : {}, config: { ...base.config, fast: true } }) : undefined;
-  const turnoverPrecheck = baseline ? turnoverCheck(baseline.activity, [...new Set(Object.values(data).flatMap(cs => cs.map(c => c.time)).filter(t => t >= (job.config.tradeFrom ?? 0)))].sort((a, b) => a - b).map(time => ({ time })), 'orders') : undefined;
+  const baseline = job.mode === 'portfolio-optimize' || job.mode === 'cpcv' ? runPortfolioBacktest(data, strategy, { ...base, params: job.params, config: { ...base.config, fast: true } }) : undefined;
+  const turnoverPrecheck = baseline ? turnoverCheck(baseline.activity, [...new Set(Object.values(data).flatMap(cs => cs.map(c => c.time)).filter(t => t >= (job.config.tradeFrom ?? 0)))].sort((a, b) => a - b).map(time => ({ time })), 'orders', baseline.params) : undefined;
   const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, priorTrials: job.priorTrials, priorLoadedTrials: job.priorLoadedTrials, onProgress: progress };
   if (job.mode === 'cpcv') {
     const bars = Math.max(...Object.values(data).map(c => c.length));
@@ -124,11 +124,11 @@ async function portfolio() {
   return { kind: 'portfolio-walkforward', result: walkForwardPortfolio(data, strategy, { ...opt, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored }) };
 }
 
-function turnoverCheck(trades: number, candles: { time: number }[], activity = 'trades') {
+function turnoverCheck(trades: number, candles: { time: number }[], activity: 'trades' | 'orders', params: BacktestJob['params']) {
   const years = Math.max(0, (candles.at(-1)!.time - candles[0].time) / (365.25 * 86400));
   const low = trades < 30;
-  const warning = low && !job.force ? `Untestable at this turnover: ${trades} ${activity} in ${years.toFixed(2)} years; DSR/CPCV cannot decide; lower timeframe or longer history.` : null;
-  const result = { trades, activity, years, minimumTrades: 30, flagged: !!warning, forced: !!job.force, warning };
+  const warning = low && !job.force ? `Untestable at this turnover: requested configuration made ${trades} ${activity} in ${years.toFixed(2)} years; DSR/CPCV cannot decide; lower timeframe or longer history.` : null;
+  const result = { trades, activity, years, measured: 'requested configuration', params, minimumTrades: 30, flagged: !!warning, forced: !!job.force, warning };
   if (warning) parentPort?.postMessage({ progress: { stage: 'turnover-precheck', done: 0, total: 1, message: warning } });
   return result;
 }
@@ -143,8 +143,8 @@ async function main() {
     const audit = job.audit ? lookaheadAudit(job.candles, strategy, base) : undefined;
     return { kind: 'backtest', result: { ...r, ...registration(r), signals: undefined }, verdict: backtestVerdict(r), audit };
   }
-  const baseline = job.mode === 'optimize' || job.mode === 'cpcv' ? runBacktest(job.candles, strategy, { ...base, params: job.preRegistered ? job.params : {}, config: { ...base.config, fast: true } }) : undefined;
-  const turnoverPrecheck = baseline ? turnoverCheck(baseline.metrics.trades, job.candles.slice(job.config.tradeFrom ?? 0)) : undefined;
+  const baseline = job.mode === 'optimize' || job.mode === 'cpcv' ? runBacktest(job.candles, strategy, { ...base, params: job.params, config: { ...base.config, fast: true } }) : undefined;
+  const turnoverPrecheck = baseline ? turnoverCheck(baseline.metrics.trades, job.candles.slice(job.config.tradeFrom ?? 0), 'trades', baseline.params) : undefined;
   const progress = (d: number, t: number) => parentPort?.postMessage({ progress: { done: d, total: t } });
   const opt = { ...base, space: job.space, objective: job.objective, minTrades: job.minTrades, maxDrawdown: job.maxDrawdown, maxTrials: job.maxTrials, priorTrials: job.priorTrials, priorLoadedTrials: job.priorLoadedTrials, onProgress: progress };
   if (job.mode === 'optimize') {

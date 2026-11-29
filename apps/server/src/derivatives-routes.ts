@@ -201,7 +201,9 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     const now = Date.now() / 1000;
     // Same term summary the chain returns, so ATM IV, 25Δ RR, 25Δ BF and the expected move agree.
     const term = termSummary(c.quotes, now, c.rate);
-    return { root: c.root, source: c.source, spot: c.spot, term, realized: await realizedFor(c, now), ...volSurface(c.quotes, now, undefined, c.rate) };
+    const surface = volSurface(c.quotes, now, undefined, c.rate);
+    const warnings = surface.rows.flatMap(row => (row.qualityWarnings ?? []).map(w => `${ymd(row.expiry)}: ${w}`));
+    return { root: c.root, source: c.source, spot: c.spot, term, realized: await realizedFor(c, now), ...surface, warnings };
   });
   // one crypto-derivatives line for the brief: funding, DVOL percentile, perp OI, and option OI from the Deribit chain
   const derivsCache = new Map<string, { at: number; data: unknown }>();

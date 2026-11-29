@@ -579,12 +579,12 @@ describe('trader-mcp tools', () => {
     }
   });
 
-  it('reports macro changePct as percent against the previous daily close', async () => {
+  it('reports macro price changes in percent and yield changes in basis points', async () => {
     const { f } = fakeServer({
       'GET /api/tv/macro': () => ({
         rows: [
           { key: 'SPX500', last: 100, changePct: 0.0123, ageSec: 10 },
-          { key: 'US10Y', last: 4.2, changePct: 0.012, ageSec: 10, unit: '%' },
+          { key: 'US10Y', last: 4.2, changeBps: 5, changePct: null, ageSec: 10, unit: '%' },
         ],
       }),
     });
@@ -599,8 +599,8 @@ describe('trader-mcp tools', () => {
     });
     expect(r.json.data.rows[1]).toMatchObject({
       key: 'US10Y',
-      changePct: 1.2,
-      changeUnit: 'percent',
+      changeBps: 5,
+      changeUnit: 'basis points',
       unit: '%',
       changeBasis: 'previous daily close (TradingView session)',
     });

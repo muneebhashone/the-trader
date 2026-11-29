@@ -7,14 +7,16 @@ const usd = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en
 const date = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
 
 /** One-line judgement of a single backtest, worst problem first. */
-export function backtestVerdict(r: BacktestResult): string {
+export function backtestVerdict(r: Pick<BacktestResult, 'metrics'>): string {
   const m = r.metrics;
-  if (m.trades < 30) return `Inconclusive: ${m.trades} trades is not a sample.`;
   if (m.totalReturn <= 0) return 'Loses money after costs.';
-  if (m.psr !== null && m.psr < 0.9) return `Profitable, but a ${pct(1 - m.psr, 0)} chance the true Sharpe is ≤ 0 — not distinguishable from luck yet.`;
-  if (m.totalReturn < m.holdReturn && m.maxDrawdown >= m.holdMaxDrawdown) return 'Profitable but worse than buy-and-hold on both return and drawdown.';
-  if (m.expectancyRCI && m.expectancyRCI.lo <= 0) return 'Profitable, but the 95% interval of expectancy includes zero.';
-  return 'Positive, statistically supported edge in this sample. Now run walk-forward to check it survives unseen data.';
+  const alpha = m.vsHold;
+  const relative = m.totalReturn <= m.holdReturn ? 'Beats cash, not the asset on total return.' : 'Beat buy-and-hold on total return.';
+  if (!alpha || !Number.isFinite(alpha.alphaT) || !Number.isFinite(alpha.alphaAnn)) return `${relative} Benchmark-adjusted alpha is unavailable. Edge is inconclusive.`;
+  const alphaText = `Buy-and-hold-adjusted annualized alpha ${pct(alpha.alphaAnn, 2)} (Newey–West t = ${num(alpha.alphaT, 2)}).`;
+  if (alpha.alphaAnn <= 0 || alpha.alphaT < 2) return `${relative} ${alphaText} Positive alpha is not established.`;
+  if (m.trades < 30) return `${relative} ${alphaText} Inconclusive with only ${m.trades} trades.`;
+  return `${relative} ${alphaText} There is statistically supported positive alpha in this full sample. Check whether it holds out of sample.`;
 }
 
 export function formatBacktest(r: BacktestResult): string {

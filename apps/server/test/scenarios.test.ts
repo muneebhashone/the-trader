@@ -11,6 +11,33 @@ const candles = (scale = 1) => {
 };
 
 describe('POST /api/risk/scenarios', () => {
+  it('shocks the FX base-minus-quote rates differential in bp, showing beta, R² and source', async () => {
+    const app = Fastify();
+    const bars = candles();
+    let spread = -5;
+    registerScenarioRoutes(app, {
+      acct: () => 'active',
+      broker: () => ({ account: { mode: 'live' }, positions: new Map(), summary: () => ({ equity: 10000 }) }),
+      optionLegs: () => [], optionPositions: () => [],
+      getCandles: async () => ({ candles: bars, source: 'mock' }),
+      fxRateSpread: async (base, quote, times) => {
+        expect([base, quote]).toEqual(['USD', 'JPY']);
+        return { basis: '2y-yield', sources: ['FRED DGS2', 'Japan MoF'], warnings: [],
+          levels: times.map((time, i) => ({ time, value: spread += i ? Math.sin(i) * 5 : 0 })) };
+      },
+    });
+    const response = await app.inject({ method: 'POST', url: '/api/risk/scenarios', payload: { add: [{ symbol: 'USDJPY', usd: 1000 }] } });
+    expect(response.statusCode).toBe(200);
+    const out = response.json();
+    const fx = out.scenarios.find((s: any) => s.name === '2y spread -50bp');
+    const row = fx.positions[0];
+    expect(row).toMatchObject({ rateSpreadBasis: '2y-yield', factorMoves: { 'FX-RATE-SPREAD-BP': -50 } });
+    expect(row.beta['FX-RATE-SPREAD-BP']).toBeCloseTo(0.002);
+    expect(row.r2).toBeCloseTo(1);
+    expect(row.pnl).toBeCloseTo(-100);
+    expect(out.sources).toContainEqual(expect.objectContaining({ symbol: 'USDJPY', source: 'FRED DGS2' }));
+    await app.close();
+  });
   it('prices the active book, fetches factor histories, includes provenance and reports unknown positions', async () => {
     const app = Fastify();
     const seen: string[] = [];
