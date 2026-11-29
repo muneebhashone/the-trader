@@ -5,7 +5,7 @@ import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
-import { MarketHub, type MoverKind, deribitDvolHistory, eventCalendar, macroSnapshot, movers } from '@trader/data';
+import { MarketHub, type MoverKind, deribitDvolHistory, dukascopyNewYorkCloses, eventCalendar, macroSnapshot, movers } from '@trader/data';
 import { OrderError, netOptionLegs } from '@trader/engine';
 import {
   type AccountMode,
@@ -530,7 +530,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
         riskWarnings.push(`${u}: Deribit DVOL history unavailable (${(e as Error).message}). Gap risk uses its labelled IV assumption.`);
       }
     }
-    const raw = await bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs, volIndex);
+    const raw = await bookRisk(positions, add, b.summary().equity, (s, tf, r) => hub.getCandles(s, tf, r), 500, legs, volIndex, dukascopyNewYorkCloses);
     raw.warnings.push(...riskWarnings);
     // one VaR: var95 / var99 are the backtest-recommended model's (quoted); plain historical stays as var95Hs / var99Hs
     const out = {

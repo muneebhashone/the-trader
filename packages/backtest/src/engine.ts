@@ -13,6 +13,7 @@
  */
 import { Broker, DEFAULT_SETTINGS, OrderError, sizeForRisk } from '@trader/engine';
 import { type Dividend, replaySpread, statsVsHold } from '@trader/shared';
+import { barReturn, COST_SENSITIVITY_NOTE, ExecutionCostSensitivity } from './cost-sensitivity.ts';
 import { seriesView } from './series.ts';
 import {
   type Account,
@@ -205,7 +206,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   const broker = new Broker(
     { account },
     {
-      costMultiplier: cfg.costMultiplier,
+      costMultiplier: 1,
       replayBooks: opts.config?.publicBooks,
       instrument: () => inst,
       rng: () => 0.5,
@@ -215,6 +216,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     },
   );
   const usdPerQuote = () => broker.usdPerQuote(inst);
+  const executionCosts = new ExecutionCostSensitivity(cfg.costMultiplier);
 
   // ---- bookkeeping
   let bar = 0; // bar currently being walked / just closed
@@ -240,6 +242,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   let fundingNetUsd = 0;
   let peakAbsoluteCumulativeFundingUsd = 0;
   broker.on((e) => {
+    if (e.type === 'fill') executionCosts.record(e.fill, usdPerQuote(), broker.positions.get(e.fill.symbol));
     if (inst.perp && e.type === 'balance' && e.reason === 'funding') {
       fundingNetUsd += e.amount;
       peakAbsoluteCumulativeFundingUsd = Math.max(peakAbsoluteCumulativeFundingUsd, Math.abs(fundingNetUsd));
@@ -664,7 +667,9 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
       if (p && exposureTarget?.tradeId === p.tradeId && expo !== 0) {
         maxExposureToTarget = Math.max(maxExposureToTarget ?? 0, Math.abs(expo) / exposureTarget.ratio);
       }
-      equity.push({ time: c.time, equity: s.equity, hold: cfg.balance * (c.close / holdBase) * holdFactor * holdFundingFactor, exposure: expo });
+      const point = { time: c.time, equity: s.equity, hold: cfg.balance * (c.close / holdBase) * holdFactor * holdFundingFactor, exposure: expo };
+      executionCosts.mark(point);
+      equity.push(point);
     }
   }
   bar = n - 1;
@@ -687,7 +692,7 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
       } catch {
         broker.flatten('replay_end');
       }
-      if (equity.length) equity[equity.length - 1].equity = broker.summary().equity;
+      if (equity.length) executionCosts.mark(equity[equity.length - 1], broker.summary().equity);
     }
   }
 
@@ -715,7 +720,10 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     ? 'No volume in this data: sizes outside the measured public depth ladder use the last measured impact as a floor.'
     : 'No volume in this data: market impact could not be modelled (fills assume unlimited liquidity).');
 
-  const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast);
+  const reference = cfg.costMultiplier === 1 ? undefined : computeMetrics(equity.map(e => ({ ...e, equity: e.referenceEquity ?? e.equity, referenceEquity: undefined })), closed, cfg.balance, tfSec, rejected, true);
+  executionCosts.trades(closed);
+  if (cfg.costMultiplier !== 1) warnings.push(COST_SENSITIVITY_NOTE);
+  const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast, reference);
   metrics.positionSizing = {
     method: 'entry-orders', defaultStopRiskFraction: cfg.risk, filledEntries,
     stopRiskFractionRange: sizingRanges.stopRisk, notionalFractionRange: sizingRanges.notional,
@@ -750,27 +758,29 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   };
 }
 
-export function computeMetrics(equity: EquityPoint[], trades: BacktestTrade[], balance: number, tfSec: number, rejected = 0, fast = false): BacktestMetrics {
+export function computeMetrics(equity: EquityPoint[], trades: BacktestTrade[], balance: number, tfSec: number, rejected = 0, fast = false, costReference?: BacktestMetrics): BacktestMetrics {
   const eq = equity.map((e) => e.equity);
   const hold = equity.map((e) => e.hold);
-  const rets: number[] = [];
+  const rets = equity.map((point, i) => barReturn(point, equity[i - 1], balance));
   const holdRets: number[] = [];
   for (let i = 1; i < eq.length; i++) {
-    rets.push(eq[i - 1] > 0 ? eq[i] / eq[i - 1] - 1 : 0);
     holdRets.push(hold[i - 1] > 0 ? hold[i] / hold[i - 1] - 1 : 0);
   }
   const span = equity.length > 1 ? equity[equity.length - 1].time - equity[0].time : tfSec;
   const years = Math.max(span / (365.25 * 86400), tfSec / (365.25 * 86400));
   // bars per year from the data itself, so session gaps (weekends, exchange hours) are handled
   const barsPerYear = equity.length > 1 ? (equity.length - 1) / years : 365.25 * (86400 / tfSec);
-  const start = eq[0] ?? balance;
+  const start = balance;
   const end = eq[eq.length - 1] ?? balance;
   const totalReturn = start > 0 ? end / start - 1 : 0;
   const cagr = start > 0 && end > 0 ? (end / start) ** (1 / years) - 1 : -1;
-  const m = moments(rets);
-  const sr = m.std > 0 ? m.mean / m.std : 0;
-  const mdd = maxDrawdownPct(eq);
-  let peak = -Infinity;
+  const net = rets.map(r => r.net);
+  const m = moments(net);
+  const reference = moments(rets.map(r => r.reference));
+  const conventional = moments(rets.map(r => r.compounded));
+  const sr = reference.std > 0 ? m.mean / reference.std : 0;
+  const mdd = maxDrawdownPct([start, ...eq]);
+  let peak = start;
   let under = 0;
   let longest = 0;
   for (const e of eq) {
@@ -802,9 +812,16 @@ export function computeMetrics(equity: EquityPoint[], trades: BacktestTrade[], b
     endEquity: end,
     totalReturn,
     cagr,
-    annVol: m.std * Math.sqrt(barsPerYear),
+    annVol: conventional.std * Math.sqrt(barsPerYear),
     sharpe: sr * Math.sqrt(barsPerYear),
-    sortino: sortino(rets) * Math.sqrt(barsPerYear),
+    ...(costReference ? { executionSensitivity: {
+      reference: { sharpe: costReference.sharpe, sortino: costReference.sortino, totalReturn: costReference.totalReturn,
+        calmar: costReference.calmar, expectancyR: costReference.expectancyR, expectancyUsd: costReference.expectancyUsd,
+        profitFactor: costReference.profitFactor, maxDrawdown: costReference.maxDrawdown },
+      conventionalSharpe: conventional.std > 0 ? conventional.mean / conventional.std * Math.sqrt(barsPerYear) : 0,
+      label: COST_SENSITIVITY_NOTE,
+    } } : {}),
+    sortino: sortino(rets.map(r => r.compounded)) * Math.sqrt(barsPerYear),
     calmar: mdd > 0 ? cagr / mdd : null,
     maxDrawdown: mdd,
     maxDrawdownBars: longest,
@@ -822,7 +839,7 @@ export function computeMetrics(equity: EquityPoint[], trades: BacktestTrade[], b
     fees: trades.reduce((a, t) => a + t.fees, 0),
     financing: trades.reduce((a, t) => a + t.swap, 0),
     longestLossStreak: maxLs,
-    psr: probabilisticSharpe(sr, 0, m.n, m.skew, m.kurt),
+    psr: probabilisticSharpe(conventional.std > 0 ? conventional.mean / conventional.std : 0, 0, conventional.n, conventional.skew, conventional.kurt),
     holdReturn: hold.length ? hold[hold.length - 1] / hold[0] - 1 : 0,
     holdMaxDrawdown: maxDrawdownPct(hold),
     holdSharpe: sharpe(holdRets) * Math.sqrt(barsPerYear),

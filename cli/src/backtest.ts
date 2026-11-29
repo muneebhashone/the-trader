@@ -70,7 +70,7 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
                                 blocks is a test set, the train-best config is scored on it, and the pieces make
                                 k/N·C(N,k) full out-of-sample paths. Plus PBO (how often the in-sample winner is below
                                 median out of sample), Deflated Sharpe vs the trials ledger, MinBTL and Hansen's SPA,
-                                and one verdict: likely-real | inconclusive | likely-overfit.`;
+                                and one verdict: likely-real | inconclusive | likely-overfit | no-edge.`;
 
 type Flags = Record<string, string | boolean>;
 
@@ -373,7 +373,7 @@ export function formatCpcv(r: CpcvResult): string {
     `  Run-only DSR       ${pct(h.deflation.runOnly.value)} (${h.deflation.runOnly.rawTrials} raw, ${h.deflation.runOnly.effectiveTrials ?? 'n/a'} effective), sensitivity only`,
     r.minBtl ? `  MinBTL             ${r.minBtl.years.toFixed(1)} years needed for ${r.minBtl.effectiveTrials} effective trials (${r.effectiveConfigs.toFixed(1)} independent of ${r.configs} configs), ${r.minBtl.haveYears.toFixed(1)} available ${r.minBtl.ok ? '✓' : '✗'}` : '  MinBTL             n/a (best Sharpe ≤ 0)',
     r.spa ? `  Hansen SPA         p = ${r.spa.pValue.toFixed(3)} (bounds ${r.spa.pLower.toFixed(3)}…${r.spa.pUpper.toFixed(3)}) for "some config beats cash"` : '',
-    r.vsHold ? `  vs buy & hold      hold Sharpe ${r.vsHold.holdSharpe.toFixed(2)}   best β ${r.vsHold.beta.toFixed(2)}${r.vsHold.alphaSpaPValue !== null ? `   SPA on alpha p = ${r.vsHold.alphaSpaPValue.toFixed(3)}` : ''}   ${r.vsHold.beats ? 'significant alpha ✓' : 'no significant alpha ✗'}` : '',
+    r.vsHold ? `  vs buy & hold      hold Sharpe ${r.vsHold.holdSharpe.toFixed(2)}   best β ${r.vsHold.beta.toFixed(2)}${r.vsHold.adjustedPValue !== null ? `   search-adjusted alpha SPA p = ${r.vsHold.adjustedPValue.toFixed(3)}` : ''}   ${r.vsHold.beats ? 'OOS and alpha hurdles cleared' : 'OOS and alpha hurdles not both cleared'}` : '',
     `  Most chosen        ${r.chosen.slice(0, 3).map((c) => `${JSON.stringify(c.params)} ×${c.times}`).join('  ')}`,
     '',
     `VERDICT: ${h.verdict.toUpperCase()}`,

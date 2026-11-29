@@ -147,7 +147,7 @@ describe('Pro Day acceptance (mocked feeds)', () => {
     const r = await call('POST', '/api/backtest', { mode: 'cpcv', strategy: 'donchian-breakout', symbol: 'BTCUSDT', tf: '1d', from: Date.parse('2019-01-01') / 1000, groups: 6, testGroups: 2, maxTrials: 12, folds: 6, anchored: true });
     expect(r.status).toBe(200);
     const res = r.json.result?.cpcv ?? r.json.result ?? r.json;
-    expect(['likely-real', 'inconclusive', 'likely-overfit']).toContain(res.headline.verdict);
+    expect(['likely-real', 'inconclusive', 'likely-overfit', 'no-edge']).toContain(res.headline.verdict);
     expect(res.pathSharpes.length).toBeGreaterThanOrEqual(6);
     expect(res.walkForward).toHaveProperty('oosSharpe');
     expect(res.walkForward).toHaveProperty('efficiency');

@@ -10,6 +10,7 @@
  */
 import { LOADED_TRIALS_NOTE, type TrialStats, emptyStats, mergeStats, statsOf, statsVariance } from './trials.ts';
 import { type Candle, deflatedSharpe, expectedMaxSharpe, moments, quantile, seededRng } from '@trader/shared';
+import { barReturn } from './cost-sensitivity.ts';
 import { defaultParams, runBacktest, type RunOptions, warmupBars } from './engine.ts';
 import { type PortfolioOptions, type PortfolioResult, type PortfolioStrategy, runPortfolioBacktest } from './portfolio.ts';
 import type { BacktestMetrics, BacktestResult, EquityPoint, ParamSpec, Params, Strategy } from './types.ts';
@@ -30,7 +31,7 @@ export type Objective = 'sharpe' | 'sortino' | 'return' | 'calmar' | 'expectancy
 
 export const OBJECTIVES: Objective[] = ['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor'];
 
-export function score(m: BacktestMetrics, objective: Objective): number {
+export function score(m: Pick<BacktestMetrics, 'sharpe' | 'sortino' | 'totalReturn' | 'calmar' | 'expectancyR' | 'expectancyUsd' | 'profitFactor'>, objective: Objective): number {
   switch (objective) {
     case 'sharpe':
       return m.sharpe;
@@ -163,7 +164,8 @@ export function assessRequested(params: Params, result: { metrics: BacktestMetri
   const reasons = [];
   const borderlineActivity = count < rule.minTrades && count >= rule.borderlineMinimum && count > 0;
   if (count < rule.minTrades && !borderlineActivity) reasons.push(`${count} ${rule.activity} < ${rule.minTrades} required`);
-  if (rule.maxDrawdown !== null && result.metrics.maxDrawdown > rule.maxDrawdown) reasons.push(`max drawdown ${(result.metrics.maxDrawdown * 100).toFixed(2)}% > ${(rule.maxDrawdown * 100).toFixed(2)}% allowed`);
+  const selectionDrawdown = result.metrics.executionSensitivity?.reference.maxDrawdown ?? result.metrics.maxDrawdown;
+  if (rule.maxDrawdown !== null && selectionDrawdown > rule.maxDrawdown) reasons.push(`reference max drawdown ${(selectionDrawdown * 100).toFixed(2)}% > ${(rule.maxDrawdown * 100).toFixed(2)}% allowed`);
   const reason = reasons.join('; ') || null;
   return { label: reason ? `requested config (ineligible: ${reason})` : borderlineActivity ? `requested config (borderline activity: ${count} of ${rule.minTrades})` : 'requested config (eligible)', params, eligible: !reason, borderlineActivity, reason, metrics: result.metrics, activity: count };
 }
@@ -247,14 +249,15 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
       return;
     }
     const m = r.metrics;
+    const rank = m.executionSensitivity?.reference ?? m;
     const borderlineActivity = sameRequested(p) && requestedConfig.borderlineActivity;
-    const valid = ((r.activity ?? m.trades) >= minTrades || borderlineActivity) && (opts.maxDrawdown === undefined || m.maxDrawdown <= opts.maxDrawdown);
-    const s = score(m, objective);
+    const valid = ((r.activity ?? m.trades) >= minTrades || borderlineActivity) && (opts.maxDrawdown === undefined || rank.maxDrawdown <= opts.maxDrawdown);
+    const s = score(rank, objective);
     trials.push({
       params: p,
       score: Number.isFinite(s) ? s : 1e9,
       sharpe: m.sharpe,
-      srBar: m.barsPerYear > 0 ? m.sharpe / Math.sqrt(m.barsPerYear) : 0,
+      srBar: m.barsPerYear > 0 ? rank.sharpe / Math.sqrt(m.barsPerYear) : 0,
       totalReturn: m.totalReturn,
       maxDrawdown: m.maxDrawdown,
       trades: m.trades,
@@ -275,7 +278,7 @@ function search<R extends Scored>(run: (p: Params, fast: boolean) => R, opts: Se
   let inheritedOnlyDeflatedSharpe: OptimizeResult<R>['inheritedOnlyDeflatedSharpe'] = null;
   const active = trials.filter((t) => t.trades > 0 && Number.isFinite(t.srBar));
   const separateRequested = requestedExtra && !sets.some(sameRequested);
-  const requestedSr = requestedResult && requestedResult.metrics.barsPerYear > 0 ? requestedResult.metrics.sharpe / Math.sqrt(requestedResult.metrics.barsPerYear) : null;
+  const requestedSr = requestedResult && requestedResult.metrics.barsPerYear > 0 ? (requestedResult.metrics.executionSensitivity?.reference.sharpe ?? requestedResult.metrics.sharpe) / Math.sqrt(requestedResult.metrics.barsPerYear) : null;
   const evaluated = best ? trials.filter(t => Number.isFinite(t.srBar)).map(t => ({ params: { ...opts.strategyDefaults, ...t.params }, srBar: t.srBar })) : [];
   if (best && separateRequested && requestedSr !== null) evaluated.push({ params: opts.requestedParams, srBar: requestedSr });
   const trialStats = statsOf(evaluated.map(t => t.srBar));
@@ -445,6 +448,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { bootstrapOos?: boolea
   const stitched: { time: number; equity: number }[] = [];
   let mult = 1;
   const oosRets: number[] = [];
+  const referenceRets: number[] = [];
   const oosBlocks: number[][] = [];
   let oosTrades = 0;
   let trialStats = emptyStats();
@@ -482,12 +486,11 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { bootstrapOos?: boolea
       const e = r.equity;
       const block: number[] = [];
       for (let k = 0; k < e.length; k++) {
-        const ret = k === 0 || e[k - 1].equity <= 0 ? 0 : e[k].equity / e[k - 1].equity - 1;
-        if (k > 0) {
-          oosRets.push(ret);
-          if (opts.bootstrapOos) block.push(ret);
-        }
-        mult *= 1 + ret;
+        const ret = barReturn(e[k], e[k - 1], r.metrics.startEquity);
+        oosRets.push(ret.net);
+        referenceRets.push(ret.reference);
+        if (opts.bootstrapOos) block.push(ret.compounded);
+        mult *= Math.max(0, 1 + ret.compounded);
         stitched.push({ time: e[k].time, equity: mult });
       }
       if (block.length) oosBlocks.push(block);
@@ -520,7 +523,7 @@ function walk<R extends Scored>(a: WalkAdapter<R>, opts: { bootstrapOos?: boolea
     equity: stitched,
     oosReturn: mult - 1,
     oosCagr,
-    oosSharpe: m.std > 0 ? (m.mean / m.std) * Math.sqrt(bpy) : 0,
+    oosSharpe: moments(referenceRets).std > 0 ? (m.mean / moments(referenceRets).std) * Math.sqrt(bpy) : 0,
     oosMaxDrawdown: mdd,
     oosTrades,
     trialStats,

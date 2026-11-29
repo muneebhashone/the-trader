@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Candle, type OptionRiskLeg, legValue, portfolioRisk, seededRng, normInv } from '../src/index.ts';
+import { bookRisk, type Candle, type OptionRiskLeg, legValue, portfolioRisk, seededRng, normInv } from '../src/index.ts';
 
 const DAY = 86400;
 function series(rets: number[]): Candle[] {
@@ -15,6 +15,22 @@ function series(rets: number[]): Candle[] {
 describe('portfolio risk', () => {
   const rng = seededRng(5);
   const r = Array.from({ length: 400 }, () => 0.02 * normInv(Math.max(1e-6, rng())));
+
+  it('replaces asynchronous FX correlations and USD betas without changing historical VaR', async () => {
+    const daily = { UUP: series(r), EURUSD: series(r.map((_, i) => r[(i + 1) % r.length])) };
+    const extra = [{ symbol: 'EURUSD', exposureUsd: 1000 }, { symbol: 'UUP', exposureUsd: 1000 }];
+    const fetch = async (s: string) => ({ candles: daily[s as keyof typeof daily], source: 'daily' });
+    const baseline = portfolioRisk(extra, daily, 10000);
+    const risk = await bookRisk([], extra, 10000, fetch, 500, [], {}, async () => ({
+      candles: series(r.map(x => -x)), source: 'aligned mock', venue: 'dukascopy',
+    }));
+    expect(risk.var95).toBe(baseline.var95);
+    expect(risk.correlations[0]).toMatchObject({ rho: expect.closeTo(-1), observations: 400, dollarFit: { beta: expect.closeTo(-1), r2: expect.closeTo(1) } });
+    expect(risk.sources).toContainEqual(expect.objectContaining({ symbol: 'EURUSD', venue: 'dukascopy' }));
+    const fail = await bookRisk([], extra, 10000, fetch, 500, [], {}, async () => { throw new Error('clock data down'); });
+    expect(fail.correlations).toEqual([]);
+    expect(fail.warnings.join(' ')).toContain('clock data down');
+  });
 
   it('a perfect hedge has no tail risk; a doubled bet has twice the VaR and no diversification', () => {
     const h = { A: series(r), B: series(r) };
