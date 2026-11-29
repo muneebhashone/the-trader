@@ -766,6 +766,10 @@ export interface PayoffResult {
    * `valuePerUnit` is each leg's model price per share or coin, before the contract multiplier, in leg order.
    */
   greeks: { delta: number; gamma: number; vega: number; theta: number; value: number; pnl: number; valuePerUnit: number[] };
+  /** delta and gamma per 1% move in the underlying */
+  per1pct: { deltaUsd: number; gammaDelta: number; gammaUsd: number; note: string };
+  /** the payoff at S = 0 and at 3× spot, beyond the grid */
+  ends: { atZero: { price: number; atExpiry: number | null; atDate: number | null }; atTripleSpot: { price: number; atExpiry: number | null; atDate: number | null }; note: string };
   breakevens: number[];
   maxProfit: number | null;
   maxLoss: number | null;
@@ -849,7 +853,29 @@ export function payoff(legs: Leg[], o: PayoffOptions): PayoffResult {
     greeks.pnl += u * (g.price - l.price);
     greeks.valuePerUnit.push(g.price);
   }
-  return { points, greeks, breakevens, maxProfit: maxProfit === null ? null : maxProfit, maxLoss: maxLoss === null ? null : maxLoss, netPremium, expiry };
+  // the same numbers per 1% move in the underlying, the way a desk reads them
+  const onePct = o.spot * 0.01;
+  const per1pct = {
+    deltaUsd: greeks.delta * onePct,
+    gammaDelta: greeks.gamma * onePct,
+    gammaUsd: 0.5 * greeks.gamma * onePct * onePct,
+    note: 'deltaUsd: P&L of a +1% move from delta; gammaDelta: change in delta (units) per 1% move; gammaUsd: convexity P&L of a 1% move either way (½·Γ·(1%·S)²)',
+  };
+  // the ends the grid does not reach: the underlying at zero (where a short put's max loss sits) and at 3× spot
+  // a model can refuse a price near zero (an American tree with cash dividends larger than S): null, not a throw
+  const safe = (S: number, t: number) => {
+    try {
+      return total(S, t);
+    } catch {
+      return null;
+    }
+  };
+  const ends = {
+    atZero: { price: 0, atExpiry: safe(1e-6, tExp), atDate: safe(1e-6, at) },
+    atTripleSpot: { price: 3 * o.spot, atExpiry: safe(3 * o.spot, tExp), atDate: safe(3 * o.spot, at) },
+    note: `the curve covers ${((1 - range) * 100).toFixed(0)}%–${((1 + range) * 100).toFixed(0)}% of spot; maxLoss and maxProfit are over all prices from 0 up`,
+  };
+  return { points, greeks, per1pct, ends, breakevens, maxProfit: maxProfit === null ? null : maxProfit, maxLoss: maxLoss === null ? null : maxLoss, netPremium, expiry };
 }
 
 /**

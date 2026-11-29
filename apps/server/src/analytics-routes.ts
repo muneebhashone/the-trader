@@ -3,6 +3,7 @@
  */
 import { parseOptionAdds } from '@trader/shared';
 import { deribitDvolHistory } from '@trader/data';
+import { netOptionLegs } from '@trader/engine';
 import { factorAttribution, resolveInstrument } from '@trader/shared';
 import * as repo from './repo.ts';
 import { type CandleFetch, accountBenchmark, accountLevels, accountTax, accountTca, loadFactorData, positionsStress } from './analytics.ts';
@@ -37,7 +38,14 @@ export function registerAnalyticsRoutes(app: any, d: Deps) {
 
   app.get('/api/benchmark', async (req: any) => {
     const { accountId, trades } = tradesOf(req.query);
-    return { benchmark: await accountBenchmark(trades, d.broker(accountId).account.startingBalance, fetch, req.query.benchmark ? resolveInstrument(String(req.query.benchmark)).symbol : undefined) };
+    const benchmark = await accountBenchmark(trades, d.broker(accountId).account.startingBalance, fetch, req.query.benchmark ? resolveInstrument(String(req.query.benchmark)).symbol : undefined);
+    if (benchmark) return { benchmark };
+    const closed = trades.filter((t: any) => t.status === 'closed').length;
+    return {
+      benchmark: null,
+      reason: `needs closed linear trades on at least 3 different days in this run to build a daily equity curve; this run has ${trades.length} trade(s), ${closed} closed${trades.length ? '' : ' (option packages are journalled separately and are not benchmarked here; open legs are marked, not closed)'}`,
+      see: 'journal_trades for option packages; risk_book for the book as it stands',
+    };
   });
 
   app.get('/api/attribution', async (req: any) => {
@@ -61,7 +69,7 @@ export function registerAnalyticsRoutes(app: any, d: Deps) {
       .map((x) => ({ symbol: x.split(':')[0], exposureUsd: Number(x.split(':')[1]) }))
       .filter((x) => x.symbol && Number.isFinite(x.exposureUsd));
     const proposed = (await d.proposedOptionLegs?.(accountId, parseOptionAdds(req.query.addOptions))) ?? { legs: [], unpriced: [] };
-    const legs = [...(d.optionLegs?.(accountId) ?? []), ...proposed.legs];
+    const legs = netOptionLegs(d.optionLegs?.(accountId) ?? [], proposed.legs).legs;
     // crypto option IVs follow Deribit DVOL through the crises it covers (2021 on); free and public
     const volIndex: Record<string, Map<number, number>> = {};
     const now = Math.floor(Date.now() / 1000);

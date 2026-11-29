@@ -164,9 +164,10 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
       return a && b ? a / b : null;
     });
     const coShocked = ratio.filter((x) => x !== null).length;
-    const pnl = r.map((x, k) => ls.reduce((acc, l) => acc + legPnl(l, x, ratio[k] !== null ? l.sigma * (ratio[k]! - 1) : 0, dts[k]), 0));
+    const legPnls = ls.map((l) => r.map((x, k) => legPnl(l, x, ratio[k] !== null ? l.sigma * (ratio[k]! - 1) : 0, dts[k])));
+    const pnl = r.map((_, k) => legPnls.reduce((acc, lp) => acc + lp[k], 0));
     const theta = ls.reduce((acc, l) => acc + legPnl(l, 0, 0, 1 / 365), 0);
-    return { u, ls, S, delta, gamma, value, theta, pnl, deltaPnl: r.map((x) => delta * S * x), r, coShocked };
+    return { u, ls, S, delta, gamma, value, theta, pnl, legPnls, deltaPnl: r.map((x) => delta * S * x), r, coShocked };
   });
   for (const g of groups) {
     const grossUsd = g.ls.reduce((a, l) => a + Math.abs(legDelta(l)) * l.S, 0);
@@ -241,6 +242,16 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
         standaloneVar95: tailVar(g.pnl, 0.95),
         standaloneVar95DeltaOnly: tailVar(g.deltaPnl, 0.95),
         worst: g.pnl.length ? Math.min(...g.pnl) : 0,
+        // each leg's share of the book's ES 97.5 (same tail days as the positions; the legs of all rows sum to 1)
+        // and its own P&L averaged over those days: the leg to cut first is the most negative
+        legsTail: g.ls
+          .map((l, i) => ({
+            symbol: l.symbol,
+            units: l.units,
+            esContribution: tailIdx.length && es975 !== 0 ? -tailIdx.reduce((a, k) => a + g.legPnls[i][k], 0) / tailIdx.length / es975 : 0,
+            tailPnlUsd: tailIdx.length ? tailIdx.reduce((a, k) => a + g.legPnls[i][k], 0) / tailIdx.length : 0,
+          }))
+          .sort((a, b) => b.esContribution - a.esContribution),
       })),
       var95DeltaOnly: tailVar(deltaBook, 0.95),
       var99DeltaOnly,
