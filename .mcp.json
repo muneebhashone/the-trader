@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "trader": {
+      "command": "node",
+      "args": ["--disable-warning=ExperimentalWarning", "--import", "tsx", "apps/mcp/src/main.ts"]
+    }
+  }
+}

@@ -18,6 +18,8 @@ import {
   formatWalkForward,
   gridFromSpecs,
   loadHistory,
+  loadCsv,
+  loadStrategyAssets,
   lookaheadAudit,
   optimize,
   runBacktest,
@@ -27,7 +29,7 @@ import {
 } from '@trader/backtest';
 import { dividendsFor, historicalFinancing } from '@trader/data';
 import { type Candle, resolveInstrument, tfSeconds } from '@trader/shared';
-import { conversionSeries, tradedInstrument } from '@trader/backtest';
+import { type CpcvResult, conversionSeries, cpcv, tradedInstrument } from '@trader/backtest';
 const asTraded = (s: string, flags: Flags) => tradedInstrument(s, { perp: !!flags.perp });
 import { STRATEGY_DIR } from '../../apps/server/src/paths.ts';
 import * as repo from '../../apps/server/src/repo.ts';
@@ -43,7 +45,8 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
   backtest <STRATEGY> <SYMBOL> <tf> [--from DATE] [--to DATE] [--limit N] [--set k=v,k=v]
            [--risk 0.01] [--balance 10000] [--leverage L] [--spread X] [--slippage off|realistic|harsh]
            [--fill next_open|close] [--limit-fill through|touch] [--magnify 5m] [--no-financing] [--no-impact] [--no-dividends] [--perp] [--calibrated]
-           [--ticks [DAYS]] [--queue F|off] [--trades N] [--audit] [--csv file]
+           [--ticks [DAYS]] [--queue F|off] [--trades N] [--audit] [--csv file] [--data file.csv]
+  backtest <STRATEGY> <tf> --symbol SYMBOL --data file.csv  (alternative for user data)
                                 Full report: return, CAGR, Sharpe/Sortino/Calmar, drawdown, PSR, bootstrap CI of
                                 expectancy, Monte Carlo of drawdown and ruin, buy-and-hold benchmark, warnings.
                                 --magnify walks each bar with real lower-timeframe bars (resolves stop-vs-target).
@@ -56,12 +59,18 @@ Backtesting (every fill goes through the same broker as the paper account: sprea
                                 FRED policy-rate carry (FX), Fed-funds-linked margin rates (stocks).
                                 Market impact: √(size ÷ 20-day ADV) × daily vol on stocks/crypto (--no-impact).
   optimize <STRATEGY> <SYMBOL> <tf> [--only a,b] [--grid "fast=5:50:5,slow=50|100|200"] [--objective sharpe]
-           [--min-trades 30] [--max-dd 0.3] [--max-trials 2000] [--top 10]   (+ backtest flags)
+           [--min-trades N] [--max-dd 0.3] [--max-trials 2000] [--top 10]   (+ backtest flags)
                                 Grid search with a Deflated Sharpe (luck-adjusted for the number of tries) and a
                                 plateau score (do neighbouring settings also work, or is it a lone spike?).
                                 Objectives: ${OBJECTIVES.join(', ')}.
   walkforward <STRATEGY> <SYMBOL> <tf> [--folds 5] [--oos 0.25] [--anchored]   (+ optimize flags)
-                                Optimise on each window, trade the next unseen one, stitch only unseen results.`;
+                                Optimise on each window, trade the next unseen one, stitch only unseen results.
+  cpcv <STRATEGY> <SYMBOL> <tf> [--groups 6] [--test 2] [--purge 20] [--embargo 0.01] [--max-trials 200]   (+ optimize flags)
+                                The headline edge test. Combinatorial purged cross-validation: every choice of k of N
+                                blocks is a test set, the train-best config is scored on it, and the pieces make
+                                k/N·C(N,k) full out-of-sample paths. Plus PBO (how often the in-sample winner is below
+                                median out of sample), Deflated Sharpe vs the trials ledger, MinBTL and Hansen's SPA,
+                                and one verdict: likely-real | inconclusive | likely-overfit.`;
 
 type Flags = Record<string, string | boolean>;
 
@@ -73,20 +82,28 @@ function num(flags: Flags, k: string): number | undefined {
   return n;
 }
 
-function parseSet(s: string | boolean | undefined): Record<string, number> {
+function parseValue(v: string): number | string | boolean {
+  const value = v.trim();
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  if (value !== '' && Number.isFinite(Number(value))) return Number(value);
+  return value;
+}
+
+function parseSet(s: string | boolean | undefined): Record<string, number | string | boolean> {
   if (!s || s === true) return {};
-  const out: Record<string, number> = {};
+  const out: Record<string, number | string | boolean> = {};
   for (const part of s.split(',')) {
     const [k, v] = part.split('=');
-    if (!k || v === undefined || !Number.isFinite(Number(v))) throw new Error(`bad --set "${part}" (use name=value)`);
-    out[k.trim()] = Number(v);
+    if (!k || v === undefined || !v.trim()) throw new Error(`bad --set "${part}" (use name=value)`);
+    out[k.trim()] = parseValue(v);
   }
   return out;
 }
 
 /** "fast=5:50:5,slow=50|100|200" → { fast: [5,10,…,50], slow: [50,100,200] } */
-function parseGrid(s: string): Record<string, number[]> {
-  const out: Record<string, number[]> = {};
+function parseGrid(s: string): SearchSpace {
+  const out: SearchSpace = {};
   for (const part of s.split(',')) {
     const [k, spec] = part.split('=');
     if (!k || !spec) throw new Error(`bad --grid "${part}"`);
@@ -96,7 +113,7 @@ function parseGrid(s: string): Record<string, number[]> {
       const vals: number[] = [];
       for (let v = a; v <= b + step / 1e6; v += step) vals.push(Number(v.toFixed(10)));
       out[k.trim()] = vals;
-    } else out[k.trim()] = spec.split('|').map(Number);
+    } else out[k.trim()] = spec.split('|').map(parseValue);
   }
   return out;
 }
@@ -107,6 +124,13 @@ function parseTime(s: string | boolean | undefined): number | undefined {
   const t = Date.parse(s);
   if (Number.isNaN(t)) throw new Error(`bad date: ${s}`);
   return Math.floor(t / 1000);
+}
+
+function strategyArgs(pos: string[], flags: Flags): [string | undefined, string | undefined, string] {
+  const [name, second, third] = pos;
+  if (flags.symbol === true) throw new Error('--symbol requires a catalog symbol');
+  if (typeof flags.symbol === 'string') return [name, flags.symbol, third ?? second ?? '1d'];
+  return [name, second, third ?? '1d'];
 }
 
 function queueOf(flags: Flags): number | false | undefined {
@@ -134,6 +158,7 @@ function configFrom(flags: Flags): BacktestConfig {
     impact: !flags['no-impact'],
     // costs fitted from real broker fills (`trader calibrate --apply`)
     calibration: flags.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined,
+    calibrationEvidence: flags.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined,
   };
 }
 
@@ -154,8 +179,12 @@ async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Fla
   const from = parseTime(flags.from);
   const to = parseTime(flags.to);
   const limit = num(flags, 'limit') ?? (from === undefined ? 5000 : undefined);
-  const { candles, sources } = await loadHistory(fetch, symbol, tf, { from, to, limit });
-  if (candles.length < 50) throw new Error(`only ${candles.length} ${tf} bars of ${symbol} available — try a longer range or a higher timeframe`);
+  if (flags.data === true) throw new Error('--data requires a CSV file path');
+  const own = typeof flags.data === 'string' ? loadCsv(flags.data, tf) : undefined;
+  const loaded = own ? { candles: own.candles.filter(c => (from === undefined || c.time >= from) && (to === undefined || c.time <= to)), sources: [own.source] } : await loadHistory(fetch, symbol, tf, { from, to, limit });
+  const { candles, sources } = loaded;
+  const warnings = own?.warnings ?? [];
+  if (candles.length < (own ? 2 : 50)) throw new Error(`only ${candles.length} ${tf} bars of ${symbol} available — try a longer range or a higher timeframe`);
   let magnifier: Candle[] | undefined;
   if (flags.magnify && flags.magnify !== true) {
     const mtf = String(flags.magnify);
@@ -177,7 +206,7 @@ async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Fla
     process.stderr.write(`tick replay: ${r.tape.length.toLocaleString()} print steps over ${r.days.length} day(s)\n`);
     ticks = r.tape;
   }
-  return { candles, sources, magnifier, ticks };
+  return { candles, sources, magnifier, ticks, warnings };
 }
 
 function writeCsv(file: string, r: BacktestResult) {
@@ -207,22 +236,24 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
     }
 
     case 'backtest': {
-      const [name, symbol, tf = '1d'] = pos;
+      const [name, symbol, tf] = strategyArgs(pos, flags);
       if (!name || !symbol) throw new Error('usage: backtest <STRATEGY> <SYMBOL> <tf>  (see `strategies`)');
       const strategy = await findStrategy(name, STRATEGY_DIR);
-      const { candles, sources, magnifier, ticks } = await data(fetch(), symbol, tf, flags);
+      const { candles, sources, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
       const inst = resolveInstrument(symbol);
       const params = parseSet(flags.set);
       const unknown = Object.keys(params).filter((k) => !(k in strategy.params));
       if (unknown.length) throw new Error(`unknown parameter(s) ${unknown.join(', ')} for ${strategy.name}`);
       const fin = await financingFor(fetch(), symbol, candles, flags);
-      const opts = { symbol: inst.symbol, tf, params, inst: fin.inst, financing: fin.financing, fx: fin.fx, dividends: fin.dividends, config: { ...configFrom(flags), magnifier, ticks, queueFactor: queueOf(flags) } };
+      const assets = await loadStrategyAssets(fetch(), strategy, tf, candles);
+      const opts = { symbol: inst.symbol, tf, params, inst: fin.inst, financing: fin.financing, fx: fin.fx, assets, dividends: fin.dividends, config: { ...configFrom(flags), magnifier, ticks, queueFactor: queueOf(flags) } };
       const r = runBacktest(candles, strategy, opts);
+      r.warnings.push(...warnings);
       const audit = flags.audit ? lookaheadAudit(candles, strategy, opts) : undefined;
       if (flags.csv && flags.csv !== true) writeCsv(String(flags.csv), r);
       const showTrades = num(flags, 'trades') ?? 0;
       return (
-        out({ ...r, sources, audit, equity: flags.full ? r.equity : undefined, signals: undefined }, () => {
+        out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, audit, equity: flags.full ? r.equity : undefined, signals: undefined }, () => {
           console.log(formatBacktest(r));
           console.log(`  data: ${sources.join(', ')}${fin.financing ? ` · financing: ${fin.financing.source}` : ''}${Object.keys(fin.fx).length ? ` · fx ${Object.keys(fin.fx).join(', ')}` : ''}`);
           if (audit) {
@@ -244,11 +275,17 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
     }
 
     case 'optimize':
-    case 'walkforward': {
-      const [name, symbol, tf = '1d'] = pos;
+    case 'walkforward':
+    case 'cpcv': {
+      const [name, symbol, tf] = strategyArgs(pos, flags);
       if (!name || !symbol) throw new Error(`usage: ${cmd} <STRATEGY> <SYMBOL> <tf>`);
+      if (cmd === 'cpcv' && (symbol.startsWith('@') || symbol.includes(','))) {
+        const { portfolioCommand } = await import('./portfolio.ts');
+        return portfolioCommand('portfolio-cpcv', pos, flags, fetch, out);
+      }
       const strategy = await findStrategy(name, STRATEGY_DIR);
-      const { candles, sources, magnifier, ticks } = await data(fetch(), symbol, tf, flags);
+      const { candles, sources, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
+      for (const warning of warnings) process.stderr.write(`${warning}\n`);
       const inst = resolveInstrument(symbol);
       const fixed = parseSet(flags.set);
       let space: SearchSpace = gridFromSpecs(strategy, flags.only && flags.only !== true ? String(flags.only).split(',') : undefined, fixed);
@@ -256,20 +293,22 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const objective = (flags.objective as Objective | undefined) ?? 'sharpe';
       if (!OBJECTIVES.includes(objective)) throw new Error(`--objective must be one of ${OBJECTIVES.join(', ')}`);
       const size = spaceSize(space);
-      const maxTrials = num(flags, 'max-trials') ?? 2000;
+      const maxTrials = num(flags, 'max-trials') ?? (cmd === 'cpcv' ? 200 : 2000);
       const fin = await financingFor(fetch(), symbol, candles, flags);
+      const assets = await loadStrategyAssets(fetch(), strategy, tf, candles);
       const opts = {
         symbol: inst.symbol,
         tf,
         inst: fin.inst,
         financing: fin.financing,
         fx: fin.fx,
+        assets,
         dividends: fin.dividends,
         params: { ...defaultParams(strategy), ...fixed },
         config: { ...configFrom(flags), magnifier, ticks, queueFactor: queueOf(flags) },
         space,
         objective,
-        minTrades: num(flags, 'min-trades') ?? 30,
+        minTrades: num(flags, 'min-trades'),
         maxDrawdown: num(flags, 'max-dd'),
         maxTrials,
         onProgress: (d: number, t: number) => {
@@ -280,12 +319,18 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const range: [number, number] = [candles[0].time, candles[candles.length - 1].time];
       const prior = priorTrials([inst.symbol], tf, ...range);
       if (prior.runs) process.stderr.write(`ledger: ${prior.stats.n} trials in ${prior.runs} earlier run(s) on this data (${prior.strategies.join(', ')}) — the deflation counts them (see \`trader trials\`)\n`);
+      if (cmd === 'cpcv') {
+        const r = cpcv(candles, strategy, { ...opts, minTrades: num(flags, 'min-trades'), priorTrials: prior.stats, groups: num(flags, 'groups'), testGroups: num(flags, 'test'), purge: num(flags, 'purge'), embargo: num(flags, 'embargo') });
+        recordTrials([inst.symbol], tf, strategy.name, 'cpcv', ...range, r.trialStats);
+        process.stderr.write('\n');
+        return (out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, warnings: [...r.warnings, ...warnings] }, () => console.log(formatCpcv(r))), true);
+      }
       if (cmd === 'optimize') {
         const o = optimize(candles, strategy, { ...opts, priorTrials: prior.stats });
         recordTrials([inst.symbol], tf, strategy.name, 'optimize', ...range, o.trialStats);
         process.stderr.write('\n');
         return (
-          out({ ...o, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, signals: undefined } : null, trials: o.trials.slice(0, num(flags, 'top') ?? 50) }, () => {
+          out({ ...o, source: sources.length === 1 ? sources[0] : undefined, sources, warnings, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, signals: undefined } : null, trials: o.trials.slice(0, num(flags, 'top') ?? 50) }, () => {
             console.log(formatOptimize(o, num(flags, 'top') ?? 10));
             if (o.bestResult) console.log('\nBest set, full report:\n' + formatBacktest(o.bestResult));
           }),
@@ -295,7 +340,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const w = walkForward(candles, strategy, { ...opts, folds: num(flags, 'folds') ?? 5, oosFraction: num(flags, 'oos') ?? 0.25, anchored: !!flags.anchored });
       recordTrials([inst.symbol], tf, strategy.name, 'walkforward', ...range, w.trialStats);
       process.stderr.write('\n');
-      return (out(w, () => console.log(formatWalkForward(w))), true);
+      return (out({ ...w, source: sources.length === 1 ? sources[0] : undefined, sources, warnings }, () => console.log(formatWalkForward(w))), true);
     }
   }
   return false;
@@ -303,11 +348,40 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
 
 /** Run one backtest from CLI-style arguments (used by `attribution --backtest`). */
 export async function backtestFromArgs(pos: string[], flags: Flags, fetch: CandleFetcher): Promise<BacktestResult> {
-  const [name, symbol, tf = '1d'] = pos;
+  const [name, symbol, tf] = strategyArgs(pos, flags);
   if (!name || !symbol) throw new Error('usage: --backtest <STRATEGY> <SYMBOL> [tf]');
   const strategy = await findStrategy(name, STRATEGY_DIR);
-  const { candles } = await data(fetch, symbol, tf, flags);
+  const { candles, warnings } = await data(fetch, symbol, tf, flags);
   const inst = resolveInstrument(symbol);
   const fin = await financingFor(fetch, symbol, candles, flags);
-  return runBacktest(candles, strategy, { symbol: inst.symbol, tf, params: parseSet(flags.set), inst: fin.inst, financing: fin.financing, fx: fin.fx, dividends: fin.dividends, config: configFrom(flags) });
+  const assets = await loadStrategyAssets(fetch, strategy, tf, candles);
+  const result = runBacktest(candles, strategy, { symbol: inst.symbol, tf, params: parseSet(flags.set), inst: fin.inst, financing: fin.financing, fx: fin.fx, assets, dividends: fin.dividends, config: configFrom(flags) });
+  result.warnings.push(...warnings);
+  return result;
+}
+
+export function formatCpcv(r: CpcvResult): string {
+  const h = r.headline;
+  const pct = (x: number | null | undefined) => (x === null || x === undefined ? 'n/a' : `${(x * 100).toFixed(0)}%`);
+  const lines = [
+    `CPCV  ${r.configs} configs traded (of ${r.gridSize} in the grid) · ${r.bars} bars · N=${r.groups}, k=${r.testGroups}: ${r.splits} splits, ${r.pathSharpes.length} OOS paths · purge/embargo ${r.purge} bars`,
+    `  OOS Sharpe (ann.)  ${h.oosSharpeStatistic?.label ?? 'path Sharpe'} ${h.oosSharpeStatistic?.value.toFixed(2) ?? 'n/a'}   walk-forward ${h.walkForwardOosSharpe?.toFixed(2) ?? 'unavailable; run walkforward separately'}${r.oosBandIsDistribution ? `   5% ${r.oosSharpe.p5.toFixed(2)}   95% ${r.oosSharpe.p95.toFixed(2)}` : ''}`,
+    `  Selection          ${r.selectionRule.explanation}`,
+    `  ${r.requestedConfig.label}: ${JSON.stringify(r.requestedConfig.params)} · Sharpe ${r.requestedConfig.metrics?.sharpe.toFixed(2) ?? 'n/a'} · trades ${r.requestedConfig.activity ?? 'n/a'}`,
+    `  Effective counts   configEffectiveN ${r.configEffectiveN.toFixed(2)} (this run); ledgerEffectiveTrials ${r.ledgerEffectiveTrials ?? 'n/a'} (DSR/MinBTL across runs)`,
+    `  PBO                ${pct(r.pbo?.pbo)}${r.pbo ? `   degradation slope ${r.pbo.degradationSlope.toFixed(2)}   P(OOS loss) ${pct(r.pbo.probLoss)}   (${r.pbo.combinations} CSCV splits)` : ''}`,
+    `  Deflated Sharpe    ${pct(r.deflatedSharpe)}   best full-sample SR ${r.best?.sharpe.toFixed(2) ?? 'n/a'} vs luck ${r.luckSharpe.toFixed(2)} over ${r.cumulativeTrials} trials`,
+    r.runOnlyDeflatedSharpe ? `  This-run DSR       ${pct(r.runOnlyDeflatedSharpe.value)} (${r.runOnlyDeflatedSharpe.rawTrials} raw, ${r.runOnlyDeflatedSharpe.effectiveTrials} effective); headline uses global ledger` : '',
+    r.minBtl ? `  MinBTL             ${r.minBtl.years.toFixed(1)} years needed for ${r.minBtl.effectiveTrials} effective trials (${r.effectiveConfigs.toFixed(1)} independent of ${r.configs} configs), ${r.minBtl.haveYears.toFixed(1)} available ${r.minBtl.ok ? '✓' : '✗'}` : '  MinBTL             n/a (best Sharpe ≤ 0)',
+    r.spa ? `  Hansen SPA         p = ${r.spa.pValue.toFixed(3)} (bounds ${r.spa.pLower.toFixed(3)}…${r.spa.pUpper.toFixed(3)}) for "some config beats cash"` : '',
+    r.vsHold ? `  vs buy & hold      hold Sharpe ${r.vsHold.holdSharpe.toFixed(2)}   best β ${r.vsHold.beta.toFixed(2)}${r.vsHold.alphaSpaPValue !== null ? `   SPA on alpha p = ${r.vsHold.alphaSpaPValue.toFixed(3)}` : ''}   ${r.vsHold.beats ? 'significant alpha ✓' : 'no significant alpha ✗'}` : '',
+    `  Most chosen        ${r.chosen.slice(0, 3).map((c) => `${JSON.stringify(c.params)} ×${c.times}`).join('  ')}`,
+    '',
+    `VERDICT: ${h.verdict.toUpperCase()}`,
+    ...h.reasons.map((x) => `  - ${x}`),
+    ...(r.purgeSensitivity ? ['', `  Purge sensitivity (95th-percentile hold ${r.purgeSensitivity.measuredHoldingBars} bars; exploratory, no selection correction):`, ...r.purgeSensitivity.rows.map(row => `    ${row.multiple}x: requested ${row.requestedPurge}, applied ${row.effectivePurge ?? 'n/a'}${row.purgeCapped ? ' capped' : ''}; paths ${row.paths ?? 'n/a'}; ${row.oosStatistic?.label ?? 'Sharpe'} ${row.oosStatistic?.value.toFixed(2) ?? 'n/a'}; PBO ${pct(row.pbo)}${row.error ? `; ${row.error}` : ''}`), '    CSCV PBO uses the full return matrix and does not vary with purge.'] : []),
+    ...(!r.oosBandIsDistribution && r.details.oosSharpeBand ? [`  Details: thin OOS band (not a distribution), 5% ${r.details.oosSharpeBand.p5.toFixed(2)}, 95% ${r.details.oosSharpeBand.p95.toFixed(2)}.`] : []),
+  ];
+  const i = lines.findIndex((l) => l.startsWith('VERDICT'));
+  return [...lines.slice(0, i).filter((l) => l !== ''), '', ...lines.slice(i)].join('\n');
 }

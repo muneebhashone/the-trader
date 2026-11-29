@@ -7,20 +7,63 @@ import { BUILTIN_STRATEGIES } from './strategies.ts';
 import { BUILTIN_PORTFOLIO_STRATEGIES } from './portfolio-strategies.ts';
 import { isPortfolioStrategy, type PortfolioOptions, type PortfolioStrategy, runPortfolioBacktest } from './portfolio.ts';
 import type { Strategy } from './types.ts';
+import { loadPythonStrategy } from './python.ts';
 
 export type CandleFetcher = (symbol: string, tf: string, range: { from?: number; to?: number; limit?: number }) => Promise<{ candles: Candle[]; source: string }>;
+
+/** Load user-supplied OHLCV data without sorting or silently repairing it. */
+export function loadCsv(file: string, tf: string): { candles: Candle[]; source: string; warnings: string[] } {
+  if (!file.toLowerCase().endsWith('.csv')) throw new Error('own data supports CSV only (Parquet is not available)');
+  const lines = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter(line => line.trim());
+  const header = (lines.shift() ?? '').split(',').map(x => x.trim().toLowerCase());
+  const fields = ['time', 'open', 'high', 'low', 'close', 'volume'];
+  const indexes = fields.map(f => header.indexOf(f));
+  if (indexes.some(i => i < 0)) throw new Error('CSV requires header time,open,high,low,close,volume');
+  const candles: Candle[] = [];
+  let gaps = 0, nonPositive = 0, inverted = 0;
+  for (const [i, line] of lines.entries()) {
+    const cols = line.split(',').map(x => x.trim());
+    const raw = cols[indexes[0]] ?? '';
+    const time = /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : Date.parse(raw) / 1000;
+    const values = indexes.slice(1).map(j => cols[j] === undefined || cols[j] === '' ? NaN : Number(cols[j]));
+    if (!Number.isFinite(time) || values.some(v => !Number.isFinite(v))) throw new Error(`CSV row ${i + 2}: invalid time or OHLCV number`);
+    const [open, high, low, close, volume] = values;
+    const prev = candles[candles.length - 1];
+    if (prev && time <= prev.time) throw new Error(`CSV row ${i + 2}: ${time === prev.time ? 'duplicate' : 'unsorted'} timestamp; timestamps must be strictly increasing`);
+    if (prev && time - prev.time > tfSeconds(tf)) gaps++;
+    if ([open, high, low, close].some(v => v <= 0)) nonPositive++;
+    if (high < low) inverted++;
+    candles.push({ time, open, high, low, close, volume });
+  }
+  const warnings = [`CSV data quality: ${gaps} gaps larger than ${tf}, 0 duplicate/unsorted timestamps, ${nonPositive} rows with non-positive prices, ${inverted} rows with high < low. Gaps may include market closures.`];
+  return { candles, source: `csv:${file}`, warnings };
+}
+
+export async function loadStrategyAssets(fetch: CandleFetcher, strategy: Strategy<any>, tf: string, candles: Candle[]): Promise<Record<string, Candle[]>> {
+  if (!candles.length) return {};
+  const entries = await Promise.all((strategy.assets ?? []).map(async symbol => {
+    const r = await loadHistory(fetch, symbol, tf, { from: candles[0].time - tfSeconds(tf) * 5, to: candles[candles.length - 1].time + tfSeconds(tf) });
+    return [symbol, r.candles] as const;
+  }));
+  return Object.fromEntries(entries);
+}
 
 /**
  * Fetch a long history by paging forward from `from` (providers cap one request at ~20k bars).
  * Without `from`, fetches the most recent `limit` bars.
  */
-export async function loadHistory(fetch: CandleFetcher, symbol: string, tf: string, opts: { from?: number; to?: number; limit?: number } = {}): Promise<{ candles: Candle[]; sources: string[] }> {
+export async function loadHistory(fetch: CandleFetcher, symbol: string, tf: string, opts: { from?: number; to?: number; limit?: number } = {}): Promise<{ candles: Candle[]; sources: string[]; warnings: string[] }> {
   const tfSec = tfSeconds(tf);
   const sources = new Set<string>();
+  const warnings: string[] = [];
+  const now = Math.floor(Date.now() / 1000);
+  let incomplete = 0;
+  const closed = (cs: Candle[]) => [...cs].sort((a, b) => a.time - b.time).filter(c => { if (c.time + tfSec > now) { incomplete++; return false; } return true; });
+  const notices = () => incomplete ? [`Excluded ${incomplete} incomplete ${tf} bar(s) for ${symbol}; backtests use closed bars only.`] : warnings;
   if (opts.from === undefined) {
     const r = await fetch(symbol, tf, { to: opts.to, limit: opts.limit ?? 5000 });
     sources.add(r.source);
-    return { candles: r.candles, sources: [...sources] };
+    return { candles: closed(r.candles), sources: [...sources], warnings: notices() };
   }
   const to = opts.to ?? Math.floor(Date.now() / 1000);
   const out: Candle[] = [];
@@ -28,13 +71,13 @@ export async function loadHistory(fetch: CandleFetcher, symbol: string, tf: stri
   for (let page = 0; page < 50 && from < to; page++) {
     const r = await fetch(symbol, tf, { from, to, limit: 20000 });
     sources.add(r.source);
-    const fresh = r.candles.filter((c) => c.time >= from && c.time <= to && (!out.length || c.time > out[out.length - 1].time));
+    const fresh = closed(r.candles).filter((c) => c.time >= from && c.time <= to && (!out.length || c.time > out[out.length - 1].time));
     if (!fresh.length) break;
     out.push(...fresh);
     from = fresh[fresh.length - 1].time + tfSec;
     if (opts.limit && out.length >= opts.limit) break;
   }
-  return { candles: opts.limit ? out.slice(0, opts.limit) : out, sources: [...sources] };
+  return { candles: opts.limit ? out.slice(0, opts.limit) : out, sources: [...sources], warnings: notices() };
 }
 
 export function isStrategy(x: unknown): x is Strategy {
@@ -48,9 +91,10 @@ export async function loadUserStrategies(dir: string): Promise<{ strategies: Str
   const errors: { file: string; error: string }[] = [];
   if (!fs.existsSync(dir)) return { strategies, portfolios, errors };
   for (const f of fs.readdirSync(dir).sort()) {
-    if (!/\.(ts|js|mjs)$/.test(f) || f.endsWith('.d.ts') || f.startsWith('_')) continue;
+    if (!/\.(ts|js|mjs|py)$/.test(f) || f.endsWith('.d.ts') || f.startsWith('_')) continue;
     const file = path.join(dir, f);
     try {
+      if (f.endsWith('.py')) { strategies.push({ ...loadPythonStrategy(file), source: file }); continue; }
       const mod = await import(pathToFileURL(file).href + `?t=${fs.statSync(file).mtimeMs}`);
       const s = mod.default ?? mod.strategy;
       if (isPortfolioStrategy(s)) {
@@ -66,20 +110,22 @@ export async function loadUserStrategies(dir: string): Promise<{ strategies: Str
   return { strategies, portfolios, errors };
 }
 
-export async function allStrategies(userDir?: string) {
-  const user = userDir ? await loadUserStrategies(userDir) : { strategies: [], portfolios: [], errors: [] };
+export async function allStrategies(userDir?: string | string[]) {
+  const users = await Promise.all((Array.isArray(userDir) ? userDir : userDir ? [userDir] : []).map(loadUserStrategies));
+  const user = { strategies: users.flatMap(x => x.strategies), errors: users.flatMap(x => x.errors) };
   const byName = new Map<string, Strategy & { builtin?: boolean }>();
   for (const s of BUILTIN_STRATEGIES) byName.set(s.name, { ...s, builtin: true });
   for (const s of user.strategies) byName.set(s.name, s); // a user strategy may shadow a built-in
   return { strategies: [...byName.values()], errors: user.errors };
 }
 
-export async function findStrategy(name: string, userDir?: string): Promise<Strategy> {
-  if (/[\\/]|\.(ts|js|mjs)$/.test(name) && fs.existsSync(name)) {
-    const mod = await import(pathToFileURL(path.resolve(name)).href);
+export async function findStrategy(name: string, userDir?: string | string[]): Promise<Strategy> {
+  if (/[\\/]|\.(ts|js|mjs|py)$/.test(name) && fs.existsSync(name)) {
+    if (name.endsWith('.py')) return { ...loadPythonStrategy(path.resolve(name)), source: path.resolve(name) };
+    const mod = await import(pathToFileURL(path.resolve(name)).href + `?t=${fs.statSync(name).mtimeMs}`);
     const s = mod.default ?? mod.strategy;
     if (!isStrategy(s)) throw new Error(`${name}: no default export with { name, params, onBar }`);
-    return s;
+    return { ...s, source: path.resolve(name) } as Strategy;
   }
   const { strategies, errors } = await allStrategies(userDir);
   const s = strategies.find((x) => x.name === name);
@@ -148,15 +194,23 @@ export function lookaheadAudit(candles: Candle[], strategy: Strategy<any>, opts:
   return { ok: mismatches.length === 0, checked, mismatches: mismatches.slice(0, 10) };
 }
 
-export async function allPortfolioStrategies(userDir?: string) {
-  const user = userDir ? await loadUserStrategies(userDir) : { strategies: [], portfolios: [], errors: [] };
+export async function allPortfolioStrategies(userDir?: string | string[]) {
+  const users = await Promise.all((Array.isArray(userDir) ? userDir : userDir ? [userDir] : []).map(loadUserStrategies));
+  const user = { portfolios: users.flatMap(x => x.portfolios), errors: users.flatMap(x => x.errors) };
   const byName = new Map<string, PortfolioStrategy & { builtin?: boolean }>();
   for (const s of BUILTIN_PORTFOLIO_STRATEGIES) byName.set(s.name, { ...s, builtin: true });
   for (const s of user.portfolios) byName.set(s.name, s);
   return { strategies: [...byName.values()], errors: user.errors };
 }
 
-export async function findPortfolioStrategy(name: string, userDir?: string): Promise<PortfolioStrategy> {
+export async function findPortfolioStrategy(name: string, userDir?: string | string[]): Promise<PortfolioStrategy> {
+  if (/[\\/]|\.(ts|js|mjs)$/.test(name) && fs.existsSync(name)) {
+    const file = path.resolve(name);
+    const mod = await import(pathToFileURL(file).href + `?t=${fs.statSync(file).mtimeMs}`);
+    const s = mod.default ?? mod.strategy;
+    if (!isPortfolioStrategy(s)) throw new Error(`${file}: not a portfolio strategy`);
+    return { ...s, source: file };
+  }
   const { strategies } = await allPortfolioStrategies(userDir);
   const s = strategies.find((x) => x.name === name);
   if (!s) throw new Error(`unknown portfolio strategy "${name}". Available: ${strategies.map((x) => x.name).join(', ')}`);

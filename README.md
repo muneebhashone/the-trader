@@ -66,18 +66,24 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - **Multiple-testing ledger:** every optimise and walk-forward is recorded per dataset. The next optimisation on overlapping data deflates its winner against **all** trials ever run there, across strategies (`trader trials`).
 - **Trade-through limit fills** by default: a resting limit needs price to trade beyond it, because at exactly your price you would be queued and often missed.
 - The report covers return, CAGR, Sharpe, Sortino, Calmar, drawdown and its duration, and exposure. Alongside them:
-  - the **Probabilistic Sharpe Ratio**: the chance the true Sharpe is above 0
+  - the **Probabilistic Sharpe Ratio**: the chance the true Sharpe is above 0 for this one configuration, allowing for skew and fat tails (it does not account for having searched: that is what the Deflated Sharpe below is for)
   - a bootstrap CI of expectancy
   - a trade-order Monte Carlo of drawdown and ruin
   - a buy-and-hold benchmark
   - plain-language warnings
 - **Optimiser:** grid search with the **Deflated Sharpe Ratio**, which asks whether the winner beats the best of N worthless tries. It also gives a **plateau score**: do neighbouring settings work too, or is the winner a lone spike? A score heatmap shows which.
+- **CPCV, the headline edge test** (`trader cpcv`, Lab/MCP mode `cpcv`): every config runs once with costs. Over every choice of k of N purged, embargoed blocks, the train-best config is scored out of sample, which gives a *distribution* of OOS Sharpes across k/N·C(N,k) paths. It adds PBO (how often the in-sample winner is below median out of sample), the Deflated Sharpe against the ledger, MinBTL (is the sample long enough for this many tries?) and Hansen's SPA against cash **and against buy-and-hold**. The result is one verdict: `likely-real`, `inconclusive` or `likely-overfit`, with reasons. Beating cash on a rising market can be beta, so `likely-real` also requires beating holding.
 - **Walk-forward:** tune on one window, trade the next unseen one, repeat, and stitch only the unseen results. It reports efficiency and parameter churn. This is where most strategies die, and the Lab says so.
+- **Reproducible runs:** every Lab run from the app, the API or Claude is recorded in `data/runs/` with a data snapshot, the code commit plus a hash of the engine, backtester and strategies, and hashes of the data and the result. `trader lab-replay <id>` (MCP `research_replay`) re-runs it and reports MATCH, or which side changed: the code or determinism.
 - **Lookahead audit:** re-runs the strategy on truncated history and checks custom indicators for repainting.
 - **Total return:** stock and ETF backtests credit each cash dividend on its ex-date (and charge it to shorts), and the buy-and-hold benchmark reinvests it. Dividends come from Yahoo, which is free and goes back decades; `--no-dividends` gives the price-only result.
 - **Historical financing:** a backtest pays the swap, funding or margin interest that applied *at that time*, not today's. Perps (`--perp`) pay the real 8-hourly funding history from Bybit. FX carry comes from the central-bank policy rates of 13 currencies (FRED). Stock margin interest follows the Fed funds rate.
 - **Portfolio backtests** (Lab → *Portfolio*, `trader portfolio`): run one strategy across a whole universe on **one shared account**, with the same broker, margin and costs. Built-in universes are `@crypto`, `@sectors`, `@assets`, `@allweather`, `@megacaps`, `@fx`, `@kse100` and `@kse_liquid`, or give your own list. The built-in strategies are equal weight, cross-sectional momentum, risk parity and a trend portfolio. The result shows equity against an equal-weight hold of the same universe, each symbol's contribution, and the latest weights. Optimise and walk-forward work on portfolios too, with the same luck deflation. A survivorship warning reminds you that a list chosen today hides the losers that were delisted.
-- Seven built-in published systems: buy-and-hold, SMA cross, Donchian/Turtle, Connors RSI(2), Bollinger reversion, MACD trend, and trend pullback. Write your own in `strategies/*.ts`; `strategies/example-breakout.ts` documents the API.
+- Built-in examples include seven published systems and `pairs-zscore`, which reads SPY and trades the main symbol using a rolling log-price regression. Its `hedge=none` is a placeholder; it does not place a hedge leg. Declare `assets: ['SPY']` and use `ctx.asset('SPY')` for a read-only view of bars closed by the current bar's close. Views use the same timeframe; check `.bars` before reading.
+- `pairs-spread` is a two-leg portfolio strategy for exactly two aligned symbols, for example `ETHUSDT,BTCUSDT`. It refits a log-price OLS hedge ratio every 20 bars on a formation window ending 5 bars before the signal (both configurable; formation defaults to lookback), trades opposing legs at the entry z-score and exits at the exit threshold or maximum holding period. The optional gate uses a one-lag residual ADF test and the approximate two-variable 5% Engle–Granger critical value (-3.34); `gateOpenShare` plots the cumulative fraction of eligible observations passing the test. This approximation is sensitive to window size and residual autocorrelation. Portfolio backtest, optimisation, walk-forward and lookahead audit support it.
+- Write strategies in `strategies/*.ts` or `strategies/*.py`. Parameters can be numbers, enums, or booleans; optimisation searches enum options and both boolean values. `strategies/example-breakout.ts` documents the TypeScript API.
+- Python uses the standard-library helper in `strategies/python/trader_strategy.py`; `strategies/sma_cross.py` is an example. The bridge discovers `python3`, `python`, or `py -3`, sends an init message followed by JSON-lines closed bars, and applies returned actions through the same broker. Responses have a five-second per-bar timeout; `--audit` also checks Python decisions on truncated histories. Metadata is returned by running the file with `--describe` (the helper handles this).
+- Supply your own bars with `trader backtest sma-cross 1d --symbol AAPL --data path.csv`, or `data: { "path": "path.csv" }` in a server backtest request. The CSV needs `time,open,high,low,close,volume`, with time in Unix seconds or ISO format. The requested symbol supplies the instrument and costs. Reports include the CSV source and quality counts; duplicate or unsorted timestamps are rejected. Gaps can include market closures. Parquet is not supported.
 
 **Live-money readiness and trading rules**
 - **Readiness** (top of Stats, or `trader readiness`) runs nine checks on your journal:
@@ -138,15 +144,16 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 - **"What applies to me"** filter: set your capital band and the markets you trade, and the library hides the edges you structurally cannot reach (prime brokerage, IPO allocation, institutional basis trades) instead of wasting your attention.
 
 **Options & futures** (top bar *Options*, or `Ctrl K` → *Options & futures*)
-- Live option chains with bid/ask, IV and open interest: Deribit for BTC, ETH, SOL and XRP; Yahoo for any US stock or ETF. Yahoo's IVs are re-solved from the mid using the trailing dividend yield.
+- Live option chains with bid/ask, IV and open interest: Deribit for BTC, ETH, SOL and XRP; Yahoo for any US stock or ETF. Yahoo's IVs are re-solved with American pricing using the trailing dividend yield.
 - IV smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure, and a vol surface.
 - Futures curves with basis and annualised carry: Deribit futures and perpetual, and exchange contract months for oil, gas, metals, grains, index, bond and FX futures. Stale prints are flagged.
 - Payoff builder: add legs from the chain with + / −, see P&L at expiry and on any date, net greeks, breakevens and max profit/loss, then paper-trade the whole structure.
-- Paper options on your account: longs are paid in full, shorts carry CBOE / Deribit-style margin with spread offsets, and expiry settles automatically (crypto in cash; stock options deliver 100 shares). Early exercise of American options is not modelled.
+- Paper options on your account: longs are paid in full, shorts carry CBOE / Deribit-style margin with spread offsets, and expiry settles automatically (crypto in cash; stock options deliver 100 shares). Equity model marks and greeks use American pricing; short calls can be assigned after the previous NYSE close using estimated ex-dividend dates projected from Yahoo dividend history. Crypto settlement uses Deribit delivery prices, or a complete 30-minute index history when available; otherwise it falls back to settlement or spot with a labelled fill.
 - CLI: `trader options BTC`, `trader smile SPY`, `trader surface ETH`, `trader curve CL`, `trader payoff "long 1 BTC-25DEC26-60000-C, short 1 BTC-25DEC26-70000-C"`, `trader option-order …`, `trader option-book`.
 
 **Accounts**
 - $10,000 start. Resets are logged so blow-ups stay visible.
+- **New accounts start safe:** the trading rules are on (a stop on every trade, 1% max risk, 3% daily loss limit, a cool-off after 3 losses) and leverage follows the ESMA retail caps (30:1 major FX, 10:1 commodities, 5:1 stocks, 2:1 crypto). Raise them under Account → Settings. Backtests and forward-test runs use the research defaults, so results don't change.
 
 ## Hotkeys
 
@@ -158,6 +165,23 @@ Requires Node 24+ (it uses the built-in `node:sqlite`).
 | Alt+X / Alt+M | text / measure |
 | Esc | cursor; Delete removes the selected drawing; Ctrl+Z undoes |
 | → / Shift+→ / Space | replay: next bar / +10 bars / play-pause |
+
+## The desk in Claude Code (MCP, skills, hooks)
+
+**Trying it as a professional:** [docs/TESTER-GUIDE.md](docs/TESTER-GUIDE.md) covers setup, a scripted scenario (`node scripts/tester-setup.mjs`: a $200k paper account holding a BTC seagull that breaks its own risk rules), the day to run, and what the tool does not claim.
+
+Open Claude Code in this folder while the app is running. The repo configures everything itself:
+
+**From any other project, as a plugin:** with the app running, `/plugin marketplace add muneebhashone/the-trader` then `/plugin install the-trader@the-trader` installs the same MCP server (one self-contained bundle), the desk skills and the guard hooks (`plugin/`, generated by `npm run plugin`; CI fails if it is stale). The status line stays a repo setting.
+
+
+- **`trader` MCP server** (`.mcp.json` → `apps/mcp`): 48 typed tools over the running app: `account_state`, `market_quotes / bars / scan / chart`, `deriv_chain / surface / curve / payoff`, `research_run` (backtest, optimise, walk-forward, portfolio), `risk_book / stress`, `journal_stats / tca / benchmark / attribution / tax`, `exec_preview → exec_place`, `route_status / reconcile / kill`, `desk_snapshot`. Every result carries a **provenance** block: sources, the newest observation (`asOf`, not just when it was fetched), the sample behind the numbers (n and span), the model assumptions (VaR method, horizon, calibration state), sources that fell back or didn't answer (`unavailable`), synthetic spreads, delayed or stale quotes, the server's warnings, what was downsampled to fit, and `complete: false` if the scan was cut short, so Claude can't state a number more confidently than its data.
+- **Two-step paper execution:** `exec_preview` runs the broker's own checks (`POST /api/orders/preview`: size, margin, brackets, trading rules, PSX rules, the volume cap) and re-risks the book with the trade added. It returns a single-use token valid for 120 s; `exec_place` takes only that token. No tool can send an order to a real broker.
+- **Hooks** (`.claude/settings.json`, enforced by Claude Code itself):
+  - `PreToolUse` asks you before every paper order, showing the exact order (set `TRADER_DESK_AUTOCONFIRM=1` to skip). It blocks commands that would route real money from the shell: switching live routing on, the broker order and re-arm endpoints, loosening the limits, applying a calibration. Those stay with you at your own terminal; start Claude Code with `TRADER_ALLOW_ROUTE=1` to hand them over. The kill switch is never blocked.
+  - `SessionStart` opens each session with the desk brief: account, open risk, kill switch, feeds, desk calls due.
+  - The status line shows equity · open P&L · positions · VaR95 · kill switch.
+- **Desk skills:** `/premarket` (one-page brief), `/research-desk` (pre-registered idea → backtest → deflation → walk-forward → kill/paper verdict memo), `/risk-officer` (pre-trade go/no-go with the binding constraint), `/execution` (order type and algo from size vs ADV, then TCA), `/options-desk` (surface → structure → greeks and scenarios), `/post-mortem` (P&L split into setup, cost, factor and luck). Each writes a dated report to `bridge/desk/reports/`. Every order placed through Claude is logged to `bridge/desk/orders.jsonl`.
 
 ## Your coach (Claude Code)
 
@@ -224,3 +248,7 @@ npm run -s trader -- risk --stress --hypothetical --equity 25000 --add BTCUSDT:5
 - History without a TradingView account: about 10 days of 1m bars and roughly 5 000 bars on other intraday timeframes (about 3 weeks of 5m, 11 months of 1h). Older intraday ranges are filled from Yahoo, which covers about 2 years back (1h/4h) or about 60 days (30m and below). Daily goes back decades. Crypto history goes back to 2017–2018 on any timeframe.
 - TradingView data comes through the community `@mathieuc/tradingview` client, which is unofficial. Set `TRADER_NO_TRADINGVIEW=1` to turn it off.
 - Everything runs locally and only binds to 127.0.0.1.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Paper trading and research only: nothing here is investment advice.

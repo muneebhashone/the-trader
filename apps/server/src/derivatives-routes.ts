@@ -3,13 +3,15 @@
  * months), a payoff calculator, and paper options trading on live accounts through the engine's OptionsBook.
  */
 import type { FastifyInstance } from 'fastify';
-import { futuresCurve, optionChain } from '@trader/data';
+import { deribitSettlement, estimatedNextDividend, futuresCurve, optionChain } from '@trader/data';
 import { OptionsBook, OrderError, type OptionsState } from '@trader/engine';
-import { type FuturesQuote, type OptionContract, type OptionQuote, buildSmile, parseLegs, parseOption, payoff, termStructure, volSurface } from '@trader/shared';
+import { type FuturesQuote, type OptionContract, type OptionQuote, buildSmile, parseLegs, parseOption, payoff, realizedVol, termSummary, volSurface } from '@trader/shared';
+import { chainPageAsked, pageChainQuotes, readChainPage } from './chain-page.ts';
 import type { MarketHub } from '@trader/data';
 import type { BrokerManager } from './brokers.ts';
 import type { Bus } from './bus.ts';
 import * as repo from './repo.ts';
+import { optionsJournal } from './options-journal.ts';
 
 type Chain = Awaited<ReturnType<typeof optionChain>>;
 
@@ -21,6 +23,19 @@ export interface DerivativesDeps {
 }
 
 const ymd = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
+
+/** Daily bars of the underlying. A failed read leaves the RV fields null and does not fail the chain. Crypto bars include weekends, so they annualise by 365. */
+async function realizedFor(hub: MarketHub, c: Chain, now: number) {
+  const term = termSummary(c.quotes, now, c.rate);
+  const underlying = c.quotes[0]?.contract.underlying || (c.source === 'deribit' ? `${c.root}USDT` : c.root);
+  const annualization = c.source === 'deribit' ? 365 : 252;
+  try {
+    const { candles, source } = await hub.getCandles(underlying, '1d', { limit: 90 });
+    return realizedVol({ candles, smiles: term, annualization, source });
+  } catch (e) {
+    return realizedVol({ candles: [], smiles: term, annualization, source: null, unavailable: (e as Error).message });
+  }
+}
 
 export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
   // ------------------------------------------------------------ market data caches
@@ -62,6 +77,9 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     return chains.get(root)?.data?.spot || undefined;
   };
 
+  const settlements = new Map<string, number>();
+  const dividends = new Map<string, Awaited<ReturnType<typeof estimatedNextDividend>>>();
+
   // ------------------------------------------------------------ books (one per live account)
   const books = new Map<string, OptionsBook>();
   const save = (id: string) => {
@@ -74,7 +92,7 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     const broker = d.brokers.get(accountId);
     if (broker.account.mode !== 'live') throw new OrderError('Options trade on live (paper) accounts only — replay has no historical option chains.');
     const state = repo.kvGet<OptionsState | null>(`options:${accountId}`, null) ?? {};
-    const book = new OptionsBook(broker, { quote: quoteOf, spot: spotOf, settlement: (c: OptionContract) => (c.style === 'crypto' ? chains.get(c.root)?.data?.spot : undefined) ?? spotOf(c.underlying) }, state);
+    const book = new OptionsBook(broker, { quote: quoteOf, spot: spotOf, settlementTwap: (c: OptionContract) => settlements.get(c.symbol), nextExDividend: (root: string) => dividends.get(root), settlement: (c: OptionContract) => (c.style === 'crypto' ? chains.get(c.root)?.data?.spot : undefined) ?? spotOf(c.underlying) }, state);
     book.on((e) => {
       save(accountId);
       d.brokers.markDirty(accountId);
@@ -99,6 +117,13 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
       if (!book.positions.size && !book.orders.size) continue;
       const roots = new Set([...book.positions.values()].map((p) => p.contract.root).concat([...book.orders.values()].map((o) => parseOption(o.symbol)!.root)));
       await Promise.allSettled([...roots].map((r) => chain(r)));
+      await Promise.allSettled([...book.positions.values()].map(async (p) => {
+        const c = p.contract;
+        if (c.style === 'crypto' && c.expiry <= Date.now() / 1000) {
+          const price = await deribitSettlement(c.root, c.expiry);
+          if (price !== undefined) settlements.set(c.symbol, price);
+        } else if (c.style === 'equity') dividends.set(c.root, await estimatedNextDividend(c.root));
+      }));
       book.update();
       save(id);
       d.brokers.markDirty(id);
@@ -113,7 +138,7 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
       const mark = book.mark(p.contract);
       return { ...p, mark, unrealized: p.qty * p.contract.multiplier * (mark - p.avgPrice), quote: quoteOf(p.symbol) ?? null };
     });
-    return { accountId: id, positions, orders: [...book.orders.values()], fills: book.fills.slice(-50), greeks: book.greeks(), margin: book.margin(), unrealized: book.unrealized(), account: d.brokers.get(id).summary() };
+    return { accountId: id, positions, orders: [...book.orders.values()], fills: book.fills.slice(-50).map((f) => ({ ...f, open: book.positions.has(f.symbol) })), fillsNote: 'fills is history, closed legs included (open says whether the leg is still on); positions is the book', greeks: book.greeks(), margin: book.margin(), unrealized: book.unrealized(), account: d.brokers.get(id).summary() };
   };
 
   // ------------------------------------------------------------ routes
@@ -123,22 +148,37 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     const expiries = [...new Set(c.quotes.map((q) => q.contract.expiry))].filter((e) => e > now).sort((a, b) => a - b);
     const want = req.query.expiry ? expiries.find((e) => ymd(e) === req.query.expiry) : expiries.find((e) => e - now > 7 * 86400) ?? expiries[0];
     if (want === undefined) throw new OrderError(`no expiry ${req.query.expiry ?? ''} for ${c.root}`);
-    return {
+    const quotes = c.quotes.filter((q) => q.contract.expiry === want);
+    const smile = buildSmile(c.quotes, want, now, c.rate);
+    const realized = await realizedFor(d.hub, c, now);
+    const body = {
       root: c.root,
       source: c.source,
       spot: c.spot,
       rate: c.rate,
       dividendYield: c.dividendYield,
+      dividends: c.dividends,
       expiry: want,
       expiries,
-      term: termStructure(c.quotes, now, c.rate).map(({ points, ...s }) => s),
-      smile: buildSmile(c.quotes, want, now, c.rate),
-      quotes: c.quotes.filter((q) => q.contract.expiry === want),
+      term: termSummary(c.quotes, now, c.rate),
+      smile,
+      realized,
+      quotes,
     };
+    // The panel asks for the whole expiry. deriv_chain sends pct/page/limit/fields and gets one page.
+    if (!chainPageAsked(req.query)) return body;
+    const query = readChainPage(req.query);
+    const paged = pageChainQuotes(quotes, c.spot, c.rate, c.dividendYield, now, query);
+    // Compact pages drop the strike-by-strike smile; the term summary still carries ATM, 25Δ and the expected move.
+    const smileOut = smile && query.fields === 'compact' ? (({ points, ...s }) => s)(smile) : smile;
+    return { ...body, ...paged, smile: smileOut };
   });
   app.get('/api/options/surface', async (req: any) => {
     const c = await chain(String(req.query.root ?? 'BTC'));
-    return { root: c.root, source: c.source, ...volSurface(c.quotes, Date.now() / 1000, undefined, c.rate) };
+    const now = Date.now() / 1000;
+    // Same term summary the chain returns, so ATM IV, 25Δ RR, 25Δ BF and the expected move agree.
+    const term = termSummary(c.quotes, now, c.rate);
+    return { root: c.root, source: c.source, spot: c.spot, term, realized: await realizedFor(d.hub, c, now), ...volSurface(c.quotes, now, undefined, c.rate) };
   });
   app.get('/api/futures/curve', async (req: any) => ({ root: String(req.query.root ?? 'BTC').toUpperCase(), curve: await curve(String(req.query.root ?? 'BTC')) }));
   app.post('/api/options/payoff', async (req: any) => {
@@ -153,10 +193,86 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     const legs = parseLegs(text, (k) => bySym.get(k.symbol)?.mark ?? undefined, spot);
     for (const l of legs) if (l.kind === 'option') l.iv ??= bySym.get(l.contract.symbol!)?.markIv ?? undefined;
     const rate = c?.rate ?? 0;
-    const b = c?.source === 'deribit' ? 0 : rate - (c?.dividendYield ?? 0);
-    return { legs, spot, ...payoff(legs, { spot, now, at: days ? now + Number(days) * 86400 : undefined, r: rate, b, iv: Number(iv) || 0.5, range: Number(range) || 0.4, steps: 160 }) };
+    // equity: the chain's projected cash dividends when it solved IVs with them (then b = r), else the continuous yield
+    const dividends = c?.source === 'yahoo' && c.dividends?.length ? c.dividends : undefined;
+    const b = c?.source === 'deribit' ? 0 : dividends ? rate : rate - (c?.dividendYield ?? 0);
+    const base = { spot, now, r: rate, b, dividends, iv: Number(iv) || 0.5, range: Number(range) || 0.4, steps: 160 };
+    const at = days ? now + Number(days) * 86400 : undefined;
+    const curve = payoff(legs, { ...base, at });
+    // greeks are a property of the position now; the curve's greeks are at the `days` horizon. Return both, labelled.
+    const today = at ? payoff(legs, base) : curve;
+    // round-trip-free entry fees the book would charge (Deribit: min(0.03% of spot, 12.5% of premium) per contract;
+    // US equity options 0.65 per contract), so max loss is not quoted fee-free
+    const fees = legs.reduce((a, l) => {
+      if (l.kind !== 'option') return a;
+      const n = Math.abs(l.qty);
+      return a + (c?.source === 'deribit' ? Math.min(0.0003 * spot, 0.125 * l.price) * n * (l.contract.multiplier ?? 1) : 0.65 * n);
+    }, 0);
+    // spot × IV grid at the horizon (sticky strike: each leg keeps its own IV and the shift is added to all of them):
+    // spot at ±1 / ±2 expected moves over the horizon (ATM IV × √(days/365), at least one day), IV −10 … +10 points
+    const legIvs = legs.filter((l) => l.kind === 'option').map((l: any) => l.iv ?? base.iv);
+    const atmIv = legIvs.length ? legIvs.reduce((a, x) => a + x, 0) / legIvs.length : base.iv;
+    const em = atmIv * Math.sqrt(Math.max(1, Number(days) || 1) / 365);
+    const spotMoves = [-2, -1, 0, 1, 2].map((k) => k * em);
+    const ivShifts = [-10, -5, 0, 5, 10];
+    const grid = ivShifts.map((dv) => ({
+      ivShiftPoints: dv,
+      pnl: spotMoves.map((mv) => {
+        const shifted = legs.map((l: any) => (l.kind === 'option' ? { ...l, iv: Math.max(0.01, (l.iv ?? base.iv) + dv / 100) } : l));
+        return payoff(shifted, { ...base, spot: spot * (1 + mv), steps: 4, at }).greeks.pnl;
+      }),
+    }));
+    return {
+      spotBasis: c?.source === 'deribit' ? `forward: Deribit's underlying for this expiry (index ${c.spot.toFixed(2)})` : 'spot (equity: dividends handled by the pricing model)',
+      basis: 'legs are priced at the mark unless you give a price (e.g. "long 1 X @ 1050"), so max loss here is from marks; exec_combo_preview prices new legs at the touch and the book at its fills (its maxLossUsd), and also reports maxLossFromMarkUsd',
+      estimatedFeesUsd: fees,
+      maxLossWithFees: curve.maxLoss == null ? null : curve.maxLoss - fees,
+      grid: { horizonDays: Number(days) || 0, spotMoves: spotMoves.map((m) => Number(m.toFixed(4))), spots: spotMoves.map((m) => spot * (1 + m)), rows: grid, note: 'P&L in USD vs entry, at the horizon; rows = IV shift in points (added to each leg’s own IV, so the skew keeps its shape), columns = spot moves of ±1 / ±2 expected moves' },
+      legs,
+      spot,
+      ...curve, greeks: today.greeks, greeksNow: today.greeks, greeksAtHorizon: at ? curve.greeks : undefined, horizonDays: days ? Number(days) : 0, note: at ? `curve and greeksAtHorizon are ${Number(days)} days from now at the same IVs; greeks / greeksNow are today's` : undefined };
   });
   app.get('/api/options/book', async (req: any) => bookView(d.acct(req.query.accountId)));
+  // cheapest one/two-leg trades that bring each breached underlying inside the rules, from the live chain
+  app.get('/api/options/hedge', async (req: any) => {
+    const id = d.acct(req.query.accountId);
+    const book = bookFor(id);
+    const out: Record<string, unknown>[] = [];
+    for (const u of new Set([...book.positions.values()].map((p) => p.contract.underlying))) {
+      const legs = [...book.positions.values()].filter((p) => p.contract.underlying === u);
+      const root = legs[0].contract.root;
+      const c = await chain(root, true);
+      const expiries = new Set(legs.map((p) => p.contract.expiry));
+      const contracts = c.quotes.map((q) => q.contract).filter((k) => expiries.has(k.expiry));
+      out.push({ underlying: u, ...book.hedgeToRule(u, contracts, Number(req.query.top) || 3) });
+    }
+    return { accountId: id, results: out };
+  });
+  const comboLegs = async (body: any) => {
+    const legs = Array.isArray(body?.legs) ? body.legs.map((l: any) => ({ symbol: String(l.symbol ?? '').toUpperCase(), side: l.side === 'sell' ? 'sell' : 'buy', qty: Number(l.qty) })) : [];
+    for (const root of new Set(legs.map((l: any) => parseOption(l.symbol)?.root).filter(Boolean) as string[])) await chain(root, true);
+    return legs as { symbol: string; side: 'buy' | 'sell'; qty: number }[];
+  };
+  app.post('/api/options/combo/preview', async (req: any) => {
+    const id = d.acct(req.body?.accountId);
+    const legs = await comboLegs(req.body);
+    return bookFor(id).previewCombo(legs, req.body?.netLimit === undefined ? undefined : Number(req.body.netLimit));
+  });
+  app.post('/api/options/combo', async (req: any) => {
+    const id = d.acct(req.body?.accountId);
+    const legs = await comboLegs(req.body);
+    const r = bookFor(id).placeCombo(legs, req.body?.netLimit === undefined ? undefined : Number(req.body.netLimit));
+    save(id);
+    d.brokers.markDirty(id);
+    return { ...r, book: bookView(id) };
+  });
+  app.post('/api/options/orders/preview', async (req: any) => {
+    const { accountId, symbol, side, qty, type, limitPrice } = req.body ?? {};
+    const id = d.acct(accountId);
+    const c = parseOption(String(symbol ?? ''));
+    if (c) await chain(c.root, true);
+    return bookFor(id).previewOrder({ symbol: c?.symbol ?? String(symbol ?? ''), side, qty: Number(qty), type, limitPrice: limitPrice === undefined ? undefined : Number(limitPrice) });
+  });
   app.post('/api/options/orders', async (req: any) => {
     const { accountId, symbol, side, qty, type, limitPrice } = req.body ?? {};
     const id = d.acct(accountId);
@@ -184,4 +300,72 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
     d.brokers.markDirty(id);
     return { order };
   });
+
+  /** option legs of an account for the book's VaR (none when the account has never traded options) */
+  return {
+    optionLegs: (accountId: string) => (books.has(accountId) || repo.kvGet<OptionsState | null>(`options:${accountId}`, null)?.positions?.length ? bookFor(accountId).riskLegs() : []),
+    scenarioOptionLegs: (accountId: string) => (books.has(accountId) || repo.kvGet<OptionsState | null>(`options:${accountId}`, null)?.positions?.length ? bookFor(accountId).riskLegs(true) : []),
+    optionPositions: (accountId: string) => {
+      const positions = books.get(accountId)?.positions;
+      return positions ? [...positions.values()] : (repo.kvGet<OptionsState | null>(`options:${accountId}`, null)?.positions ?? []);
+    },
+    /**
+     * The account's options in one block, for the account view, the session brief and the journal: open legs with
+     * marks and P&L, net greeks per underlying, and what options realised and paid in fees since the last reset
+     * (from the cash ledger, so it is the same money the balance moved by). null when the account never traded one.
+     */
+    optionsJournal: (accountId: string, since = 0, includePreviousRuns = false) => {
+      const book = bookFor(accountId);
+      const resets = repo.ledger(accountId, 5000).filter((r: any) => r.reason === 'reset');
+      const reset = includePreviousRuns ? 0 : Math.max(0, ...resets.map((r: any) => r.time));
+      const positions = [...book.positions.values()].map(p => { const q = quoteOf(p.symbol); const canMark = (q?.mark != null && q.mark >= 0) || (q?.bid != null && q.ask != null) || !!q?.underlyingPrice || !!q?.indexPrice || !!spotOf(p.contract.underlying); return { symbol: p.symbol, qty: p.qty, mark: canMark ? book.mark(p.contract) : null }; });
+      return optionsJournal(book.fills, positions, { since, reset });
+    },
+    optionsSummary: (accountId: string, since = 0) => {
+      const hasState = books.has(accountId) || !!repo.kvGet<OptionsState | null>(`options:${accountId}`, null);
+      const all = repo.ledger(accountId, 5000);
+      // the ledger's own reset row is the exact boundary (the resets table keeps whole seconds)
+      const cut = Math.max(since, ...all.filter((r: any) => r.reason === 'reset').map((r: any) => r.time));
+      const rows = all.filter((r: any) => r.time > cut && (r.reason === 'option_pnl' || r.reason === 'option_fee' || r.reason === 'option_exercise' || r.reason === 'option_expiry'));
+      if (!hasState && !rows.length) return null;
+      const book = bookFor(accountId);
+      const positions = [...book.positions.values()].map((p) => {
+        const mark = book.mark(p.contract);
+        return { symbol: p.symbol, underlying: p.contract.underlying, qty: p.qty, avgPrice: p.avgPrice, mark, unrealized: mark == null ? null : p.qty * p.contract.multiplier * (mark - p.avgPrice), expiry: new Date(p.contract.expiry * 1000).toISOString().slice(0, 10) };
+      });
+      const sum = (f: (r: any) => boolean) => rows.filter(f).reduce((a: number, r: any) => a + r.amount, 0);
+      return {
+        positions,
+        greeks: book.greeks(),
+        margin: book.margin(),
+        unrealized: book.unrealized(),
+        realizedSinceReset: sum((r) => r.reason !== 'option_fee'),
+        feesSinceReset: -sum((r) => r.reason === 'option_fee'),
+        fillsSinceReset: book.fills.filter((f) => f.time > cut).length,
+        ruleBreaches: book.ruleBreaches(),
+        tca: book.tca(cut),
+        attribution: (() => {
+          const a = book.attribution();
+          if (a.legs.some((l) => l.anchor === 'first-mark')) save(accountId); // keep first-mark anchors across restarts
+          return a;
+        })(),
+      };
+    },
+    /** Fully-revalued legs for proposed option trades (fresh chains loaded first); see OptionsBook.proposedLegs. */
+    proposedOptionLegs: async (accountId: string, extra: { symbol: string; qty: number }[], requireObservedIv = false) => {
+      if (!extra.length) return { legs: [], unpriced: [] };
+      for (const root of new Set(extra.map((e) => parseOption(e.symbol)?.root).filter((r): r is string => !!r))) {
+        try {
+          await chain(root, true);
+        } catch {
+          /* reported as unpriced */
+        }
+      }
+      return bookFor(accountId).proposedLegs(extra, requireObservedIv);
+    },
+    optionUnderlyings: (accountId: string) => {
+      const positions = books.get(accountId)?.positions;
+      return positions ? [...positions.values()].map((p) => p.contract.underlying) : (repo.kvGet<OptionsState | null>(`options:${accountId}`, null)?.positions ?? []).map((p) => p.contract.underlying);
+    },
+  };
 }

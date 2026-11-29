@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Coach message (bridge/coach-inbox/messages/*.json)",
+  "type": "object",
+  "required": ["body"],
+  "properties": {
+    "id": { "type": "string" },
+    "title": { "type": "string" },
+    "body": { "type": "string", "description": "markdown, keep under ~150 words" },
+    "level": { "enum": ["info", "praise", "warning"] }
+  }
+}

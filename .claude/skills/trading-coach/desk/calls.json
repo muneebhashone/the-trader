@@ -67,7 +67,9 @@
     "invalidation": 666,
     "deadline": "2026-12-08",
     "reasoning": "RSI 25, Friday -3.6% on 2x average volume (151M) = forced-selling signature. Thanksgiving week has a positive seasonal tilt. Against: trend down, Nvidia scandal not resolved, PCE Wed can push hike odds. 712 = broken level (3 touches); 666 = 5-touch level. Edge is small.",
-    "status": "open"
+    "status": "hit",
+    "resolvedAt": "2026-11-23T14:00:00.000Z",
+    "resolution": "target 712 touched"
   },
   {
     "id": 6,
@@ -95,7 +97,9 @@
     "side": "below",
     "deadline": "2026-12-31",
     "reasoning": "CEO gone, SEC accounting probe, 7 straight down weeks, -48% from peak. Probes take months, not weeks; the overhang stays. 150 = below the Nov 12 gap-down low 148.8, +19.5%. Risk: 8.5% ATR means a +20% squeeze is only ~2.3 ATR.",
-    "status": "open"
+    "status": "miss",
+    "resolvedAt": "2026-11-23T00:00:00.000Z",
+    "resolution": "daily close 165.19 above 150"
   },
   {
     "id": 8,
@@ -195,7 +199,9 @@
     "side": "above",
     "deadline": "2026-11-25",
     "reasoning": "55,130 is 5.7% away = ~1.1 daily ATR. Possible, not likely in one session. NOTE: originally 'no trade below'; the schema scores daily closes, so check the intraday low by hand.",
-    "status": "open"
+    "status": "hit",
+    "resolvedAt": "2026-11-25T23:59:59.000Z",
+    "resolution": "held above 55130 on every daily close"
   },
   {
     "id": 15,
@@ -209,7 +215,9 @@
     "invalidation": 60000,
     "deadline": "2026-11-25",
     "reasoning": "BTC dipped ~$600 on the 18:30 PKT PCE print; lower highs on 4h since 64.6k. Momentum down, holiday liquidity. Thin edge.",
-    "status": "open"
+    "status": "hit",
+    "resolvedAt": "2026-11-25T14:00:00.000Z",
+    "resolution": "target 57500 touched"
   },
   {
     "id": 16,
@@ -223,7 +231,9 @@
     "side": "below",
     "deadline": "2026-11-25",
     "reasoning": "Nasdaq futures -2% pre-market on AI selling; early 13:00 ET close leaves little time to recover the gap. ref = Tue close (pre-market ~-2%).",
-    "status": "open"
+    "status": "hit",
+    "resolvedAt": "2026-11-25T23:59:59.000Z",
+    "resolution": "closed 633.92 on deadline (below 638.1)"
   },
   {
     "id": 17,
@@ -237,7 +247,9 @@
     "side": "below",
     "deadline": "2026-11-25",
     "reasoning": "5-day range 1.0884-1.1012; ATR ~0.005; holiday. Range days are the base rate. NOTE: two-sided range call; the schema only checks the 1.1000 ceiling on daily closes, so check the 1.0900 floor and intraday trades by hand.",
-    "status": "open"
+    "status": "hit",
+    "resolvedAt": "2026-11-25T23:59:59.000Z",
+    "resolution": "held below 1.1 on every daily close"
   },
   {
     "id": 18,
@@ -251,7 +263,9 @@
     "invalidation": 3470,
     "deadline": "2026-12-04",
     "reasoning": "PCE candle swept sell-side pools 3511 (equal lows) + 3502.9 (Fri low) to 3496.3 and closed back above = classic stop-run. Price below value (FRVP Nov 20->: POC 3621, VAL 3555); reclaiming VAL usually rotates to POC. Trend + hawkish Fed = only 50%. Thesis was wrong on spot: Fri low 3509 broke at 16:00 PKT and was accepted. [Price basis: made on Yahoo GC=F futures (~$20 over spot after the Dec->Feb roll); feed is now OKX XAU-USDT-SWAP spot. Score against GC=F levels minus ~$20.]",
-    "status": "open"
+    "status": "miss",
+    "resolvedAt": "2026-11-25T14:00:00.000Z",
+    "resolution": "invalidation 3470 touched first"
   },
   {
     "id": 19,
@@ -265,6 +279,8 @@
     "invalidation": 99999,
     "deadline": "2026-12-04",
     "reasoning": "Daily lower BB 3487 is being walked; one daily close under the sweep low opens 3438. NFP Fri Dec 4. (No real invalidation; 99999 is a placeholder so only the target or the deadline resolves it.) [Price basis: made on Yahoo GC=F futures (~$20 over spot after the Dec->Feb roll); feed is now OKX XAU-USDT-SWAP spot. Score against GC=F levels minus ~$20.]",
-    "status": "open"
+    "status": "hit",
+    "resolvedAt": "2026-11-25T15:00:00.000Z",
+    "resolution": "target 3438 touched"
   }
 ]

@@ -32,7 +32,7 @@ import {
   tfSeconds,
   zonedParts,
 } from '@trader/shared';
-import { get, socket } from '../lib/api';
+import { get, post, socket } from '../lib/api';
 import { S, chartBars, effectiveAccountId, loadDrawings, toast, updateChart, useStore, type ChartConfig } from '../lib/store';
 import type { TradeRow } from '../lib/types';
 import { Geo } from './geo';
@@ -523,7 +523,14 @@ export function ChartPane({ index }: { index: number }) {
       }}
     >
       <div ref={wrapRef} className="absolute inset-0" />
-      <Overlay geo={geo} width={size.w} height={size.h} tick={tick} inst={inst} tfSec={tfSec} drawings={drawings} account={account} svgRef={svgRef} />
+      <Overlay geo={geo} width={size.w} height={size.h} tick={tick} inst={inst} tfSec={tfSec} drawings={drawings} visibleProfile={!!cfg.visibleProfile} account={account} svgRef={svgRef} />
+      <button className="absolute right-16 top-2 z-10 chip" title="Create a one-shot price crossing alert" onClick={() => {
+        const value = Number(window.prompt(`Alert price for ${inst.symbol}`, String(quote?.last ?? last?.close ?? '')));
+        if (!(value > 0)) return;
+        const current = quote?.last ?? last?.close;
+        const direction = current !== undefined && value < current ? 'down' : 'up';
+        post('/price-alerts', { symbol: inst.symbol, price: value, direction }).then(() => toast(`Alert set: ${inst.symbol} crosses ${direction} ${value}`, 'success')).catch((e) => toast(e.message, 'error'));
+      }}>＋ Alert</button>
       <div className="pointer-events-none absolute left-3 top-2.5 z-10 flex flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[13px] font-semibold tracking-tight" style={{ color: 'var(--text)' }}>

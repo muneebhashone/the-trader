@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { type Candle, normInv, seededRng } from '@trader/shared';
 import {
   datasetKey,
+  loadHistory,
+  cpcv,
+  type Strategy,
   isMemberAt,
   membersAt,
   membersBetween,
@@ -94,6 +97,60 @@ describe('point-in-time membership', () => {
   });
 });
 
+describe('closed price history', () => {
+  it('sorts fetched bars and excludes the currently forming bar with a warning', async () => {
+    const now = Math.floor(Date.now() / 1000), start = Math.floor(now / 86400) * 86400;
+    const mk = (time: number, close: number) => ({ time, open: close, high: close, low: close, close, volume: 1 });
+    const fetch = async () => ({ source: 'test', candles: [mk(start, 110), mk(start - 86400, 100)] });
+    const a = await loadHistory(fetch, 'BTCUSDT', '1d');
+    expect(a.candles).toEqual([mk(start - 86400, 100)]);
+    expect(a.warnings.join(' ')).toMatch(/incomplete.*closed bars/);
+  });
+});
+
+describe('sample-scaled research eligibility', () => {
+  const slow: Strategy = {
+    name: 'slow-clock', description: 'approximately three trades per year', params: {}, warmup: () => 1,
+    onBar(ctx) { if (ctx.i % 100 === 2) ctx.buy({ notional: 0.2 }); else if (ctx.i % 100 === 50 && ctx.position) ctx.exit(); },
+  };
+  const candles = series(2000, 0.0002, 55);
+  const base = { symbol: 'BTCUSDT', tf: '1d', space: {}, config: { fast: true, financing: false } };
+  it('scales the same rule for full samples and each fold and admits a slow strategy', () => {
+    const opt = optimize(candles, slow, base);
+    const cp = cpcv(candles, slow, { ...base, groups: 4, testGroups: 1 });
+    const wf = walkForward(candles, slow, { ...base, folds: 3 });
+    expect(opt.best).not.toBeNull(); expect(cp.best).not.toBeNull(); expect(wf.anyValid).toBe(true);
+    expect(opt.selectionRule).toEqual(cp.selectionRule);
+    expect(opt.selectionRule.minTrades).toBeGreaterThanOrEqual(5);
+    expect(opt.selectionRule.minTrades).toBeLessThan(30);
+    expect(opt.selectionRule.explanation).toMatch(/not evidence of significance/);
+    expect(wf.folds.every(f => f.selectionRule.minTrades >= 5 && f.selectionRule.minTrades < opt.selectionRule.minTrades)).toBe(true);
+  });
+  it('records no trial statistics when every configuration is filtered', () => {
+    const opts = { ...base, minTrades: 10000 };
+    const opt = optimize(candles, slow, opts);
+    const cp = cpcv(candles, slow, opts);
+    const wf = walkForward(candles, slow, { ...opts, folds: 3 });
+    expect(opt.tested).toBe(1); expect(opt.trialStats.n).toBe(0); expect(opt.cumulativeTrials).toBe(0);
+    expect(opt.verdict).toMatch(/no trials.*ledger/i);
+    expect(cp.trialStats.n).toBe(0); expect(cp.cumulativeTrials).toBe(0);
+    expect(cp.headline.reasons.join(' ')).toMatch(/no trials.*ledger/i);
+    expect(wf.anyValid).toBe(false); expect(wf.trialStats!.n).toBe(0);
+    expect(wf.verdict).toMatch(/loosen/i);
+  });
+  it('distinguishes current effective configurations from ledger deflation trials and suppresses thin bands from the headline', () => {
+    const cp = cpcv(candles, slow, { ...base, minTrades: 1, groups: 4, testGroups: 1, purge: 200, priorTrials: { n: 100, sum: 0, sumSq: 0.01 } });
+    expect(cp.configEffectiveN).toBeCloseTo(1);
+    expect(cp.ledgerEffectiveTrials!).toBeGreaterThan(cp.configEffectiveN);
+    expect(cp.oosBandIsDistribution).toBe(false);
+    const headline = cp.headline.reasons.join(' ');
+    expect(headline).toMatch(/configEffectiveN.*correlation-adjusted/);
+    expect(headline).toMatch(/ledgerEffectiveTrials.*DSR and MinBTL/);
+    expect(headline).not.toMatch(/5–95%/);
+    expect(cp.details.oosSharpeBand).toHaveProperty('p5'); expect(cp.details.oosSharpeBand).toHaveProperty('p95');
+  });
+});
+
 describe('multiple-testing ledger', () => {
   it('pools trial statistics exactly', () => {
     const a = [0.01, 0.02, -0.01];
@@ -130,14 +187,29 @@ describe('multiple-testing ledger', () => {
     const again = optimize(c, smaCross, { ...opts, priorTrials: prior });
     expect(again.cumulativeTrials).toBe(fresh.tested + 2000);
     expect(again.luckSharpe).toBeGreaterThan(fresh.luckSharpe);
+    expect(again.runOnlyDeflatedSharpe).toEqual(fresh.runOnlyDeflatedSharpe);
+    expect(again.runOnlyDeflatedSharpe?.label).toMatch(/global ledger by design/);
     if (fresh.deflatedSharpe !== null && again.deflatedSharpe !== null) expect(again.deflatedSharpe).toBeLessThanOrEqual(fresh.deflatedSharpe);
     expect(again.verdict).toMatch(/all \d+ trials run on this data so far/);
+  });
+
+  it('reports rolling and anchored fold setup including effective windows and search filters', () => {
+    const c = series(900, 0.0003, 12);
+    const opts = { symbol: 'SPY', tf: '1d', space: { fast: [5, 10], slow: [50, 100] }, minTrades: 1, folds: 3, maxTrials: 3, config: { slippage: 'off' as const } };
+    const rolling = walkForward(c, smaCross, opts);
+    expect(rolling.trialStats!.n).toBeLessThanOrEqual(4);
+    const anchored = walkForward(c, smaCross, { ...opts, folds: 4, anchored: true });
+    expect(rolling.setup).toMatchObject({ folds: 3, window: 'rolling', anchored: false, oosFraction: 0.25, gridSize: 4, maxTrials: 3 });
+    expect(anchored.setup).toMatchObject({ folds: 4, window: 'anchored', anchored: true, gridSize: 4, maxTrials: 3 });
+    expect(rolling.setup.windows.every(x => x.trainBars > 0 && x.testBars > 0 && x.trainFrom <= x.trainTo && x.trainTo < x.testFrom && x.testFrom <= x.testTo && x.selectionRule.minTrades === 1)).toBe(true);
+    expect(anchored.setup.windows.at(-1)!.trainBars).toBeGreaterThan(anchored.setup.windows[0].trainBars);
+    expect(rolling.setup.windows.map(x => x.trainBars)).toEqual(rolling.folds.map(x => x.trainBars));
   });
 
   it('walk-forward reports the trials it ran, for the ledger', () => {
     const c = series(900, 0.0003, 12);
     const w = walkForward(c, smaCross, { symbol: 'SPY', tf: '1d', space: { fast: [5, 10], slow: [50, 100] }, minTrades: 1, folds: 3, config: { slippage: 'off' } });
     expect(w.trialStats!.n).toBeGreaterThan(0);
-    expect(w.trialStats!.n).toBeLessThanOrEqual(3 * 4);
+    expect(w.trialStats!.n).toBeLessThanOrEqual(3 * 5);
   });
 });

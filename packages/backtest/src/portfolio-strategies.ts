@@ -2,7 +2,7 @@
  * Built-in portfolio strategies: published, well-studied allocation rules, implemented plainly so they
  * double as templates for your own (`strategies/*.ts` with `kind: 'portfolio'`).
  */
-import { KSE100, KSE100_AS_OF } from '@trader/shared';
+import { KSE100, KSE100_AS_OF, cointegration } from '@trader/shared';
 import type { PortfolioStrategy, SymbolView } from './portfolio.ts';
 
 /** annualised-free volatility of daily-ish returns over `n` bars (null if not enough history) */
@@ -126,7 +126,65 @@ export const trendPortfolio: PortfolioStrategy<{ fast: number; slow: number; win
   },
 };
 
-export const BUILTIN_PORTFOLIO_STRATEGIES: PortfolioStrategy<any>[] = [equalWeight, crossSectionalMomentum, riskParity, trendPortfolio];
+export const pairsSpread: PortfolioStrategy<{ lookback: number; formation: number; formationGap: number; refit: number; entryZ: number; exitZ: number; gate: boolean; maxHoldBars: number }> = {
+  name: 'pairs-spread', kind: 'portfolio',
+  description: 'Two-leg log-price spread with a rolling Engle–Granger cointegration gate.',
+  params: {
+    lookback: { type: 'number', default: 60, min: 30, max: 120, step: 30 },
+    formation: { type: 'number', default: 0, min: 0, max: 120, step: 30 },
+    formationGap: { type: 'number', default: 5, min: 1, max: 20, step: 5 },
+    refit: { type: 'number', default: 20, min: 1, max: 60, step: 10 },
+    entryZ: { type: 'number', default: 2, min: 1, max: 3, step: 0.5 },
+    exitZ: { type: 'number', default: 0.5, min: 0, max: 1, step: 0.5 },
+    gate: { type: 'bool', default: true },
+    maxHoldBars: { type: 'number', default: 30, min: 5, max: 90, step: 5 },
+  },
+  warmup: p => (p.formation || p.lookback) + p.formationGap,
+  rebalance: 'bar',
+  onRebalance(ctx) {
+    if (ctx.symbols.length !== 2) throw new Error('pairs-spread requires exactly two symbols');
+    const [a, b] = ctx.symbols.map(s => ctx.sym(s));
+    if (!a.ready || !b.ready || !a.fresh || !b.fresh) return;
+    const n = Math.floor(ctx.params.formation || ctx.params.lookback);
+    const gap = ctx.params.formationGap;
+    const refit = ctx.params.refit;
+    if (n < 10 || !Number.isInteger(ctx.params.formation || ctx.params.lookback) || !Number.isInteger(gap) || gap < 1 || !Number.isInteger(refit) || refit < 1 || ctx.params.entryZ <= ctx.params.exitZ || ctx.params.exitZ < 0 || ctx.params.maxHoldBars < 1) { ctx.exit(); ctx.state.direction = 0; return; }
+    if (Array.from({ length: n + gap }, (_, i) => a.candle(i).time === b.candle(i).time).some(v => !v)) { ctx.exit(); ctx.state.direction = 0; return; }
+    let fit = ctx.state.fit as ReturnType<typeof cointegration> | undefined;
+    const countSinceFit = Number(ctx.state.countSinceFit ?? refit);
+    if (countSinceFit >= refit) {
+      const y = Array.from({ length: n }, (_, i) => Math.log(a.close(gap + n - 1 - i)));
+      const x = Array.from({ length: n }, (_, i) => Math.log(b.close(gap + n - 1 - i)));
+      fit = cointegration(y, x);
+      ctx.state.fit = fit;
+      ctx.state.countSinceFit = 1;
+    } else ctx.state.countSinceFit = countSinceFit + 1;
+    const open = !!fit?.rejects;
+    const count = Number(ctx.state.gateCount ?? 0) + 1;
+    const openCount = Number(ctx.state.gateOpen ?? 0) + (open ? 1 : 0);
+    ctx.state.gateCount = count; ctx.state.gateOpen = openCount;
+    ctx.plot('gateOpenShare', openCount / count);
+    ctx.plot('gateOpen', open ? 1 : 0);
+    if (!fit || fit.beta <= 0) { ctx.exit(); ctx.state.direction = 0; return; }
+    const sd = Math.sqrt(fit.residuals.reduce((sum, r) => sum + r * r, 0) / (n - 1));
+    if (!(sd > 0)) { ctx.exit(); ctx.state.direction = 0; return; }
+    const z = (Math.log(a.close()) - fit.alpha - fit.beta * Math.log(b.close())) / sd;
+    ctx.plot('spreadZ', z); ctx.plot('beta', fit.beta); ctx.plot('adf', fit.adf);
+    let direction = Number(ctx.state.direction ?? 0);
+    let held = Number(ctx.state.held ?? 0);
+    if (direction && (direction * z >= -ctx.params.exitZ || held >= ctx.params.maxHoldBars || (ctx.params.gate && !open))) { direction = 0; held = 0; }
+    else if (!direction && (!ctx.params.gate || open)) {
+      if (z <= -ctx.params.entryZ) direction = 1;
+      else if (z >= ctx.params.entryZ) direction = -1;
+    }
+    ctx.state.direction = direction;
+    ctx.state.held = direction ? held + 1 : 0;
+    if (!direction) ctx.exit();
+    else { const w = 1 / (1 + fit.beta); ctx.target({ [a.symbol]: direction * w, [b.symbol]: -direction * fit.beta * w }); }
+  },
+};
+
+export const BUILTIN_PORTFOLIO_STRATEGIES: PortfolioStrategy<any>[] = [equalWeight, crossSectionalMomentum, riskParity, trendPortfolio, pairsSpread];
 
 /** Ready-made universes for `@name` in the CLI and the Lab. Today's lists: survivorship applies. */
 export const UNIVERSES: Record<string, { symbols: string[]; description: string }> = {

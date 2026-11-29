@@ -1,3 +1,5 @@
+> **Historical document.** This is the v0.1 design draft. It is out of date: real broker routing, options and many data sources have since been added, and "real everything except money" overstates it — paper fills are a model, measured against a broker's paper account, not a live venue. **README.md and docs/THE-BAR.md are the current source of truth.**
+
 # The Trader — Product Spec (v0.1, draft for review)
 
 A local trading simulator: real markets, real prices, real order mechanics, fake money.

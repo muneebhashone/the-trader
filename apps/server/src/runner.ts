@@ -1,3 +1,4 @@
+import { DEFAULT_RULES, DEFAULT_SETTINGS } from '@trader/engine';
 /**
  * Forward test: run a Strategy Lab strategy, unchanged, on live data against a dedicated paper account.
  *
@@ -10,7 +11,7 @@
  * Drift report: the backtest of the same period is the prediction; the paper account is what happened with
  * live quotes, real spread and real timing. Their gap is the forward-test result.
  */
-import { allStrategies, loadHistory, runBacktest, type BacktestResult, warmupBars, defaultParams } from '@trader/backtest';
+import { allStrategies, loadHistory, loadStrategyAssets, runBacktest, type BacktestResult, warmupBars, defaultParams } from '@trader/backtest';
 import type { MarketHub } from '@trader/data';
 import { type Candle, resolveInstrument, tfSeconds } from '@trader/shared';
 import type { BrokerManager } from './brokers.ts';
@@ -23,7 +24,7 @@ export interface RunSpec {
   strategy: string;
   symbol: string;
   tf: string;
-  params: Record<string, number>;
+  params: import('@trader/backtest').Params;
   risk: number;
   balance: number;
   accountId: string;
@@ -113,14 +114,15 @@ export class StrategyRunner {
     if (this.timer) clearInterval(this.timer);
   }
 
-  async start(req: { strategy: string; symbol: string; tf: string; params?: Record<string, number>; risk?: number; balance?: number; shadow?: boolean }): Promise<RunSpec> {
+  async start(req: { strategy: string; symbol: string; tf: string; params?: import('@trader/backtest').Params; risk?: number; balance?: number; shadow?: boolean }): Promise<RunSpec> {
     const { strategies } = await allStrategies(STRATEGY_DIR);
     const s = strategies.find((x) => x.name === req.strategy);
     if (!s) throw new Error(`unknown strategy ${req.strategy}`);
     const inst = resolveInstrument(req.symbol);
     tfSeconds(req.tf);
     const balance = req.balance ?? 10000;
-    const acc = this.brokers.create(`Run · ${s.name} · ${inst.display} ${req.tf}`, 'live', balance, true, req.shadow ? { route: { shadow: true } } : undefined);
+    // a forward test mirrors the backtest, so it runs on the research defaults (no retail rules or caps)
+    const acc = this.brokers.create(`Run · ${s.name} · ${inst.display} ${req.tf}`, 'live', balance, true, { ...DEFAULT_SETTINGS, rules: { ...DEFAULT_RULES, enabled: false }, ...(req.shadow ? { route: { shadow: true } } : {}) });
     const tf = tfSeconds(req.tf);
     const spec: RunSpec = {
       id: uid(),
@@ -194,12 +196,15 @@ export class StrategyRunner {
     // the new bar, known only by its opening price (= the live price now)
     const openBar: Candle = { time: lastClosed.time + tf, open: price, high: price, low: price, close: price, volume: 0 };
     const series = [...closed, openBar];
+    const fetchAsset = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
+    const assets = await loadStrategyAssets(fetchAsset, strategy, spec.tf, closed);
     let tradeFrom = series.findIndex((c) => c.time >= spec.startedAt);
     if (tradeFrom < 0) tradeFrom = series.length - 1;
     const res = runBacktest(series, strategy, {
       symbol: inst.symbol,
       tf: spec.tf,
       params: spec.params,
+      assets,
       config: { balance: spec.balance, risk: spec.risk, tradeFrom, closeAtEnd: false },
     });
     this.last.set(spec.id, res);

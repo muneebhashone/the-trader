@@ -167,7 +167,7 @@ export const EDGE_CATEGORIES: { id: EdgeCategory; label: string; blurb: string }
   { id: 'playbooks', label: 'Playbooks', blurb: 'The professional strategies whose edge is structural: basis, carry, vol premium, arb.' },
   { id: 'china', label: 'China', blurb: 'The most engineered equity market on earth — and the grey channels around it.' },
   { id: 'russia', label: 'Russia', blurb: 'A severed market: blocked assets, Type-C accounts, stablecoin rails, mirror trades.' },
-  { id: 'illegal', label: 'Illegal', blurb: 'Actually against the rules. Enforcement is probabilistic — price that in.' },
+  { id: 'illegal', label: 'Illegal: recognise and defend', blurb: 'Against the rules. Learn the footprints so you are not the victim or the exit liquidity, and the line so you never cross it.' },
 ];
 
 export const EDGE_TIERS: { tier: EdgeTier; label: string; blurb: string }[] = [

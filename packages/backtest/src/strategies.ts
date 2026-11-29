@@ -12,12 +12,35 @@ export const buyAndHold: Strategy<{}> = {
   params: {},
   warmup: () => 1,
   onBar(ctx) {
-    if (!ctx.position && !ctx.state.done) {
-      ctx.buy({ notional: 1, tag: 'hold' });
-      ctx.state.done = true;
-    }
+    if (!ctx.position) ctx.buy({ notional: 1, tag: 'hold' });
   },
 };
+
+type TrendParams = { fast: number; slow: number; shorts: number };
+function stateTrend(kind: 'ema' | 'sma'): Strategy<TrendParams> {
+  return {
+    name: `${kind}-trend`, description: `State-based ${kind.toUpperCase()} trend: hold long above the slow average, optionally short below.`,
+    params: {
+      fast: { type: 'number', default: 20, min: 5, max: 50, step: 5 },
+      slow: { type: 'number', default: 100, min: 50, max: 250, step: 25 },
+      shorts: { type: 'number', ...shortsSpec },
+    },
+    warmup: p => Math.max(p.fast, p.slow) + 2,
+    onBar(ctx) {
+      const { fast, slow, shorts } = ctx.params;
+      if (fast >= slow) return;
+      const f = ctx.ind[kind](fast), s = ctx.ind[kind](slow);
+      if (f === null || s === null) return;
+      if (f > s && ctx.position?.side !== 'long') ctx.buy({ notional: 1, tag: 'trend long' });
+      else if (f < s && ctx.position?.side !== 'short') {
+        if (shorts) ctx.sell({ notional: 1, tag: 'trend short' });
+        else if (ctx.position?.side === 'long') ctx.exit();
+      }
+    },
+  };
+}
+export const emaTrend = stateTrend('ema');
+export const smaTrend = stateTrend('sma');
 
 export const smaCross: Strategy<{ fast: number; slow: number; atrStop: number; shorts: number }> = {
   name: 'sma-cross',
@@ -190,4 +213,41 @@ export const trendPullback: Strategy<{ fastEma: number; slowEma: number; pullEma
   },
 };
 
-export const BUILTIN_STRATEGIES: Strategy<any>[] = [buyAndHold, smaCross, donchianBreakout, rsiReversion, bollingerReversion, macdTrend, trendPullback];
+/** Example pair uses SPY as the reference; hedge is a reserved placeholder: only the main symbol is traded. */
+export const pairsZscore: Strategy<{ lookback: number; entryZ: number; exitZ: number; hedge: string }> = {
+  name: 'pairs-zscore',
+  description: 'Trade the main symbol against a rolling log-price regression on SPY; no hedge leg is placed.',
+  assets: ['SPY'],
+  params: {
+    lookback: { default: 30, min: 20, max: 60, step: 10 },
+    entryZ: { default: 2, min: 1, max: 3, step: 0.5 },
+    exitZ: { default: 0.5, min: 0, max: 1, step: 0.5 },
+    hedge: { type: 'enum', default: 'none', options: ['none'], label: 'reserved; no hedge leg' },
+  },
+  warmup: () => 1,
+  onBar(ctx) {
+    const a = ctx.asset('SPY');
+    if (!a.bars || ctx.close() <= 0 || a.close() <= 0) return;
+    const pairs = (ctx.state.pairs ??= []) as [number, number][];
+    pairs.push([Math.log(a.close()), Math.log(ctx.close())]);
+    if (pairs.length > ctx.params.lookback) pairs.shift();
+    if (pairs.length < ctx.params.lookback || pairs.length < 2) return;
+    const mx = pairs.reduce((s, p) => s + p[0], 0) / pairs.length;
+    const my = pairs.reduce((s, p) => s + p[1], 0) / pairs.length;
+    const variance = pairs.reduce((s, p) => s + (p[0] - mx) ** 2, 0);
+    if (variance <= 1e-15) return;
+    const beta = pairs.reduce((s, p) => s + (p[0] - mx) * (p[1] - my), 0) / variance;
+    const spreads = pairs.map(([x, y]) => y - beta * x);
+    const mean = spreads.reduce((s, x) => s + x, 0) / spreads.length;
+    const sd = Math.sqrt(spreads.reduce((s, x) => s + (x - mean) ** 2, 0) / spreads.length);
+    if (sd <= 1e-15) return;
+    const z = (spreads[spreads.length - 1] - mean) / sd;
+    ctx.plot('zscore', z);
+    ctx.plot('beta', beta);
+    if (ctx.position && Math.abs(z) <= ctx.params.exitZ) ctx.exit();
+    else if (!ctx.position && z <= -ctx.params.entryZ) ctx.buy();
+    else if (!ctx.position && z >= ctx.params.entryZ) ctx.sell();
+  },
+};
+
+export const BUILTIN_STRATEGIES: Strategy<any>[] = [buyAndHold, emaTrend, smaTrend, smaCross, donchianBreakout, rsiReversion, bollingerReversion, macdTrend, trendPullback, pairsZscore];
