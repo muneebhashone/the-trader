@@ -72,17 +72,17 @@ export interface PortfolioRisk {
    * Christoffersen clustering and the Basel zone, for historical simulation and EWMA-filtered HS.
    */
   validation: VarValidation | null;
-  /** the VaR to quote: the recommended model's 95/99 (FHS when its backtest is the one that passes) */
+  /** The selected model's VaR and ES. See headline for the validated level. */
   quoted: {
     model: 'FHS' | 'HS';
     var95: number;
     var99: number;
-    /** ES 97.5% from the same model as the VaR above (so it is never below that model's VaR99 by construction of a different model) */
+    /** ES 97.5% estimated using the same model and window as the quoted VaRs */
     es975: number;
     /** which levels pass their own backtest on this book (Kupiec and Christoffersen); null = too little history */
     validated: { var95: boolean | null; var99: boolean | null };
-    /** the level to lead with: the 99% when it is validated and the 95% is not */
-    headline: 'var95' | 'var99';
+    /** Validated VaR level to lead with, or null if neither level passed. */
+    headline: 'var95' | 'var99' | null;
     why: string;
   };
   /** FHS (EWMA-filtered) 1-day VaR, which reacts to the current volatility regime */
@@ -290,14 +290,17 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
       const m99 = fhs ? validation!.fhs99 : validation?.hs99;
       // the quoted numbers come from the estimator the backtest validated (the last 250 days), for HS as for FHS
       const es = fhs ? shortfall(pnl, { model: 'fhs' }) ?? es975 : validation ? shortfall(pnl, { model: 'hs' }) ?? es975 : es975;
-      const validated = { var95: m95 ? m95.pass : null, var99: m99 ? m99.pass : null };
+      const validated = {
+        var95: m95 ? m95.pass && m95.zone !== 'red' : null,
+        var99: m99 ? m99.pass && m99.zone !== 'red' : null,
+      };
       return {
         model: fhs ? 'FHS' : 'HS',
         var95: fhs ? validation!.fhs95!.varNow : validation?.hs95 ? validation.hs95.varNow : var95,
         var99: fhs ? validation!.fhs99!.varNow : validation?.hs99 ? validation.hs99.varNow : var99,
         es975: es,
         validated,
-        headline: validated.var99 && validated.var95 === false ? 'var99' : 'var95',
+        headline: validated.var95 ? 'var95' : validated.var99 ? 'var99' : null,
         why: validation ? validation.summary : 'too little history to backtest the VaR: plain historical simulation, unvalidated',
       };
     })(),

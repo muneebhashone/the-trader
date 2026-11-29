@@ -220,6 +220,45 @@ describe('trader-mcp tools', () => {
     expect(bodies[2].minTrades).toBeUndefined();
     await client.close();
   });
+  it('returns a compact research decision with a full-detail opt-in', async () => {
+    const equity = Array.from({ length: 75 }, (_, i) => ({ time: i, equity: 1000 }));
+    const headline = { deflation: { deskLedger: { value: 0.066, rawTrials: 1000 }, runOnly: { value: 0.997, rawTrials: 25 } },
+      pboAssessment: { status: 'diagnostic' }, verdict: 'inconclusive' };
+    const { f } = fakeServer({ 'POST /api/backtest': body => {
+      expect(body.full).toBeUndefined();
+      return { trials: { thisRun: 25 }, result: { headline, equity, trials: [{ params: {} }], metrics: { trades: 34 }, bestResult: { equity } } };
+    } });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const args = { strategy: 'slow', mode: 'cpcv', symbol: 'SPY' };
+    const brief = (await call('research_run', args)).json;
+    expect(brief.data).toMatchObject({ trials: { thisRun: 25 }, result: { headline, metrics: { trades: 34 } } });
+    expect(brief.data.result.equity).toBeUndefined();
+    expect(brief.data.result.trials).toBeUndefined();
+    expect(brief.data.result.bestResult.equity).toBeUndefined();
+    expect(brief.provenance.truncated).toContain('result.equity: omitted');
+    const full = (await call('research_run', { ...args, full: true })).json;
+    expect(full.data.result.equity).toHaveLength(75);
+    expect(full.data.result.bestResult.equity).toHaveLength(75);
+    expect(full.data.result.trials).toHaveLength(1);
+    await client.close();
+  });
+  it('summarises scenario contributions and retains the full leg rows on request', async () => {
+    const positions = Array.from({ length: 7 }, (_, i) => ({
+      symbol: `leg-${i}`, pnl: -i - 1, method: 'beta', r2: 0.25, betaQuality: 'weak',
+    }));
+    const { f } = fakeServer({ 'POST /api/risk/scenarios': body => {
+      expect(body.full).toBeUndefined();
+      return { scenarios: [{ name: 'equities', pnl: -28, pnlExcludingWeakFit: 0, weakFit: { count: 7, pnl: -28 }, positions }] };
+    } });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const brief = (await call('risk_scenarios', {})).json.data.scenarios[0];
+    expect(brief).toMatchObject({ pnl: -28, pnlExcludingWeakFit: 0, weakFit: { count: 7, pnl: -28 }, positionCount: 7 });
+    expect(brief.positions).toBeUndefined();
+    expect(brief.largestWeakContributors.map((p: { symbol: string }) => p.symbol)).toEqual(['leg-6', 'leg-5', 'leg-4']);
+    expect((await call('risk_scenarios', { full: true })).json.data.scenarios[0].positions).toHaveLength(7);
+    await client.close();
+  });
+
   it('returns modelled scenario results with provenance and forwards custom shocks', async () => {
     const { f } = fakeServer({
       'POST /api/risk/scenarios': (body) => {

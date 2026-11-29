@@ -87,6 +87,9 @@ describe('Pro Day acceptance (mocked feeds)', () => {
     expect(a.status).toBe(200);
     accountId = a.json.account?.id ?? a.json.accountId ?? a.json.id;
     expect(accountId).toBeTruthy();
+    const emptyRisk = await call('GET', `/api/risk?accountId=${accountId}`);
+    expect(emptyRisk.json).toMatchObject({ headline: null, headlineNote: expect.stringMatching(/no validated VaR/i),
+      volatility: { fractionOfGrossExposure: null, grossExposureUsd: 0 } });
     expect((await call('POST', `/api/accounts/${accountId}/activate`)).json.ok).toBe(true);
     const px = close(Math.floor(Date.now() / 1000 / DAY) - 1);
     (server.brokers as any).onLiveQuote({ symbol: 'BTCUSDT', bid: px - 1, ask: px + 1, last: px, time: Math.floor(Date.now() / 1000), source: 'test' });
@@ -104,6 +107,8 @@ describe('Pro Day acceptance (mocked feeds)', () => {
 
   it('book risk: VaR from history, validated by its own backtest', async () => {
     const r = await call('GET', `/api/risk?accountId=${accountId}`);
+    expect(r.json.volatility).toMatchObject({ denominator: expect.stringMatching(/gross USD exposure/i) });
+    expect(r.json.volatility.fractionOfGrossExposure).toBeCloseTo(r.json.volUsd / r.json.grossExposure);
     expect(r.json.sources).toContainEqual(expect.objectContaining({ symbol: 'BTCUSDT', venue: 'binance', transport: 'rest' }));
     expect(r.status).toBe(200);
     expect(r.json.var95).toBeGreaterThan(0);

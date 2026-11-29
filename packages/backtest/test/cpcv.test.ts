@@ -41,6 +41,29 @@ describe('cpcv', () => {
     expect(r.runOnlyDeflatedSharpe?.label).toMatch(/global ledger by design/);
   });
 
+  it('keeps inherited trials out of OOS support and displays both DSR bases', () => {
+    const r = cpcv(walk(900, 11, 0.001), donchian, {
+      symbol: 'BTCUSDT', tf: '1d', space: { entry: [20, 21] }, minTrades: 0, purge: 0,
+      priorTrials: { n: 500, sum: 0, sumSq: 2 },
+    });
+    expect(r.pathSharpes.length).toBeGreaterThanOrEqual(6);
+    expect(r.configEffectiveN).toBeLessThan(3);
+    expect(r.oosBandIsDistribution).toBe(false);
+    expect(r.headline.deflation).toMatchObject({
+      deskLedger: { value: r.deflatedSharpe, rawTrials: r.cumulativeTrials, effectiveTrials: r.ledgerEffectiveTrials },
+      runOnly: { value: r.runOnlyDeflatedSharpe?.value, rawTrials: r.trialStats.n },
+      inheritedTrials: 500,
+    });
+    expect(r.headline.pbo).not.toBeNull();
+    expect(r.headline.pboAssessment).toMatchObject({
+      status: 'diagnostic',
+      reasons: expect.arrayContaining([expect.stringMatching(/effective current-run/)]),
+      method: expect.stringMatching(/CSCV.*independent/),
+    });
+    expect(r.headline.reasons.join(' ')).toMatch(/Desk-ledger DSR.*500 inherited.*run-only DSR/i);
+    expect(r.headline.verdict).not.toBe('likely-real');
+  });
+
   it('on a strongly rising market, beating cash is not enough: it must beat buy & hold', () => {
     const r = cpcv(walk(1200, 3, 0.002), donchian, { symbol: 'BTCUSDT', tf: '1d', maxTrials: 30 });
     expect(r.vsHold).not.toBeNull();

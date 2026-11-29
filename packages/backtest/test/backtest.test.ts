@@ -211,6 +211,10 @@ describe('execution timing', () => {
     const t = r.trades[0];
     expect(t.exitPrice).toBeCloseTo(95, 6);
     expect(t.grossPnl).toBeCloseTo(-200, 0);
+    expect(r.metrics.positionSizing).toMatchObject({
+      filledEntries: { stopRisk: 1, notional: 0, explicitQty: 0 },
+      defaultStopRiskFraction: 0.01, stopRiskFractionRange: [0.02, 0.02], notionalFractionRange: null,
+    });
   });
 
   it('a costed buy-and-hold lands just under the raw price change', () => {
@@ -220,6 +224,10 @@ describe('execution timing', () => {
     expect(r.metrics.totalReturn).toBeLessThan(r.metrics.holdReturn + 1e-9);
     expect(1 + r.metrics.totalReturn).toBeGreaterThan((1 + r.metrics.holdReturn) * 0.99);
     expect(r.metrics.fees).toBeGreaterThan(0);
+    expect(r.metrics.positionSizing).toMatchObject({
+      filledEntries: { stopRisk: 0, notional: 1, explicitQty: 0 },
+      stopRiskFractionRange: null, notionalFractionRange: [1, 1],
+    });
   });
 
   it('flags bars where both stop and target were inside the bar', () => {

@@ -11,7 +11,7 @@
  * Every result is a provenance envelope (see provenance.ts).
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { isMarketOpen, lastSessionClose, resolveInstrument } from '@trader/shared';
+import { isMarketOpen, lastSessionClose, resolveInstrument, type ScenarioReport } from '@trader/shared';
 import { z } from 'zod';
 import { TraderApi, TraderHttpError, TraderOffline } from './api.ts';
 import { ConfirmStore } from './confirm.ts';
@@ -109,6 +109,37 @@ const toUnix = (s?: string) => {
   if (Number.isNaN(t)) throw new Error(`Bad date "${s}" (use YYYY-MM-DD or unix seconds)`);
   return Math.floor(t / 1000);
 };
+
+const RESEARCH_DETAIL = ['candles', 'equity', 'plots', 'signals', 'weights', 'pathSharpes', 'oosSharpe', 'trainingActivity', 'groupsTried', 'chosen', 'activityTimes'];
+
+function researchEnvelope(endpoint: string, result: any, full = false, includeTrades = false) {
+  const res = result?.result;
+  const tradeCount = Array.isArray(res?.trades) ? res.trades.length : undefined;
+  return envelope(endpoint, { ...result, tradeCount }, full ? { max: Infinity } : {
+    drop: RESEARCH_DETAIL,
+    dropArrays: ['trials', ...(includeTrades ? [] : ['trades'])],
+    max: 24,
+    notes: ['Decision summary. Set full: true for all series, trials and diagnostics returned by the server.'],
+  });
+}
+
+function scenarioEnvelope(report: ScenarioReport, full: boolean) {
+  const endpoint = 'POST /api/risk/scenarios';
+  if (full) return envelope(endpoint, report, { max: Infinity });
+  const scenarios = report.scenarios.map(({ positions = [], ...scenario }) => {
+    const ranked = positions.filter(p => p.pnl !== null).sort((a, b) => Math.abs(b.pnl!) - Math.abs(a.pnl!));
+    const brief = ({ symbol, underlying, method, betaQuality, pnl, r2, ivShift }: ScenarioReport['scenarios'][number]['positions'][number]) =>
+      ({ symbol, underlying, method, betaQuality, pnl, r2, ivShift });
+    return {
+      ...scenario,
+      positionCount: positions.length,
+      largestContributors: ranked.slice(0, 3).map(brief),
+      largestWeakContributors: ranked.filter(p => p.betaQuality === 'weak').slice(0, 3).map(brief),
+      unmapped: positions.filter(p => p.pnl === null).map(p => p.symbol),
+    };
+  });
+  return envelope(endpoint, { ...report, scenarios }, { notes: ['Shows up to three largest priced and weak-fit contributions per shock. Set full: true for every position and leg.'] });
+}
 
 const RO = { readOnlyHint: true, openWorldHint: true } as const;
 
@@ -388,8 +419,8 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     [
       'Run the Strategy Lab. Every fill goes through the same broker as the paper account (spread, fees, slippage, impact, financing at the historical rate), orders fill at the next bar open, and optimise/walk-forward deflate the winner against every trial ever run on that data.',
       'mode: backtest | optimize | walkforward | cpcv | portfolio | portfolio-optimize | portfolio-walkforward. `cpcv` accepts `symbol` or a portfolio `universe`; other single-symbol modes need `symbol` and portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
-      '`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5–95% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Quote warmup bars, fundingCoverage when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `runOnlyDeflatedSharpe`, `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.',
-      'Report the deflated / out-of-sample numbers, not the in-sample best. Long equity curves are downsampled.',
+      '`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5–95% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report `positionSizing`, warmup bars, fundingCoverage when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.',
+      'Defaults to a decision summary. Set full: true for all server detail including equity curves.',
     ].join(' '),
     {
       mode: z.enum(['backtest', 'optimize', 'walkforward', 'cpcv', 'portfolio', 'portfolio-optimize', 'portfolio-walkforward']).default('backtest'),
@@ -419,23 +450,20 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       purge: z.number().int().min(0).optional(),
       embargo: z.number().min(0).max(1).optional(),
       includeTrades: z.boolean().default(false),
+      full: z.boolean().default(false).describe('Include curves, trials and all other details returned by the server.'),
     },
     { readOnlyHint: false, openWorldHint: true, idempotentHint: true },
-    async ({ from, to, includeTrades, ...a }) => {
-      const r = await api.post('backtest', { ...a, from: toUnix(from), to: toUnix(to) }, 600_000);
-      const drop = ['candles', 'plots', ...(includeTrades ? [] : ['trades'])];
-      const res = r?.result;
-      const tradeCount = Array.isArray(res?.trades) ? res.trades.length : undefined;
-      return text(envelope(`POST /api/backtest (${a.mode})`, { ...r, tradeCount }, { drop, max: 60 }));
-    },
+    async ({ from, to, includeTrades, full, ...a }) =>
+      text(researchEnvelope(`POST /api/backtest (${a.mode})`, await api.post('backtest', { ...a, from: toUnix(from), to: toUnix(to) }, 600_000), full, includeTrades)),
   );
 
   tool('research_runs', 'Recorded Lab runs (newest first): id, mode, strategy, symbols, range, code commit and hash, data and result hashes, headline numbers. Cite the run id in any research memo.', { limit: z.number().int().max(300).default(20) }, RO, async ({ limit }) =>
     text(envelope('GET /api/lab-runs', await api.get('lab-runs', { limit }))),
   );
   tool('research_walkforward', 'Walk-forward optimisation with optional trade-count and drawdown filters.', {
+    full: z.boolean().default(false),
     strategy: z.string(), symbol: z.string().optional(), universe: z.string().optional(), tf: z.string().default('1d'), from: z.string().optional(), to: z.string().optional(), params: z.record(z.string(), z.number()).optional(), optimize: z.array(z.string()).optional(), objective: z.enum(['sharpe', 'sortino', 'return', 'calmar', 'expectancy', 'profit_factor']).optional(), folds: z.number().int().optional(), oosFraction: z.number().min(0).max(1).optional(), anchored: z.boolean().optional(), minTrades: z.number().int().min(0).optional(), maxDrawdown: z.number().min(0).optional(), maxTrials: z.number().int().optional(), perp: z.boolean().optional(), calibrated: z.boolean().optional(), costMultiplier: z.number().min(0).optional(),
-  }, { readOnlyHint: false, openWorldHint: true, idempotentHint: true }, async ({ from, to, ...args }) => text(envelope('POST /api/backtest (walkforward)', await api.post('backtest', { ...args, mode: args.universe ? 'portfolio-walkforward' : 'walkforward', from: toUnix(from), to: toUnix(to) }, 600_000), { drop: ['candles', 'plots', 'trades'], max: 60 })));
+  }, { readOnlyHint: false, openWorldHint: true, idempotentHint: true }, async ({ from, to, full, ...args }) => text(researchEnvelope('POST /api/backtest (walkforward)', await api.post('backtest', { ...args, mode: args.universe ? 'portfolio-walkforward' : 'walkforward', from: toUnix(from), to: toUnix(to) }, 600_000), full)));
   tool(
     'research_replay',
     'Re-run a recorded Lab run from its stored data snapshot and check the result matches bit for bit; if not, says whether the code changed since. Use it to prove a result before relying on it.',
@@ -460,19 +488,20 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     .describe('what-if: proposed option trades, fully revalued with the book (same pricing, calendar gap and DVOL rule as held options)');
   const optQ = (a?: { symbol: string; qty: number }[]) => a?.map((x) => `${x.symbol}:${x.qty}`).join(',');
 
-  tool('risk_book', "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. var95 / var99 are the backtest-recommended model's (varModel: FHS or HS; plain historical as var95Hs / var99Hs): previews quote the same number. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).", { accountId: acctId, add: adds, addOptions: optAdds }, RO, async ({ accountId, add, addOptions }) =>
+  tool('risk_book', "The book's 1-day historical VaR (95/99), expected shortfall (97.5), volatility, correlations, each position's share of tail loss, and the worst real days replayed on today's positions. Use headline only when a VaR level passed validation. A null headline means no validated VaR. Volatility specifies USD and its gross-exposure denominator. var95 / var99 are from the selected model (varModel: FHS or HS; plain historical as var95Hs / var99Hs): previews quote the same number. `add` tests a linear trade first, `addOptions` a proposed option structure (fully revalued).", { accountId: acctId, add: adds, addOptions: optAdds }, RO, async ({ accountId, add, addOptions }) =>
     text(envelope('GET /api/risk', await api.get('risk', { accountId, add: addQ(add), addOptions: optQ(addOptions) }, 120_000))),
   );
   tool('risk_stress', "Today's book (plus any `add`) replayed through 2008, the 2015 CNY devaluation, Covid, the 2022 rate shock, LUNA, FTX and SVB, from real daily closes, with labelled proxies. `addOptions` replays a proposed option structure with the book. `roll: true` keeps option hedges on at constant tenor (expiring legs are re-opened at the same moneyness) instead of holding them to expiry; when options expire inside a window and roll is not set, `rolled` carries that replay too, next to the held one.", { accountId: acctId, add: adds, addOptions: optAdds, roll: z.boolean().optional() }, RO, async ({ accountId, add, addOptions, roll }) =>
-    text(envelope('GET /api/stress', await api.get('stress', { accountId, add: addQ(add), addOptions: optQ(addOptions), roll: roll ? '1' : undefined }, 180_000))),
+    text(envelope('GET /api/stress', await api.get('stress', { accountId, add: addQ(add), addOptions: optQ(addOptions), roll: roll === undefined ? undefined : roll ? '1' : '0' }, 180_000))),
   );
-  tool('risk_scenarios', 'Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. Incomplete results exclude unknown positions. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).', {
+  tool('risk_scenarios', 'Model hypothetical factor moves on the book; joint betas use up to 500 daily returns and options are fully revalued. The total excluding weak beta fits is a sensitivity. Incomplete results exclude unknown positions. Set full: true for every position and leg. Returns are decimal fractions; IV shifts are volatility points (20 = +0.20 IV).', {
     accountId: acctId,
+    full: z.boolean().default(false),
     add: adds,
     addOptions: optAdds,
     includeBuiltins: z.boolean().optional().describe('Defaults to true; set false to run only custom shocks.'),
     shocks: z.array(z.object({ name: z.string(), moves: z.record(z.string(), z.number().min(-1)), ivShift: z.number().optional(), ivShifts: z.record(z.string(), z.number()).optional() })).optional().describe('Custom scenarios, e.g. {name:"SPY -10%",moves:{SPY:-0.1},ivShift:20}; ivShifts overrides ivShift by underlying.'),
-  }, RO, async (args) => text(envelope('POST /api/risk/scenarios', await api.post('risk/scenarios', args, 120_000))));
+  }, RO, async ({ full, ...args }) => text(scenarioEnvelope(await api.post<ScenarioReport>('risk/scenarios', args, 120_000), full)));
 
   // ------------------------------------------------------------------ journal / analytics
   tool(
@@ -564,7 +593,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
             var95: { before: before.quoted?.var95 ?? before.var95, after: after.quoted?.var95 ?? after.var95 },
             var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
             es975: { before: before.es975, after: after.es975, model: after.es975Model },
-            headline: after.headline, validated: after.validated,
+            headline: after.headline, headlineNote: after.headlineNote, validated: after.validated,
             worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
           };
         } catch (e) {
@@ -636,7 +665,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
               var99: { before: before.quoted?.var99 ?? before.var99, after: after.quoted?.var99 ?? after.var99 },
               var99Hs: { before: before.var99Hs ?? before.var99, after: after.var99Hs ?? after.var99 },
               es975: { before: before.es975, after: after.es975, model: after.es975Model },
-            headline: after.headline, validated: after.validated,
+              headline: after.headline, headlineNote: after.headlineNote, validated: after.validated,
               worstCrisis: { before: wb && { id: wb.crisis?.id, pnl: wb.pnl }, after: wa && { id: wa.crisis?.id, pnl: wa.pnl } },
               worstScenarioAfter: worstScen && { name: worstScen.name, pnl: worstScen.pnlUsd ?? worstScen.pnl },
               method: after.options?.method,
@@ -685,6 +714,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
           const [before, after] = await Promise.all([api.get('risk', { accountId }, 120_000), api.get('risk', { accountId, add: `${p.symbol}:${signed}` }, 120_000)]);
           risk = {
             model: `${after.quoted?.model ?? 'HS'} (the backtest-recommended model, same as risk_book)`,
+            headline: after.headline, headlineNote: after.headlineNote, validated: after.validated,
             var95Before: before.quoted?.var95 ?? before.var95,
             var95After: after.quoted?.var95 ?? after.var95,
             var99Before: before.quoted?.var99 ?? before.var99,

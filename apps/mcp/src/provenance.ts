@@ -150,9 +150,10 @@ export function provenance(endpoint: string, data: unknown, nowSec = Date.now() 
  * Shrink a response to fit a model's context without hiding anything that matters: arrays longer than `max`
  * are downsampled evenly (first and last kept), keys in `drop` are removed, and every cut is listed.
  */
-export function compact(data: unknown, opts: { max?: number; drop?: string[] } = {}): { data: unknown; truncated: string[] } {
+export function compact(data: unknown, opts: { max?: number; drop?: string[]; dropArrays?: string[] } = {}): { data: unknown; truncated: string[] } {
   const max = opts.max ?? 120;
   const drop = new Set(opts.drop ?? []);
+  const dropArrays = new Set(opts.dropArrays ?? []);
   const truncated: string[] = [];
   const walk = (v: unknown, path: string): unknown => {
     if (Array.isArray(v)) {
@@ -167,7 +168,7 @@ export function compact(data: unknown, opts: { max?: number; drop?: string[] } =
     if (v && typeof v === 'object') {
       const out: Record<string, unknown> = {};
       for (const [k, x] of Object.entries(v)) {
-        if (drop.has(k) && x !== null && typeof x === 'object') {
+        if ((drop.has(k) && x !== null && typeof x === 'object') || (dropArrays.has(k) && Array.isArray(x))) {
           truncated.push(`${path ? `${path}.` : ''}${k}: omitted`);
           continue;
         }
@@ -187,7 +188,7 @@ export function compact(data: unknown, opts: { max?: number; drop?: string[] } =
 }
 
 /** The standard tool result: provenance first, then the (compacted) data. */
-export function envelope(endpoint: string, data: unknown, opts: { max?: number; drop?: string[]; notes?: string[]; nowSec?: number } = {}) {
+export function envelope(endpoint: string, data: unknown, opts: { max?: number; drop?: string[]; dropArrays?: string[]; notes?: string[]; nowSec?: number } = {}) {
   const prov = provenance(endpoint, data, opts.nowSec);
   const c = compact(data, opts);
   if (c.truncated.length) prov.truncated = c.truncated;

@@ -23,6 +23,24 @@ describe('scenario shocks', () => {
     expect(out.scenarios[0].pnl).toBeCloseTo(-50, 8);
     expect(out.scenarios[0].label).toBe('modelled shock, not a historical observation');
   });
+  it('retains a weak beta in the full estimate and excludes its linear and option P&L from the sensitivity', () => {
+    const leg = { ...option, symbol: 'ABC-C', underlying: 'ABC' };
+    const history = { SPY: series(factor), ABC: series(factor.map((r, i) => 0.65 * r + other[i])) };
+    const result = scenarioShock({
+      positions: [{ symbol: 'SPY', exposureUsd: -1000 }, { symbol: 'ABC', exposureUsd: 1000 }],
+      options: [leg],
+    }, history, 10_000, [{ name: 'test', moves: { SPY: -0.1 }, ivShift: 5 }]).scenarios[0];
+    const [, linear, opt] = result.positions;
+    expect(linear.r2).toBeLessThan(0.30);
+    expect(linear.betaQuality).toBe('weak');
+    expect(opt.betaQuality).toBe('weak');
+    expect(result.weakFit).toMatchObject({ count: 2, retainedPositions: 1, minR2: 0.30 });
+    expect(result.weakFit.pnl).toBeCloseTo(linear.pnl! + opt.pnl!);
+    expect(result.pnl).toBeCloseTo(100 + result.weakFit.pnl);
+    expect(result.pnlExcludingWeakFit).toBeCloseTo(100);
+    expect(result.pnlPctEquityExcludingWeakFit).toBeCloseTo(0.01);
+    expect(result.complete).toBe(true);
+  });
   it('uses a joint regression for multiple factors', () => {
     const history = { SPY: series(factor), TLT: series(other), ABC: series(factor.map((r, i) => r * 1.2 - other[i] * 0.5)) };
     const row = scenarioShock([{ symbol: 'ABC', exposureUsd: 1000 }], history, 10000, [{ name: 'two', moves: { SPY: -0.1, TLT: -0.05 } }]).scenarios[0].positions[0];
