@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">How The Trader works</title>
+  <desc id="d">Claude Code with the desk skills and hooks calls the trader MCP server. The MCP server calls the local Trader server, which runs the paper broker, risk engine and research lab on free market data. The web app reads the same server. Paper broker accounts sit behind a kill switch.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#8b949e"/>
+    </marker>
+  </defs>
+  <rect width="900" height="470" rx="16" fill="#0d1117"/>
+
+  <!-- Claude Code -->
+  <rect x="30" y="40" width="250" height="150" rx="12" fill="#161b22" stroke="#d97757" stroke-width="1.5"/>
+  <text x="50" y="72" fill="#f0f6fc" font-size="17" font-weight="600">Claude Code</text>
+  <text x="50" y="100" fill="#c9d1d9" font-size="13">Desk skills</text>
+  <text x="50" y="118" fill="#8b949e" font-size="12">/premarket · /risk-officer</text>
+  <text x="50" y="134" fill="#8b949e" font-size="12">/options-desk · /research-desk</text>
+  <text x="50" y="150" fill="#8b949e" font-size="12">/execution · /post-mortem</text>
+  <text x="50" y="170" fill="#c9d1d9" font-size="13">Hooks: <tspan fill="#8b949e" font-size="12">session brief · order guard</tspan></text>
+
+  <!-- MCP -->
+  <rect x="325" y="40" width="250" height="150" rx="12" fill="#161b22" stroke="#4493f8" stroke-width="1.5"/>
+  <text x="345" y="72" fill="#f0f6fc" font-size="17" font-weight="600">trader MCP server</text>
+  <text x="345" y="100" fill="#c9d1d9" font-size="13">56 typed, strict tools</text>
+  <text x="345" y="122" fill="#8b949e" font-size="12">provenance on every result:</text>
+  <text x="345" y="139" fill="#8b949e" font-size="12">source · asOf · sample · model</text>
+  <text x="345" y="156" fill="#8b949e" font-size="12">unavailable · synthetic · stale</text>
+  <text x="345" y="180" fill="#8b949e" font-size="12">orders: preview → token → place</text>
+
+  <!-- Web app -->
+  <rect x="620" y="40" width="250" height="150" rx="12" fill="#161b22" stroke="#8b949e" stroke-width="1.5"/>
+  <text x="640" y="72" fill="#f0f6fc" font-size="17" font-weight="600">Web app</text>
+  <text x="640" y="100" fill="#c9d1d9" font-size="13">Desk screen</text>
+  <text x="640" y="119" fill="#8b949e" font-size="12">book · breaches and fixes · VaR</text>
+  <text x="640" y="136" fill="#8b949e" font-size="12">events · calls · research runs</text>
+  <text x="640" y="162" fill="#c9d1d9" font-size="13">Chart screen</text>
+  <text x="640" y="180" fill="#8b949e" font-size="12">charts · ticket · journal · Lab</text>
+
+  <!-- arrows down -->
+  <line x1="280" y1="115" x2="321" y2="115" stroke="#8b949e" stroke-width="1.5" marker-end="url(#a)"/>
+  <line x1="450" y1="190" x2="450" y2="236" stroke="#8b949e" stroke-width="1.5" marker-end="url(#a)"/>
+  <line x1="745" y1="190" x2="660" y2="236" stroke="#8b949e" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="458" y="218" fill="#8b949e" font-size="11">HTTP, 127.0.0.1</text>
+
+  <!-- Server -->
+  <rect x="180" y="240" width="540" height="120" rx="12" fill="#161b22" stroke="#2ea44f" stroke-width="1.5"/>
+  <text x="200" y="272" fill="#f0f6fc" font-size="17" font-weight="600">The Trader server (local)</text>
+  <text x="200" y="300" fill="#c9d1d9" font-size="13">One paper broker for orders, backtests and forward tests</text>
+  <text x="200" y="322" fill="#8b949e" font-size="12">risk engine: VaR that backtests itself · full option revaluation · stress</text>
+  <text x="200" y="340" fill="#8b949e" font-size="12">research lab: CPCV · deflated Sharpe · trial ledger · replayable runs</text>
+
+  <!-- feeds -->
+  <rect x="30" y="395" width="400" height="55" rx="10" fill="#161b22" stroke="#30363d"/>
+  <text x="48" y="418" fill="#c9d1d9" font-size="13" font-weight="600">Free market data</text>
+  <text x="48" y="438" fill="#8b949e" font-size="12">Binance · Bybit · OKX · Deribit · TradingView · Yahoo · FRED · CFTC</text>
+  <line x1="300" y1="395" x2="330" y2="364" stroke="#8b949e" stroke-width="1.5" marker-end="url(#a)"/>
+
+  <!-- broker -->
+  <rect x="470" y="395" width="400" height="55" rx="10" fill="#161b22" stroke="#30363d"/>
+  <text x="488" y="418" fill="#c9d1d9" font-size="13" font-weight="600">Broker bridge (paper accounts)</text>
+  <text x="488" y="438" fill="#8b949e" font-size="12">Alpaca · OANDA · limits · reconciliation · kill switch</text>
+  <line x1="600" y1="364" x2="630" y2="391" stroke="#8b949e" stroke-width="1.5" marker-end="url(#a)"/>
+</svg>

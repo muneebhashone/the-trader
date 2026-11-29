@@ -69,6 +69,8 @@ These are labelled in the tool, not hidden:
 
 ## Known issues (open, as of 2026-11-29)
 
+The full list is in [known limits](reference/limits.md). The ones you are most likely to meet:
+
 - **`risk_hedge` searches the held expiry only:** single legs, pairs, three-leg combinations and rolls of a short leg. Pass `minDelta` to keep only fixes that keep your view. Other expiries and calendars you build yourself and check with `exec_combo_preview`. Its prices are the touch at that moment; the package preview re-prices at its own time.
 - **Slow strategies are hard to judge.** A daily trend filter with ~20 trades leaves CPCV too few paths, so the verdict is usually inconclusive. The desk then adds two labelled supplementary tests (alpha against buy-and-hold at the same exposure, and a walk-forward fold bootstrap). Pass `preRegistered` to see the deflated Sharpe on your declared trial beside the desk-ledger headline.
 - **The trial ledger is shared across sessions on one install.** Every test you and earlier sessions ran on the same data counts against the deflated Sharpe; `research_trials` with `explain: true` lists them.
