@@ -215,11 +215,28 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   // ---- bookkeeping
   let bar = 0; // bar currently being walked / just closed
   const orderTag = new Map<string, string | undefined>();
+  type EntrySizing = { mode: 'stopRisk' | 'notional' | 'explicitQty'; fraction?: number };
+  const entrySizing = new Map<string, EntrySizing>();
+  const filledEntries = { stopRisk: 0, notional: 0, explicitQty: 0 };
+  const sizingRanges = { stopRisk: null as [number, number] | null, notional: null as [number, number] | null };
+  const recordSizing = (sizing: EntrySizing) => {
+    filledEntries[sizing.mode]++;
+    if (sizing.mode === 'explicitQty' || sizing.fraction === undefined) return;
+    const range = sizingRanges[sizing.mode];
+    sizingRanges[sizing.mode] = range ? [Math.min(range[0], sizing.fraction), Math.max(range[1], sizing.fraction)] : [sizing.fraction, sizing.fraction];
+  };
   const tradeMeta = new Map<string, { tag?: string; entryBar: number }>();
   const closed: BacktestTrade[] = [];
   const entryExpiry = new Map<string, number>();
   let rejected = 0;
   broker.on((e) => {
+    if (e.type === 'fill' && e.fill.kind === 'entry') {
+      const sizing = entrySizing.get(e.fill.orderId);
+      if (sizing) {
+        recordSizing(sizing);
+        entrySizing.delete(e.fill.orderId);
+      }
+    }
     if (e.type === 'fill' && e.fill.kind === 'entry' && orderTag.has(e.fill.orderId) && !tradeMeta.has(e.fill.tradeId)) {
       tradeMeta.set(e.fill.tradeId, { tag: orderTag.get(e.fill.orderId), entryBar: bar });
     } else if (e.type === 'trade_closed') {
@@ -327,7 +344,12 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
           takeProfit: req.target,
           kind: 'entry',
         };
+        const sizing: EntrySizing = req.qty !== undefined ? { mode: 'explicitQty' }
+          : req.stop !== undefined ? { mode: 'stopRisk', fraction: req.risk ?? cfg.risk }
+          : { mode: 'notional', fraction: req.notional ?? 1 };
         const o = broker.placeOrder(order);
+        if (o.filledQty > 0) recordSizing(sizing);
+        else if (o.status === 'open') entrySizing.set(o.id, sizing);
         orderTag.set(o.id, req.tag);
         if (o.status === 'filled' && !tradeMeta.has(broker.positions.get(inst.symbol)?.tradeId ?? '')) {
           const tid = broker.positions.get(inst.symbol)?.tradeId;
@@ -626,6 +648,12 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
   if (cfg.impact && IMPACT.has(inst.market) && !liquidity(candles[n - 1].time)) warnings.push('No volume in this data: market impact could not be modelled (fills assume unlimited liquidity).');
 
   const metrics = computeMetrics(equity, closed, cfg.balance, tfSec, rejected, cfg.fast);
+  metrics.positionSizing = {
+    method: 'entry-orders', defaultStopRiskFraction: cfg.risk, filledEntries,
+    stopRiskFractionRange: sizingRanges.stopRisk, notionalFractionRange: sizingRanges.notional,
+    peakNotionalToEquity: metrics.maxExposure,
+    note: 'Stop-risk fractions size entries from their stop distance. Notional fractions allocate equity to exposure. Explicit-quantity entries use the requested units. Fractions are sizing targets and gaps can increase losses.',
+  };
   if (inst.perp && metrics.maxExposure > 0) warnings.push(`Perpetual positions use fixed quantity after entry, not a continuously rebalanced exposure target; price moves, P&L and funding can change notional/equity. Maximum absolute exposure at bar closes: ${metrics.maxExposure.toFixed(2)}x (intrabar peaks may be higher).`);
   if (metrics.trades < 30) warnings.unshift(`Only ${metrics.trades} trades — far too few to separate skill from luck (aim for 100+).`);
 

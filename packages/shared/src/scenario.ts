@@ -29,6 +29,7 @@ export interface ScenarioPosition {
   beta: Record<string, number> | null;
   r2: number | null;
   observations: number | null;
+  betaQuality?: 'weak' | 'adequate';
   ivShift?: number;
   spot?: number;
   iv?: number;
@@ -43,6 +44,9 @@ export interface ScenarioResult {
   pnl: number;
   pnlPctEquity: number | null;
   complete: boolean;
+  pnlExcludingWeakFit: number;
+  pnlPctEquityExcludingWeakFit: number | null;
+  weakFit: { count: number; pnl: number; retainedPositions: number; minR2: number; minObservations: number };
   positions: ScenarioPosition[];
   warnings: string[];
 }
@@ -62,6 +66,8 @@ export const BUILTIN_SCENARIOS: ScenarioShock[] = [
   { name: 'BTC -40%, IV +20 points', moves: { BTCUSDT: -0.40 }, ivShifts: { BTCUSDT: 20 } },
 ];
 
+const MIN_BETA_R2 = 0.30;
+const MIN_BETA_OBSERVATIONS = 60;
 const DAY = 86400;
 const closeMap = (cs: Candle[] = []) => new Map(cs.filter((c) => Number.isFinite(c.close) && c.close > 0).map((c) => [Math.floor(c.time / DAY), c.close]));
 
@@ -124,12 +130,31 @@ export function scenarioShock(book: ScenarioBook | RiskPosition[], history: Reco
       rows.push({ symbol: leg.symbol, underlying: leg.underlying, type: 'option', ...map, method: badValue ? 'unknown' : map.method, ivShift: shift, spot: leg.S, iv: leg.sigma, source: leg.source, quoteTime: leg.quoteTime, warning: [map.warning, ivWarning, badValue ? 'Option revaluation is not finite' : undefined].filter(Boolean).join('; ') || undefined, pnl: badValue ? null : pnl });
     }
     for (const leg of unpricedOptions) rows.push({ symbol: leg.symbol, underlying: leg.underlying, type: 'option', method: 'unknown', move: null, pnl: null, beta: null, r2: null, observations: null, warning: 'Option cannot be valued because its underlying spot or observed implied volatility is unavailable' });
-    for (const row of rows) if (row.warning) warnings.push(`${row.symbol}: ${row.warning}`);
+    let weakCount = 0, weakPnl = 0, retainedPositions = 0, pnlExcludingWeakFit = 0;
+    for (const row of rows) {
+      if (row.method === 'beta') {
+        row.betaQuality = (row.r2 ?? 0) < MIN_BETA_R2 || (row.observations ?? 0) < MIN_BETA_OBSERVATIONS ? 'weak' : 'adequate';
+      }
+      if (row.warning) warnings.push(`${row.symbol}: ${row.warning}`);
+      if (row.pnl === null) continue;
+      if (row.betaQuality === 'weak') {
+        weakCount++;
+        weakPnl += row.pnl;
+      } else {
+        retainedPositions++;
+        pnlExcludingWeakFit += row.pnl;
+      }
+    }
+    if (weakCount) warnings.push(`${weakCount} weak beta fit(s) included in the full estimate. The sensitivity excludes their entire P&L${retainedPositions ? '' : ' and has no priced positions left'}.`);
     const missing = rows.filter((row) => row.pnl === null).map((row) => row.symbol);
     if (missing.length) warnings.push(`Incomplete scenario; P&L excludes unmapped or unpriced positions: ${missing.join(', ')}`);
     const pnl = rows.reduce((sum, row) => sum + (row.pnl ?? 0), 0);
-    return { name: shock.name, label: 'modelled shock, not a historical observation', moves, pnl, pnlPctEquity: equity > 0 ? pnl / equity : null, complete: !missing.length, positions: rows, warnings };
+    return { name: shock.name, label: 'modelled shock, not a historical observation', moves, pnl, pnlPctEquity: equity > 0 ? pnl / equity : null, complete: !missing.length, pnlExcludingWeakFit,
+      pnlPctEquityExcludingWeakFit: equity > 0 ? pnlExcludingWeakFit / equity : null,
+      weakFit: { count: weakCount, pnl: weakPnl, retainedPositions, minR2: MIN_BETA_R2, minObservations: MIN_BETA_OBSERVATIONS },
+      positions: rows, warnings };
   });
   overall.push('P&L is instantaneous; regression uses at most 500 common daily returns and options retain time to expiry. IV shifts are in volatility points.');
+  overall.push(`Weak beta fit means R² below ${MIN_BETA_R2} or fewer than ${MIN_BETA_OBSERVATIONS} common returns. Excluding weak positions is a sensitivity, including for option legs.`);
   return { equity, scenarios, warnings: overall };
 }

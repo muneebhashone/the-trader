@@ -74,7 +74,12 @@ export function registerAnalyticsRoutes(app: any, d: Deps) {
       }
     }
     const book = [...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty }));
+    const equity = b.summary().equity;
     const rollAsked = req.query.roll === '1' || req.query.roll === 'true';
+    const optionTreatment = legs.length ? {
+      mode: rollAsked ? 'constant-tenor' : 'held',
+      note: 'Held settles expiring legs at intrinsic and keeps the cash. Constant tenor reopens them at the same moneyness and tenor at model mid, without roll fees or spread.',
+    } : undefined;
     // Held and rolled stress must use the exact same data, even if a venue changes during the request.
     const fetched = new Map<string, ReturnType<CandleFetch>>();
     const sharedFetch: CandleFetch = (symbol, tf, range) => {
@@ -86,17 +91,17 @@ export function registerAnalyticsRoutes(app: any, d: Deps) {
       }
       return result;
     };
-    const out: any = await positionsStress(book, add, b.summary().equity, sharedFetch, legs, volIndex, { roll: rollAsked });
+    const out: any = await positionsStress(book, add, equity, sharedFetch, legs, volIndex, { roll: rollAsked });
     // options that expire inside a window turn a held replay into the structure's max loss in every window: show the
     // rolled replay (re-opened at the same moneyness and tenor) next to it by default, unless roll was set either way
     const expiresInside = (out.warnings ?? []).some((w: string) => /expire .* into a .*window/.test(w));
     if (!rollAsked && req.query.roll === undefined && expiresInside) {
-      const rolled: any = await positionsStress(book, add, b.summary().equity, sharedFetch, legs, volIndex, { roll: true });
+      const rolled: any = await positionsStress(book, add, equity, sharedFetch, legs, volIndex, { roll: true });
       out.rolled = {
-        note: 'the same replay with expiring options rolled at the same moneyness and original tenor (a hedge kept on through the window); the held results above settle them at expiry',
+        note: optionTreatment?.note,
         results: (rolled.results ?? []).map((r: any) => ({ crisis: { id: r.crisis.id, name: r.crisis.name }, pnl: r.pnl, pnlPct: r.pnlPct, worstDrawdown: r.worstDrawdown, complete: r.complete })),
       };
     }
-    return out;
+    return { ...out, optionTreatment };
   });
 }
