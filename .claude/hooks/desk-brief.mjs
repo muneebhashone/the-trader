@@ -92,6 +92,7 @@ if (!accounts) {
   if (!pos.length && !opt?.positions?.length) lines.push('No open positions.');
   else if (!pos.length) lines.push('No linear positions.');
   if (opt && (opt.realizedSinceReset || opt.feesSinceReset)) lines.push(`Options since the last reset: realised ${usd(opt.realizedSinceReset)}, fees ${usd(opt.feesSinceReset)}.`);
+  if (a?.acrossResets && a.acrossResets.resets > 0) lines.push(`Across all ${a.acrossResets.resets + 1} runs on this account: ${usd(a.acrossResets.total)} (${usd(a.acrossResets.pnlBeforeResets)} before resets, ${usd(a.acrossResets.pnlThisRun)} this run).`);
   if (a?.lastReset) lines.push(`Last reset ${a.lastReset.time.slice(0, 16).replace('T', ' ')} UTC (the run before it made ${usd(a.lastReset.runPnl)}, balance ${usd(a.lastReset.finalBalance)}): that P&L is not in today's equity or journal.`);
   if (a?.orders?.length) lines.push(`${a.orders.length} working order(s).`);
 }
