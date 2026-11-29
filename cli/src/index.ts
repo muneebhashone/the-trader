@@ -5,7 +5,7 @@
 import { MICRO_LIVE_LIMITS } from '@trader/shared';
 import fs from 'node:fs';
 import path from 'node:path';
-import { MarketHub, type MoverKind, macroSnapshot, movers, ratingLabel } from '@trader/data';
+import { MarketHub, type MoverKind, dukascopyNewYorkCloses, macroSnapshot, movers, ratingLabel } from '@trader/data';
 import {
   type Candle,
   type IndicatorType,
@@ -567,7 +567,7 @@ ${r.next}`);
       const positions = flags['hypothetical'] ? [] : repo.loadPositions(a.id).map((p) => ({ symbol: p.symbol, qty: p.qty }));
       if (flags.stress) return void (await analyticsCommand('stress', pos, flags, { resolveAccount, fetch: () => (sym, tf, range) => hub().getCandles(sym, tf, { ...range, limit: range.limit ?? 1000 }), out }));
       const equity = flags.equity ? Number(flags.equity) : a.balance;
-      const r = await bookRisk(positions, parseAdds(flags.add), equity, (sym, tf, range) => hub().getCandles(sym, tf, range), flags.days ? Number(flags.days) : 500);
+      const r = await bookRisk(positions, parseAdds(flags.add), equity, (sym, tf, range) => hub().getCandles(sym, tf, range), flags.days ? Number(flags.days) : 500, [], {}, dukascopyNewYorkCloses);
       return out(r, () => printRisk(r));
     }
 

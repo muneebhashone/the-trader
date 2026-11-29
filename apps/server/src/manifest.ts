@@ -116,6 +116,7 @@ function headline(out: any): RunManifest['headline'] {
     maxDrawdown: pick(m.maxDrawdown, r.oosMaxDrawdown),
     deflatedSharpe: pick(r.deflatedSharpe),
     efficiency: pick(r.efficiency),
+    ...(r.headline?.coverage ? { requestedFrom: r.headline.coverage.requested.from, requestedTo: r.headline.coverage.requested.to, actualFrom: r.headline.coverage.actual.from, actualTo: r.headline.coverage.actual.to, coverageFraction: r.headline.coverage.fraction, verdict: r.headline.verdict ?? out.verdict ?? null } : {}),
     outOfSample: cpcvOos || walkOos ? 'yes' : 'no',
     sampleBasis: cpcvOos ? 'CPCV path Sharpe from held-out segments. DSR and PBO use full-sample returns.'
       : walkOos ? 'Walk-forward headline reports held-out fold metrics.' : 'No evaluated held-out segment in the headline.',
@@ -147,9 +148,11 @@ export function dataFingerprint(job: any, sources?: unknown, feeds?: HistoryFeed
 
 /** Identity of the actual search, independent of ledger state and request time. */
 export function searchFingerprint(job: any, sources?: unknown, feeds?: HistoryFeed[]): string {
-  const { costs, priorTrials, priorLoadedTrials, preRegistered, registrationPrior, ledgerContributorIds, excludedLedgerContributorIds, dataWarnings, strategyDir, candles, universe, force, ...settings } = job;
+  const { costs, config, historyCoverage, priorTrials, priorLoadedTrials, preRegistered, registrationPrior, ledgerContributorIds, excludedLedgerContributorIds, dataWarnings, strategyDir, candles, universe, force, ...settings } = job;
   const strategyHash = job.strategyPath ? sha(fs.readFileSync(job.strategyPath)) : undefined;
-  return sha(canonical({ dataHash: dataFingerprint(job, sources, feeds), settings, strategyHash }));
+  // Costs-only reruns reuse the same searches and evaluations. Replay still hashes the actual costs.
+  const { costMultiplier, ...searchConfig } = config ?? {};
+  return sha(canonical({ dataHash: dataFingerprint(job, sources, feeds), settings: { ...settings, config: searchConfig }, strategyHash }));
 }
 
 export function recordRun(id: string, request: unknown, job: any, out: any, extra: { sources?: unknown; candleFeeds?: HistoryFeed[] } = {}): RunManifest {

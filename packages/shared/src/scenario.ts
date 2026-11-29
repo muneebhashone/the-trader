@@ -4,6 +4,8 @@ import type { RiskPosition } from './portfolio.ts';
 import { type OptionRiskLeg, legValue } from './option-risk.ts';
 import { resolveInstrument } from './instruments.ts';
 import { ols } from './regression.ts';
+import { fxAlignedSeries, fxDollarWarning, isFxPair, MAX_ALIGNED_GAP_DAYS, NY_FX_BASIS } from './fx-alignment.ts';
+export { isFxPair } from './fx-alignment.ts';
 
 /** Returns are decimal fractions; IV shifts are volatility points (20 means +0.20 IV). */
 export const FX_RATE_FACTOR = 'FX-RATE-SPREAD-BP';
@@ -41,6 +43,7 @@ export interface ScenarioPosition {
   r2: number | null;
   observations: number | null;
   betaQuality?: 'weak' | 'adequate';
+  alignment?: string;
   factorMoves?: Record<string, number>;
   rateSpreadBasis?: FxRateSpread['basis'];
   rateSpreadChanges?: number;
@@ -82,10 +85,6 @@ export const BUILTIN_SCENARIOS: ScenarioShock[] = [
 ];
 
 export const FX_RATE_SCENARIO: ScenarioShock = { name: '2y spread -50bp', moves: {}, rateSpreadBp: -50 };
-export function isFxPair(symbol: string): boolean {
-  const inst = resolveInstrument(symbol);
-  return inst.market === 'forex' && !['XAU', 'XAG', 'XPT', 'XPD'].includes(inst.base);
-}
 
 const MIN_BETA_R2 = 0.30;
 const MIN_BETA_OBSERVATIONS = 60;
@@ -111,7 +110,7 @@ const closeMap = (cs: Candle[] = []) => new Map(cs.filter((c) => Number.isFinite
  * up to the latest 500 common intervals. An unavailable or singular regression is unknown, never a zero beta.
  * Options are repriced at the shocked spot and shifted IV with no time elapsed.
  */
-export function scenarioShock(book: ScenarioBook | RiskPosition[], history: Record<string, Candle[]>, equity: number, shocks: ScenarioShock[] = BUILTIN_SCENARIOS, rateSpreads: Record<string, FxRateSpread> = {}): ScenarioReport {
+export function scenarioShock(book: ScenarioBook | RiskPosition[], history: Record<string, Candle[]>, equity: number, shocks: ScenarioShock[] = BUILTIN_SCENARIOS, rateSpreads: Record<string, FxRateSpread> = {}, fxCloses: Record<string, Candle[]> = {}): ScenarioReport {
   const positions = Array.isArray(book) ? book : book.positions;
   const options = Array.isArray(book) ? [] : (book.options ?? []);
   const unpricedOptions = Array.isArray(book) ? [] : (book.unpricedOptions ?? []);
@@ -123,7 +122,7 @@ export function scenarioShock(book: ScenarioBook | RiskPosition[], history: Reco
     const shockFactors = Object.keys(moves);
     if (!shock.name.trim() || shockFactors.some((s) => !s || !Number.isFinite(moves[s]) || moves[s] < -1) || (shock.rateSpreadBp !== undefined && !Number.isFinite(shock.rateSpreadBp)) || (shock.ivShift !== undefined && !Number.isFinite(shock.ivShift)) || Object.values(shock.ivShifts ?? {}).some((v) => !Number.isFinite(v))) throw new Error(`Invalid scenario ${shock.name || '(unnamed)'}`);
     const ivShifts = Object.fromEntries(Object.entries(shock.ivShifts ?? {}).map(([s, v]) => [s.toUpperCase(), v]));
-    const mapping = (symbol: string): Pick<ScenarioPosition, 'method' | 'move' | 'beta' | 'r2' | 'observations' | 'warning' | 'factorMoves' | 'rateSpreadBasis' | 'rateSpreadChanges'> => {
+    const mapping = (symbol: string): Pick<ScenarioPosition, 'method' | 'move' | 'beta' | 'r2' | 'observations' | 'warning' | 'factorMoves' | 'rateSpreadBasis' | 'rateSpreadChanges' | 'alignment'> => {
       const sym = symbol.toUpperCase();
       if (Object.hasOwn(moves, sym)) return { method: 'direct', move: moves[sym], beta: null, r2: null, observations: null };
       const factorMoves = { ...moves };
@@ -139,22 +138,30 @@ export function scenarioShock(book: ScenarioBook | RiskPosition[], history: Reco
       const rateMap = rate ? new Map(rate.levels.map(p => [Math.floor(p.time / DAY), p.value])) : undefined;
       const factorNames = Object.keys(factorMoves);
       if (!factorNames.length) return { method: 'unshocked', move: 0, beta: null, r2: null, observations: null };
-      const all = [sym, ...factorNames].map(s => s === FX_RATE_FACTOR ? rateMap : maps.get(s));
+      const prices = [sym, ...Object.keys(factorMoves).filter(s => s !== FX_RATE_FACTOR)];
+      const align = prices.length > 1 && prices.some(isFxPair);
+      const alignment = align ? NY_FX_BASIS : useRateSpread ? 'Rates and FX are paired by publication date; the yield series has no intraday close.' : undefined;
+      const all = [sym, ...factorNames].map(s => s === FX_RATE_FACTOR ? rateMap : align ? closeMap(fxAlignedSeries(s, history, fxCloses)) : maps.get(s));
       const missing = [sym, ...factorNames].filter((_s, i) => !all[i] || all[i]!.size < 2);
-      if (missing.length) return { method: 'unknown', move: null, beta: null, r2: null, observations: null, warning: `Missing daily history: ${[...new Set(missing)].join(', ')}` };
+      if (missing.length) return { method: 'unknown', move: null, beta: null, r2: null, observations: null, alignment,
+        warning: `Missing ${align ? 'synchronized 16:00 New York' : 'daily'} history: ${[...new Set(missing)].join(', ')}${align ? '. Use UUP for a dollar factor with a US equity session close.' : ''}` };
       const common = [...all[0]!.keys()].filter((d) => all.every((m) => m!.has(d))).sort((a,b) => a-b).slice(-501);
-      if (common.length < Math.max(4, factorNames.length + 3)) return { method: 'unknown', move: null, beta: null, r2: null, observations: Math.max(0, common.length - 1), warning: 'Insufficient common daily history for regression' };
-      const returns = all.map((m, j) => common.slice(1).map((d, i) => factorNames[j - 1] === FX_RATE_FACTOR
-        ? m!.get(d)! - m!.get(common[i])! : m!.get(d)! / m!.get(common[i])! - 1));
+      const steps = common.slice(1).map((b, i) => [common[i], b]).filter(([a, b]) => !align || b - a <= MAX_ALIGNED_GAP_DAYS);
+      if (steps.length < Math.max(3, factorNames.length + 2)) return { method: 'unknown', move: null, beta: null, r2: null, observations: steps.length, alignment, warning: 'Insufficient common daily history for regression' };
+      const returns = all.map((m, j) => steps.map(([a, b]) => factorNames[j - 1] === FX_RATE_FACTOR
+        ? m!.get(b)! - m!.get(a)! : m!.get(b)! / m!.get(a)! - 1));
       const rateSpreadChanges = rate ? returns[factorNames.indexOf(FX_RATE_FACTOR) + 1].filter(x => Math.abs(x) > 1e-8).length : undefined;
       try {
         const fit = ols(returns[0], returns[0].map((_r, i) => returns.slice(1).map((x) => x[i])), { lags: 0 });
         const beta = Object.fromEntries(factorNames.map((s, i) => [s, fit.beta[i + 1]]));
         const raw = factorNames.reduce((sum, s) => sum + beta[s] * factorMoves[s], 0);
         if (!Number.isFinite(raw) || !Number.isFinite(fit.r2)) throw new Error('non-finite beta or modelled return');
-        return { method: 'beta', move: Math.max(-1, raw), factorMoves, rateSpreadBasis: rate?.basis, rateSpreadChanges, beta, r2: fit.r2, observations: fit.n, warning: raw < -1 ? `Modelled return ${(raw * 100).toFixed(1)}% capped at -100%` : fit.n < 60 ? `Only ${fit.n} common returns; beta may be unreliable` : undefined };
+        const dollarWarnings = isFxPair(sym) ? Object.entries(beta).map(([s, b]) => fxDollarWarning(sym, s, b, fit.r2)).filter(Boolean) : [];
+        if (raw < -1) dollarWarnings.push(`Modelled return ${(raw * 100).toFixed(1)}% capped at -100%`);
+        if (fit.n < 60) dollarWarnings.push(`Only ${fit.n} common returns; beta may be unreliable`);
+        return { method: 'beta', move: Math.max(-1, raw), factorMoves, rateSpreadBasis: rate?.basis, rateSpreadChanges, alignment, beta, r2: fit.r2, observations: fit.n, warning: dollarWarnings.join(' ') || undefined };
       } catch (e) {
-        return { method: 'unknown', move: null, beta: null, r2: null, observations: common.length - 1, warning: `Regression unavailable: ${(e as Error).message}` };
+        return { method: 'unknown', move: null, beta: null, r2: null, observations: steps.length, alignment, warning: `Regression unavailable: ${(e as Error).message}` };
       }
     };
     const rows: ScenarioPosition[] = positions.map((p) => {
@@ -181,7 +188,7 @@ export function scenarioShock(book: ScenarioBook | RiskPosition[], history: Reco
     let weakCount = 0, weakPnl = 0, retainedPositions = 0, pnlExcludingWeakFit = 0;
     for (const row of rows) {
       if (row.method === 'beta') {
-        row.betaQuality = (row.r2 ?? 0) < MIN_BETA_R2 || (row.observations ?? 0) < MIN_BETA_OBSERVATIONS || (row.rateSpreadChanges !== undefined && row.rateSpreadChanges < 10) ? 'weak' : 'adequate';
+        row.betaQuality = row.warning?.includes('FX dollar fit') || (row.r2 ?? 0) < MIN_BETA_R2 || (row.observations ?? 0) < MIN_BETA_OBSERVATIONS || (row.rateSpreadChanges !== undefined && row.rateSpreadChanges < 10) ? 'weak' : 'adequate';
       }
       if (row.warning) warnings.push(`${row.symbol}: ${row.warning}`);
       if (row.pnl === null) continue;
