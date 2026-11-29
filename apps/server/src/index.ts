@@ -512,6 +512,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const riskWarnings: string[] = [];
     if (b.account.mode === 'live') {
       for (const p of derivatives.optionPositions(b.account.id)) {
+        // a held leg the proposal closes nets to zero: that is the trade working, not missing data
+        if (netted.changes.some((c) => c.symbol === p.symbol && c.closed)) continue;
         if (!legs.some(l => l.symbol === p.symbol)) riskWarnings.push(`${p.symbol}: held option valuation inputs unavailable; omitted from option gap risk and historical VaR.`);
       }
     }

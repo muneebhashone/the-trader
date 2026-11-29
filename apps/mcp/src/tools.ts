@@ -57,7 +57,7 @@ export function quoteChangeBasis(source: unknown, symbol?: string): string {
   return 'previous daily close';
 }
 
-/** Bid/ask plus session and spread flags. `closedMarket` is true outside the regular open (pre, post, or shut). `wideSpread` is an equity/ETF over 100bp or a major FX pair over 30bp. When the session is shut, `closedSince` is the last regular close and `ageSec` is omitted. */
+/** Bid/ask plus session and spread flags. `closedMarket` is true outside the regular open (pre, post, or shut). `wideSpread` is a stock/ETF on any exchange over 100bp, a major FX pair over 30bp (other FX 100bp), crypto or a commodity over 50bp, anything over 500bp. When the session is shut, `closedSince` is the last regular close and `ageSec` is omitted. */
 export function annotateQuote<T extends { symbol?: string; bid?: number; ask?: number; time?: number }>(q: T, now: number) {
   const bid = Number(q.bid);
   const ask = Number(q.ask);
@@ -70,9 +70,11 @@ export function annotateQuote<T extends { symbol?: string; bid?: number; ask?: n
     const inst = resolveInstrument(String(q.symbol ?? ''));
     session = inst.session;
     closedMarket = !isMarketOpen(inst.session, now);
-    const equity = inst.market === 'stock' && inst.session === 'us_equity';
+    // per market: any stock or ETF (US, PSX, ...) over 100bp, a major FX pair over 30bp, other FX over 100bp,
+    // crypto and commodities over 50bp, and anything over 500bp whatever it is
     const major = FX_MAJORS.has(inst.symbol);
-    wideSpread = spreadBp != null && ((equity && spreadBp > 100) || (major && spreadBp > 30));
+    const limit = inst.market === 'stock' ? 100 : inst.market === 'forex' ? (major ? 30 : 100) : inst.market === 'crypto' || inst.market === 'commodity' ? 50 : 500;
+    wideSpread = spreadBp != null && spreadBp > Math.min(limit, 500);
   } catch { /* an unreadable symbol is not a flag */ }
   const flags = { mid, spreadBp, closedMarket, wideSpread };
   if (closedMarket) {
@@ -751,7 +753,9 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       if (o.stopLoss === undefined && !o.reduceOnly) flags.push('No stop loss: the risk is open-ended.');
       if (p.riskPct !== undefined && p.riskPct > 0.02) flags.push(`Risks ${(p.riskPct * 100).toFixed(2)}% of equity at the stop (above 2%).`);
       if (p.rr !== undefined && p.rr < 1) flags.push(`Reward:risk ${p.rr.toFixed(2)} is below 1.`);
-      if (p.leverage > 5) flags.push(`${p.leverage}x leverage.`);
+      // the trade's own exposure, not the account's margin setting (30x on FX is the margin allowed, not what this order uses)
+      const exposure = p.notionalUsd && p.equity > 0 ? p.notionalUsd / p.equity : null;
+      if (exposure !== null && exposure > 2) flags.push(`This order alone is ${exposure.toFixed(2)}x equity in notional (margin at the account's ${p.leverage}x setting).`);
       let risk: any;
       if (p.ok && p.notionalUsd) {
         const signed = (o.side === 'buy' ? 1 : -1) * p.notionalUsd;

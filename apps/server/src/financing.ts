@@ -3,10 +3,12 @@
  *  - forex currency pairs: OANDA account financing (annual long/short rate + per-weekday days charged), hourly
  *  - metals & energy (OKX perps) and leveraged crypto: OKX live funding rate + funding times, every 5 minutes
  *  - stocks: Alpaca published margin schedule (static in the catalog, labelled as such)
+ *  - forex without a keyed OANDA account: the central-bank policy-rate differential from FRED (free), with a
+ *    labelled 0.5%/yr broker markup each side, Wednesday triple, so FX carry is never silently zero
  *  - anything without a real source: financing 'none' (nothing is charged rather than a guess)
  */
 import { type Instrument, resolveInstrument } from '@trader/shared';
-import { type MarketHub, OandaProvider } from '@trader/data';
+import { type MarketHub, OandaProvider, policyRateHistory } from '@trader/data';
 
 type Override = Partial<Instrument>;
 
@@ -25,6 +27,8 @@ export class FinancingService {
   start() {
     this.refreshOanda().catch(() => {});
     this.refreshFunding().catch(() => {});
+    this.refreshPolicy().catch(() => {});
+    this.timers.push(setInterval(() => this.refreshPolicy().catch(() => {}), 6 * 3600_000));
     this.timers.push(setInterval(() => this.refreshOanda().catch(() => {}), 3600_000));
     this.timers.push(setInterval(() => this.refreshFunding().catch(() => {}), 300_000));
   }
@@ -36,7 +40,7 @@ export class FinancingService {
   /** instrument with live financing applied */
   resolve = (symbol: string): Instrument => {
     const base = resolveInstrument(symbol);
-    const o = this.over.get(base.symbol) ?? this.oandaOverride(base);
+    const o = this.over.get(base.symbol) ?? this.oandaOverride(base) ?? this.policyOverride(base);
     return o ? { ...base, ...o } : base;
   };
 
@@ -49,6 +53,45 @@ export class FinancingService {
     const r = this.oandaRates.get(inst.sources.oanda);
     if (!r) return undefined;
     return { financing: 'swap', swapLong: r.long, swapShort: r.short, swapDays: r.days, financingSource: 'OANDA live account financing', financingAsOf: this.oandaAt };
+  }
+
+  private policy = new Map<string, number>();
+  private policyAt = 0;
+  /** Fallback when OANDA's account financing is not available: (base rate − quote rate) ∓ markup, per year. */
+  private policyOverride(inst: Instrument): Override | undefined {
+    if (inst.market !== 'forex' || inst.sources.okx || (this.oandaRates && inst.sources.oanda && this.oandaRates.has(inst.sources.oanda))) return undefined;
+    const b = this.policy.get(inst.symbol.slice(0, 3));
+    const q = this.policy.get(inst.symbol.slice(3, 6));
+    if (b === undefined || q === undefined) return undefined;
+    const markup = 0.005;
+    return {
+      financing: 'swap',
+      swapLong: b - q - markup,
+      swapShort: q - b - markup,
+      swapDays: [0, 1, 1, 3, 1, 1, 0],
+      financingSource: `policy-rate differential from FRED (${inst.symbol.slice(0, 3)} ${(b * 100).toFixed(2)}%, ${inst.symbol.slice(3, 6)} ${(q * 100).toFixed(2)}%) with a 0.50%/yr markup each side; an estimate, not a broker's rate (no OANDA account connected)`,
+      financingAsOf: this.policyAt,
+    };
+  }
+
+  private async refreshPolicy() {
+    const ccys = new Set<string>();
+    for (const s of this.symbols()) {
+      const i = resolveInstrument(s);
+      if (i.market === 'forex') for (const c of [i.symbol.slice(0, 3), i.symbol.slice(3, 6)]) ccys.add(c);
+    }
+    for (const c of ['USD', 'EUR', 'JPY', 'GBP', 'CHF', 'AUD', 'CAD', 'NZD']) ccys.add(c);
+    await Promise.all(
+      [...ccys].map(async (c) => {
+        try {
+          const h = await policyRateHistory(c);
+          if (h?.length) this.policy.set(c, h[h.length - 1].rate);
+        } catch (e) {
+          this.lastError = `fred ${c}: ${(e as Error).message}`;
+        }
+      }),
+    );
+    this.policyAt = Math.floor(Date.now() / 1000);
   }
 
   private oandaAt = 0;

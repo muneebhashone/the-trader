@@ -183,8 +183,17 @@ export function validateVar(pnl: number[], window = 250): VarValidation | null {
   const fhs99 = backtestVar(pnl, { level: 0.99, window, model: 'fhs' });
   const ok = (m: ModelBacktest | null) => !!m && m.pass && m.zone !== 'red';
   const recommended: 'hs' | 'fhs' = ok(fhs99) || (!ok(hs99) && !ok(hs95) && ok(fhs95)) ? 'fhs' : 'hs';
+  // say which way a failure goes: Basel's traffic light only punishes too many breaks, so a model with too few is
+  // 'green' and still fails Kupiec (it is too conservative); clustering is a third, separate way to fail
+  const why = (m: ModelBacktest) => {
+    if (m.pass) return 'passes';
+    const out: string[] = [];
+    if (m.kupiec.pValue <= 0.05) out.push(m.kupiec.exceptions < m.kupiec.expected ? 'too few breaks (too conservative; Basel zones only punish too many, so the zone can be green)' : 'too many breaks');
+    if (m.christoffersen.pValueInd <= 0.05) out.push('breaks cluster');
+    return `fails: ${out.join(' and ')}`;
+  };
   const line = (m: ModelBacktest | null) =>
-    m ? `${m.model.toUpperCase()} ${Math.round(m.level * 100)}%: ${m.kupiec.exceptions}/${m.kupiec.n} breaks (expected ${m.kupiec.expected.toFixed(1)}), Kupiec p ${m.kupiec.pValue.toFixed(2)}, clustering p ${m.christoffersen.pValueInd.toFixed(2)}${m.level >= 0.99 ? `, Basel ${m.zone}` : ''}` : '';
+    m ? `${m.model.toUpperCase()} ${Math.round(m.level * 100)}%: ${m.kupiec.exceptions}/${m.kupiec.n} breaks (expected ${m.kupiec.expected.toFixed(1)}), Kupiec p ${m.kupiec.pValue.toFixed(2)}, clustering p ${m.christoffersen.pValueInd.toFixed(2)}${m.level >= 0.99 ? `, Basel ${m.zone}` : ''}, ${why(m)}` : '';
   const both95Fail = !!hs95 && !!fhs95 && !hs95.pass && !fhs95.pass;
   const summary =
     [line(hs99), line(fhs99), line(hs95), line(fhs95)].filter(Boolean).join('; ') +

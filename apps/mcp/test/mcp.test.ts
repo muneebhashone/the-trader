@@ -156,10 +156,12 @@ describe('annotateQuote', () => {
     const btc = q('BTCUSDT', 95000, 105000, sat);
     expect(btc.spreadBp).toBeCloseTo(1000, 6);
     expect(btc.closedMarket).toBe(false);
-    expect(btc.wideSpread).toBe(false);
+    expect(btc.wideSpread).toBe(true); // 1000bp on crypto is past its 50bp line
     expect(btc).not.toHaveProperty('closedSince');
     expect(fresh(btc).ageSec).toBe(0);
-    expect(q('XAUUSD', 2000, 2200, sat)).toMatchObject({ closedMarket: true, wideSpread: false });
+    expect(q('XAUUSD', 2000, 2200, sat)).toMatchObject({ closedMarket: true, wideSpread: true });
+    expect(q('BTCUSDT', 99990, 100010, sat).wideSpread).toBe(false);
+    expect(q('OGDC', 200, 300, sat).wideSpread).toBe(true); // PSX stock: the stock line applies on every exchange
     expect(q('SPY', 199, 201, sat)).toMatchObject({ closedMarket: true, wideSpread: false });
     expect(q('EURUSD', 1997, 2003, sat).spreadBp).toBeCloseTo(30, 6);
     expect(q('EURUSD', 1997, 2003, sat).wideSpread).toBe(false);
