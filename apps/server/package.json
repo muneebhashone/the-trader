@@ -20,7 +20,7 @@
     "@trader/data": "*",
     "@trader/engine": "*",
     "@trader/shared": "*",
-    "chokidar": "^4.0.3",
+    "chokidar": "^6.0.0",
     "dotenv": "^16.4.7",
     "fastify": "^5.2.0"
   }
