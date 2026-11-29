@@ -10,7 +10,7 @@ import { captureCandleSource, type CandleInput, type CandleSource } from './feed
 import { correlation, quantile } from './quant.ts';
 import { fixedQuoteUsd, resolveInstrument } from './instruments.ts';
 import { type VarValidation, shortfall, validateVar } from './varbacktest.ts';
-import { type OptionRiskLeg, legDelta, legGamma, legPnl, legValue, vegaStress } from './option-risk.ts';
+import { type OptionRiskLeg, legDelta, legGamma, legPnl, legValue, optionGapRisk, vegaStress } from './option-risk.ts';
 
 export interface RiskPosition {
   symbol: string;
@@ -19,6 +19,7 @@ export interface RiskPosition {
 }
 
 export interface PortfolioRisk {
+  optionGapRisk: ReturnType<typeof optionGapRisk>;
   days: number;
   /** what one scenario step is: 'calendar day' (crypto only), 'trading day' (stocks / mixed: weekend steps span 3 calendar days) */
   sources?: CandleSource[];
@@ -285,6 +286,7 @@ export function portfolioRisk(positions: RiskPosition[], history: Record<string,
     diversification: var95 > 0 ? sumStandalone / var95 : null,
     worstDays: worst,
     options: optionsOut,
+    optionGapRisk: optionGapRisk(options, history, volIndex),
     validation,
     // the number to quote everywhere (risk_book, previews, the brief): the backtest-recommended model's
     quoted: (() => {

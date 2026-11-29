@@ -70,7 +70,9 @@ CREATE TABLE IF NOT EXISTS trials_ledger (
   range_from REAL NOT NULL, range_to REAL NOT NULL, n INTEGER NOT NULL, sum REAL NOT NULL, sum_sq REAL NOT NULL, time REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS trials_ledger_key ON trials_ledger(key);
+CREATE TABLE IF NOT EXISTS trials_ledger_configurations (ledger_id INTEGER PRIMARY KEY, configurations TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS trials_run_identity (fingerprint TEXT PRIMARY KEY, run_id TEXT NOT NULL, ledger_id INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS trials_run_identity_ledger_id ON trials_run_identity(ledger_id);
 `;
 
 let db: DatabaseSync | null = null;

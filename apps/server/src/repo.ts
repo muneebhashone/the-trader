@@ -266,27 +266,38 @@ export interface TrialsRow {
   sumSq: number;
   time: number;
 }
-export function addTrials(r: TrialsRow) {
-  if (!(r.n > 0)) return;
-  db()
+type TrialConfigurations = import('@trader/backtest').Params[];
+
+function insertTrials(r: TrialsRow, configurations?: TrialConfigurations) {
+  const result = db()
     .prepare('INSERT INTO trials_ledger(key, strategy, kind, range_from, range_to, n, sum, sum_sq, time) VALUES(?,?,?,?,?,?,?,?,?)')
     .run(r.key, r.strategy, r.kind, r.from, r.to, r.n, r.sum, r.sumSq, r.time);
+  if (configurations?.length === r.n) db().prepare('INSERT INTO trials_ledger_configurations VALUES(?,?)').run(result.lastInsertRowid, JSON.stringify(configurations));
+  return result.lastInsertRowid;
 }
-export function trialsFor(key?: string): TrialsRow[] {
-  const sql = 'SELECT key, strategy, kind, range_from AS "from", range_to AS "to", n, sum, sum_sq AS sumSq, time FROM trials_ledger' + (key ? ' WHERE key = ?' : '') + ' ORDER BY id';
-  return (key ? db().prepare(sql).all(key) : db().prepare(sql).all()) as unknown as TrialsRow[];
+export function addTrials(r: TrialsRow, configurations?: TrialConfigurations) {
+  if (r.n > 0) tx(() => insertTrials(r, configurations));
+}
+
+export type TrialContributor = TrialsRow & { id: number; runId: string | null; configurations?: string | null };
+export function trialsFor(key?: string, explain = false): TrialContributor[] {
+  const columns = 'l.id, i.run_id AS runId, l.key, l.strategy, l.kind, l.range_from AS "from", l.range_to AS "to", l.n, l.sum, l.sum_sq AS sumSq, l.time';
+  const sql = `SELECT ${columns}${explain ? ', c.configurations' : ''} FROM trials_ledger l
+    LEFT JOIN trials_run_identity i ON l.id = i.ledger_id ${explain ? 'LEFT JOIN trials_ledger_configurations c ON l.id = c.ledger_id' : ''}
+    ${key ? 'WHERE l.key = ?' : ''} ORDER BY l.id`;
+  return (key ? db().prepare(sql).all(key) : db().prepare(sql).all()) as unknown as TrialContributor[];
 }
 
 /** Identity and its ledger row are committed atomically, including across server processes. */
-export function trialIdentity(fingerprint: string): (TrialsRow & { runId: string }) | undefined {
-  return db().prepare('SELECT i.run_id AS runId, l.key, l.strategy, l.kind, l.range_from AS "from", l.range_to AS "to", l.n, l.sum, l.sum_sq AS sumSq, l.time FROM trials_run_identity i JOIN trials_ledger l ON l.id = i.ledger_id WHERE i.fingerprint = ?').get(fingerprint) as unknown as (TrialsRow & { runId: string }) | undefined;
+export function trialIdentity(fingerprint: string): (TrialsRow & { id: number; runId: string }) | undefined {
+  return db().prepare('SELECT l.id, i.run_id AS runId, l.key, l.strategy, l.kind, l.range_from AS "from", l.range_to AS "to", l.n, l.sum, l.sum_sq AS sumSq, l.time FROM trials_run_identity i JOIN trials_ledger l ON l.id = i.ledger_id WHERE i.fingerprint = ?').get(fingerprint) as unknown as (TrialsRow & { id: number; runId: string }) | undefined;
 }
-export function addUniqueTrials(r: TrialsRow, fingerprint: string, runId: string): string | undefined {
+export function addUniqueTrials(r: TrialsRow, fingerprint: string, runId: string, configurations?: TrialConfigurations): string | undefined {
   return tx(() => {
     const existing = trialIdentity(fingerprint);
     if (existing) return existing.runId;
-    const result = db().prepare('INSERT INTO trials_ledger(key, strategy, kind, range_from, range_to, n, sum, sum_sq, time) VALUES(?,?,?,?,?,?,?,?,?)').run(r.key, r.strategy, r.kind, r.from, r.to, r.n, r.sum, r.sumSq, r.time);
-    db().prepare('INSERT INTO trials_run_identity(fingerprint, run_id, ledger_id) VALUES(?,?,?)').run(fingerprint, runId, result.lastInsertRowid);
+    const ledgerId = insertTrials(r, configurations);
+    db().prepare('INSERT INTO trials_run_identity(fingerprint, run_id, ledger_id) VALUES(?,?,?)').run(fingerprint, runId, ledgerId);
     return undefined;
   });
 }

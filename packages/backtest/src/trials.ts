@@ -74,6 +74,7 @@ export function overlap(from: number, to: number, a: number, b: number): number 
 }
 
 export const SAME_DATA_OVERLAP = 0.5;
+export const LOADED_TRIALS_NOTE = 'Loaded-strategies-only sensitivity excludes inherited searches whose strategy is not loaded. Headline DSR and the verdict use the full desk ledger.';
 
 /** Pooled statistics of every earlier run on this dataset key whose range overlaps the current one enough. */
 export function priorFromLedger(rows: LedgerRow[], key: string, from: number, to: number): { stats: TrialStats; runs: number; strategies: string[] } {
