@@ -32,7 +32,7 @@ describe('option chain and surface', () => {
     for (let i = 0; i < 60; i++) closes.push(closes[i] * 1.01);
     const t0 = Math.floor(Date.now() / 1000) - closes.length * 86400;
     const candles = closes.map((close, i) => ({ time: t0 + i * 86400, open: close, high: close * 1.02, low: close / 1.02, close, volume: 1 }));
-    const bars = vi.spyOn(server.hub, 'getCandles').mockResolvedValue({ candles, source: 'binance' });
+    const bars = vi.spyOn(server.hub, 'getCandles').mockResolvedValueOnce({ candles, source: 'binance', venue: 'binance', transport: 'rest' }).mockResolvedValue({ candles, source: 'bybit', venue: 'bybit', transport: 'rest' });
     try {
       const surface = await server.app.inject({ method: 'GET', url: '/api/options/surface?root=BTC' });
       const chain = await server.app.inject({ method: 'GET', url: '/api/options/chain?root=BTC' });
@@ -56,7 +56,9 @@ describe('option chain and surface', () => {
       }
       const rv = Math.abs(Math.log(1.01)) * Math.sqrt(365);
       expect(bars).toHaveBeenCalledWith('BTCUSDT', '1d', { limit: 90 });
-      expect(s.realized).toMatchObject({ source: 'binance', annualization: 365, bars: 61, asOf: new Date(candles[candles.length - 1].time * 1000).toISOString() });
+      expect(bars).toHaveBeenCalledTimes(1);
+      expect(c.realized).toMatchObject({ source: 'binance', venue: 'binance', transport: 'rest' });
+      expect(s.realized).toMatchObject({ source: 'binance', venue: 'binance', transport: 'rest', annualization: 365, bars: 61, asOf: new Date(candles[candles.length - 1].time * 1000).toISOString() });
       expect(s.realized.rv10).toBeCloseTo(rv, 8);
       expect(s.realized.rv20).toBeCloseTo(rv, 8);
       expect(s.realized.rv60).toBeCloseTo(rv, 8);
@@ -90,7 +92,10 @@ describe('option chain and surface', () => {
       expect(f.quotes[0].contract.strike).toBeTypeOf('number');
 
       bars.mockRejectedValue(new Error('bars down'));
-      const failed = await server.app.inject({ method: 'GET', url: '/api/options/surface?root=BTC' });
+      const later = Date.now() + 61_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+      const failed = await server.app.inject({ method: 'GET', url: '/api/options/surface?root=BTC' }).finally(() => clock.mockRestore());
+      expect(bars).toHaveBeenLastCalledWith('BTCUSDT', '1d', { limit: 90, prefer: 'binance' });
       expect(failed.statusCode).toBe(200);
       expect(failed.json().realized).toMatchObject({ rv20: null, source: null, unavailable: 'bars down', annualization: 365 });
     } finally { await server.close(); }

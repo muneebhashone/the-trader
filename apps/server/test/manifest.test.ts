@@ -66,6 +66,13 @@ describe('run manifests', () => {
     expect(c.dataHash).not.toBe(a.dataHash);
     const d = recordRun('same-data-d', {}, job, {}, { sources: ['different'] });
     expect(d.dataHash).not.toBe(a.dataHash);
+    const feed = { source: 'tradingview', venue: 'binance', transport: 'websocket' as const, symbol: 'BTCUSDT', from: candles[0].time, to: candles.at(-1)!.time };
+    const e = recordRun('same-bars-binance', {}, job, {}, { sources: ['tradingview'], candleFeeds: [feed] });
+    const f = recordRun('same-bars-bybit', {}, job, {}, { sources: ['tradingview'], candleFeeds: [{ ...feed, venue: 'bybit' }] });
+    const g = recordRun('same-bars-transport', {}, job, {}, { sources: ['tradingview'], candleFeeds: [{ ...feed, transport: 'rest', failover: 'failover from bybit to binance' }] });
+    expect(e.dataHash).not.toBe(f.dataHash);
+    expect(e.dataHash).toBe(g.dataHash);
+
   });
 
   it('refuses path tricks in run ids', () => {

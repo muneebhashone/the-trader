@@ -112,6 +112,8 @@ if (!accounts) {
 }
 if (health?.feeds?.providers || health?.feeds?.unavailable) {
   const down = Object.entries(health.feeds.providers ?? {}).filter(([, v]) => v.active && !v.ok).map(([k]) => k);
+  const binance = health.feeds.providers?.binance;
+  if (binance?.detail) lines.push(`Binance: ${binance.detail}.`);
   const tv = health.feeds.tradingview;
   const unavailable = (Array.isArray(health.feeds.unavailable) ? health.feeds.unavailable : [])
     .map((u) => (typeof u === 'string' ? u : u?.detail || (u?.source ? `${u.source}: ${u.status ?? 'unavailable'}` : '')))

@@ -1,3 +1,4 @@
+import { candleFeed, type CandleInput } from '@trader/shared';
 import type { FastifyInstance } from 'fastify';
 import { parseOptionAdds } from '@trader/shared';
 import { BUILTIN_SCENARIOS, type Candle, type OptionRiskLeg, type ScenarioShock, resolveInstrument, scenarioShock, usdPer } from '@trader/shared';
@@ -8,7 +9,7 @@ interface Deps {
   optionLegs(id: string): OptionRiskLeg[];
   proposedOptionLegs?(id: string, extra: { symbol: string; qty: number }[], requireObservedIv?: boolean): Promise<{ legs: OptionRiskLeg[]; unpriced: string[] }>;
   optionPositions(id: string): { symbol: string; contract: { underlying: string } }[];
-  getCandles(symbol: string, tf: string, range: { limit?: number }): Promise<{ candles: Candle[]; source: string }>;
+  getCandles(symbol: string, tf: string, range: { limit?: number }): Promise<CandleInput & { source: string }>;
 }
 const symbolPattern = /^[A-Z0-9^=._/-]{1,40}$/i;
 const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -45,13 +46,13 @@ export function registerScenarioRoutes(app: FastifyInstance, d: Deps) {
     const unpricedOptions = heldOptions.filter((p) => !legs.some((l) => l.symbol === p.symbol)).map((p) => ({ symbol: p.symbol, underlying: p.contract.underlying })).concat(proposed.unpriced.map((sym) => ({ symbol: `${sym} (proposed)`, underlying: sym.split('-')[0] })));
     const extra = (body.add ?? []) as { symbol: string; usd: number }[];
     const symbols = [...new Set([...b.positions.values()].map((p) => p.symbol).concat(extra.map((p) => p.symbol.toUpperCase()), legs.map((l) => l.underlying), shocks.flatMap((s) => Object.keys(s.moves))))];
-    const cache = new Map<string, Promise<{ candles: Candle[]; source: string }>>();
+    const cache = new Map<string, Promise<CandleInput & { source: string }>>();
     const fetch = (symbol: string, _tf: string, _range: { limit?: number }) => {
       if (!cache.has(symbol)) cache.set(symbol, d.getCandles(symbol, '1d', { limit: 501 }));
       return cache.get(symbol)!;
     };
     const history: Record<string, Candle[]> = {};
-    const sources: { symbol: string; source: string; bars?: number; from?: number; to?: number; quoteTime?: number }[] = [];
+    const sources: { symbol: string; source: string; venue?: string | null; transport?: string; failover?: string; bars?: number; from?: number; to?: number; quoteTime?: number }[] = [];
     const warnings: string[] = [];
     for (const leg of legs) {
       if (leg.source) sources.push({ symbol: leg.symbol, source: leg.source, quoteTime: leg.quoteTime });
@@ -63,7 +64,7 @@ export function registerScenarioRoutes(app: FastifyInstance, d: Deps) {
         const candles = result.candles.slice(-501);
         if (!candles.length) throw new Error('no daily bars');
         history[symbol.toUpperCase()] = candles;
-        sources.push({ symbol, source: result.source, bars: candles.length, from: candles[0].time, to: candles.at(-1)?.time });
+        sources.push({ symbol, source: result.source, ...candleFeed(result, symbol), bars: candles.length, from: candles[0].time, to: candles.at(-1)?.time });
         if (Date.now() / 1000 - candles[candles.length - 1].time > 7 * 86400) warnings.push(`${symbol}: latest daily bar is over seven days old.`);
       } catch (e) { warnings.push(`${symbol}: daily history unavailable: ${(e as Error).message}`); }
     };
@@ -74,7 +75,7 @@ export function registerScenarioRoutes(app: FastifyInstance, d: Deps) {
       const close = history[p.symbol.toUpperCase()]?.at(-1)?.close;
       let exposureUsd: number | null = null;
       if (close && Number.isFinite(close) && close > 0) {
-        try { exposureUsd = p.qty * close * await usdPer(inst.quote, async (s, tf, range) => { const result = await fetch(s, tf, range); if (!sources.some((v) => v.symbol === s)) sources.push({ symbol: s, source: result.source, bars: result.candles.length }); return result; }); }
+        try { exposureUsd = p.qty * close * await usdPer(inst.quote, async (s, tf, range) => { const result = await fetch(s, tf, range); if (!sources.some((v) => v.symbol === s)) sources.push({ symbol: s, source: result.source, ...candleFeed(result, s), bars: result.candles.length }); return result; }); }
         catch (e) { warnings.push(`${p.symbol}: USD conversion unavailable: ${(e as Error).message}`); }
       }
       if (exposureUsd === null) warnings.push(`${p.symbol}: unable to value position in USD`);

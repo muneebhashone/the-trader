@@ -104,6 +104,7 @@ describe('Pro Day acceptance (mocked feeds)', () => {
 
   it('book risk: VaR from history, validated by its own backtest', async () => {
     const r = await call('GET', `/api/risk?accountId=${accountId}`);
+    expect(r.json.sources).toContainEqual(expect.objectContaining({ symbol: 'BTCUSDT', venue: 'binance', transport: 'rest' }));
     expect(r.status).toBe(200);
     expect(r.json.var95).toBeGreaterThan(0);
     expect(r.json.var99).toBeGreaterThanOrEqual(r.json.var95);
@@ -113,6 +114,7 @@ describe('Pro Day acceptance (mocked feeds)', () => {
 
   it('crisis stress replays the book through named windows', async () => {
     const r = await call('GET', `/api/stress?accountId=${accountId}`);
+    expect(r.json.sources).toContainEqual(expect.objectContaining({ symbol: 'BTCUSDT', venue: 'binance', transport: 'rest' }));
     expect(r.status).toBe(200);
     const covid = r.json.results.find((x: any) => (x.crisis?.id ?? x.id) === 'covid-2020');
     expect(covid).toBeDefined();

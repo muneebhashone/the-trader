@@ -181,6 +181,19 @@ describe('annotateQuote', () => {
 });
 
 describe('trader-mcp tools', () => {
+  it('forwards a market_bars venue preference and exposes the actual venue and failover', async () => {
+    const { f } = fakeServer({ 'GET /api/candles': (_, url) => {
+      expect(url.searchParams.get('prefer')).toBe('binance');
+      return { symbol: 'BTCUSDT', candles: [], source: 'bybit', venue: 'bybit', transport: 'rest', failover: 'failover from binance to bybit' };
+    } });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const result = await call('market_bars', { symbol: 'BTCUSDT', prefer: 'binance' });
+    expect(result.error).toBe(false);
+    expect(result.json.data).toMatchObject({ venue: 'bybit', transport: 'rest' });
+    expect(result.json.provenance.warnings).toContain('failover from binance to bybit');
+    await client.close();
+  });
+
   it('returns package rows from reset runs via journal_trades', async () => {
     const row = { id: 'package', kind: 'options-package', run: 0, side: 'credit', entryNetPremium: -100, rMultiple: 0.5 };
     const { f } = fakeServer({ 'GET /api/trades': (_, url) => {

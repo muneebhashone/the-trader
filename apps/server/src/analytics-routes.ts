@@ -13,7 +13,7 @@ interface Deps {
   /** live broker for the account: positions, equity, starting balance */
   broker: (id: string) => { positions: Map<string, { symbol: string; qty: number }>; summary(): { equity: number }; account: { startingBalance: number } };
   run: (id: string) => number;
-  getCandles: (symbol: string, tf: string, range: { from?: number; to?: number; limit: number }) => Promise<{ candles: any[] }>;
+  getCandles: CandleFetch;
   /** the account's option legs, for stress (empty when it has none) */
   optionLegs?: (id: string) => import('@trader/shared').OptionRiskLeg[];
   optionsTca?: (id: string) => unknown;
@@ -75,12 +75,23 @@ export function registerAnalyticsRoutes(app: any, d: Deps) {
     }
     const book = [...b.positions.values()].map((p) => ({ symbol: p.symbol, qty: p.qty }));
     const rollAsked = req.query.roll === '1' || req.query.roll === 'true';
-    const out: any = await positionsStress(book, add, b.summary().equity, fetch, legs, volIndex, { roll: rollAsked });
+    // Held and rolled stress must use the exact same data, even if a venue changes during the request.
+    const fetched = new Map<string, ReturnType<CandleFetch>>();
+    const sharedFetch: CandleFetch = (symbol, tf, range) => {
+      const key = JSON.stringify([symbol, tf, range]);
+      let result = fetched.get(key);
+      if (!result) {
+        result = fetch(symbol, tf, range);
+        fetched.set(key, result);
+      }
+      return result;
+    };
+    const out: any = await positionsStress(book, add, b.summary().equity, sharedFetch, legs, volIndex, { roll: rollAsked });
     // options that expire inside a window turn a held replay into the structure's max loss in every window: show the
     // rolled replay (re-opened at the same moneyness and tenor) next to it by default, unless roll was set either way
     const expiresInside = (out.warnings ?? []).some((w: string) => /expire .* into a .*window/.test(w));
     if (!rollAsked && req.query.roll === undefined && expiresInside) {
-      const rolled: any = await positionsStress(book, add, b.summary().equity, fetch, legs, volIndex, { roll: true });
+      const rolled: any = await positionsStress(book, add, b.summary().equity, sharedFetch, legs, volIndex, { roll: true });
       out.rolled = {
         note: 'the same replay with expiring options rolled at the same moneyness and original tenor (a hedge kept on through the window); the held results above settle them at expiry',
         results: (rolled.results ?? []).map((r: any) => ({ crisis: { id: r.crisis.id, name: r.crisis.name }, pnl: r.pnl, pnlPct: r.pnlPct, worstDrawdown: r.worstDrawdown, complete: r.complete })),

@@ -179,17 +179,18 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
 
   tool(
     'market_bars',
-    'OHLCV candles for any symbol and timeframe (1m…1M, or custom like 2h/3d), with a summary (change, range, ATR14). Bars are [time, open, high, low, close, volume].',
+    'OHLCV candles for any symbol and timeframe (1m…1M, or custom like 2h/3d), with the reference venue, transport, any venue failover, and a summary (change, range, ATR14). Bars are [time, open, high, low, close, volume].',
     {
       symbol: z.string(),
       tf: z.string().default('1h'),
       limit: z.number().int().min(10).max(1500).default(200),
       from: z.string().optional().describe('YYYY-MM-DD or unix seconds'),
       to: z.string().optional(),
+      prefer: z.string().optional().describe('Preferred reference venue, e.g. binance or bybit'),
     },
     RO,
-    async ({ symbol, tf, limit, from, to }) => {
-      const r = await api.get('candles', { symbol, tf, limit, from: toUnix(from), to: toUnix(to) });
+    async ({ symbol, tf, limit, from, to, prefer }) => {
+      const r = await api.get('candles', { symbol, tf, limit, from: toUnix(from), to: toUnix(to), prefer });
       const c: any[] = r.candles ?? [];
       const last = c.at(-1);
       let atr = 0;
@@ -207,7 +208,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
             atr14: n > 0 ? atr / n : null,
           }
         : null;
-      return text(envelope('GET /api/candles', { symbol: r.symbol, tf, source: r.source, summary, bars: c.map((x) => [x.time, x.open, x.high, x.low, x.close, x.volume]) }, { max: 1500 }));
+      return text(envelope('GET /api/candles', { symbol: r.symbol, tf, source: r.source, venue: r.venue, transport: r.transport, failover: r.failover, summary, bars: c.map((x) => [x.time, x.open, x.high, x.low, x.close, x.volume]) }, { max: 1500 }));
     },
   );
 
@@ -226,6 +227,9 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
           changeBasis: quoteChangeBasis(q.source, q.symbol),
           spreadBp: ann.spreadBp,
           source: q.source ?? null,
+          venue: q.venue ?? null,
+          transport: q.transport ?? null,
+          failover: q.failover,
           synthSpread: q.synthSpread ?? null,
           delayedSec: q.delayedSec ?? null,
           time: q.time ?? null,
@@ -246,7 +250,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     text(envelope('GET /api/instrument', await api.get(`instrument/${encodeURIComponent(symbol)}`))),
   );
 
-  tool('market_feeds', 'Feed health: which providers are up, the active crypto stream, TradingView connection and data age. Check this before trusting a quiet market.', {}, RO, async () => text(envelope('GET /api/health', await api.get('health'))));
+  tool('market_feeds', 'Feed health: REST availability and stream state are separate. Binance REST can still serve bars while its stream is silent. Quotes on a fallback venue carry that venue and transport. Check this before trusting a quiet market.', {}, RO, async () => text(envelope('GET /api/health', await api.get('health'))));
 
   tool('market_technicals', "TradingView's technical rating summary for a symbol (oscillators, moving averages). A crowd signal, not an edge.", { symbol: z.string() }, RO, async ({ symbol }) =>
     text(envelope('GET /api/tv/technicals', await api.get(`tv/technicals/${encodeURIComponent(symbol)}`))),
@@ -288,7 +292,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   // ------------------------------------------------------------------ derivatives
   tool(
     'deriv_chain',
-    'Option chain for one expiry. Defaults to strikes within ±25% of spot, compact fields (strike, type, bid, ask, mark, markIv, delta, oi), and one page with total. Set fields to "full" for every quote field, pct to 0 for every strike. Deribit for BTC/ETH/SOL/XRP; Yahoo (delayed) for US stocks/ETFs. Smile points with suspect: true (and a reason) are left out of ATM, 25Δ RR/BF and the expected move; smile.excluded counts them. realized carries RV10/RV20/RV60, Parkinson RV20, ATM 30d IV and IV−RV, with the daily bars source, as-of and annualization (365 crypto, 252 equity).',
+    'Option chain for one expiry. Defaults to strikes within ±25% of spot, compact fields (strike, type, bid, ask, mark, markIv, delta, oi), and one page with total. Set fields to "full" for every quote field, pct to 0 for every strike. Deribit for BTC/ETH/SOL/XRP; Yahoo (delayed) for US stocks/ETFs. Smile points with suspect: true (and a reason) are left out of ATM, 25Δ RR/BF and the expected move; smile.excluded counts them. realized carries RV10/RV20/RV60, Parkinson RV20, ATM 30d IV and IV−RV, with the daily bars venue, source, transport, as-of and annualization (365 crypto, 252 equity).',
     {
       root: z.string().describe('BTC, ETH, SPY, AAPL…'),
       expiry: z.string().optional().describe('YYYY-MM-DD; default the first expiry > 7 days'),
@@ -301,7 +305,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
     async ({ root, expiry, pct = 25, page = 1, limit = 40, fields = 'compact' }) =>
       text(envelope('GET /api/options/chain', await api.get('options/chain', { root, expiry, pct, page, limit, fields }), { max: 200 })),
   );
-  tool('deriv_surface', 'Smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure and the vol surface. Each expiry has excluded: suspect smile points left out of those numbers. realized is RV10/RV20/RV60 (close-to-close), Parkinson RV20, ATM 30-day IV and IV−RV (atm30 minus rv20), with the daily bars source, as-of and annualization.', { root: z.string() }, RO, async ({ root }) =>
+  tool('deriv_surface', 'Smile per expiry (ATM IV, 25Δ risk reversal and butterfly, expected move), term structure and the vol surface. Each expiry has excluded: suspect smile points left out of those numbers. realized is RV10/RV20/RV60 (close-to-close), Parkinson RV20, ATM 30-day IV and IV−RV (atm30 minus rv20), with the daily bars venue, source, transport, as-of and annualization.', { root: z.string() }, RO, async ({ root }) =>
     text(envelope('GET /api/options/surface', await api.get('options/surface', { root }), { max: 80 })),
   );
   tool('deriv_curve', 'Futures term structure with basis and annualised carry (Deribit futures/perp; CME-style contract months for CL, NG, GC, ES, ZN, 6E…).', { root: z.string() }, RO, async ({ root }) =>
@@ -780,7 +784,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   );
 
   // ------------------------------------------------------------------ desk
-  tool('desk_snapshot', "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. This process resolves the desk as TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo's coach desk only when the working directory is this repo, else ~/.the-trader, and asks the shared server to score that folder. deskDir is the folder those calls were read from and deskSource is the env var that selected it (TRADER_ROOT when that and CLAUDE_PLUGIN_DATA are the same folder). Write calls and views there. Do not use this repo's coach desk from any other folder. Each call's feeds names the feed that scored it and the board's feed for the same instrument, and mismatch is true when the venues differ (they can differ by spread or basis). contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).", { fresh: z.boolean().default(false) }, RO, async ({ fresh }) => {
+  tool('desk_snapshot', "The desk: the coach's market views and probabilistic calls (probability, target, invalidation, deadline), each scored against real candles, with the Brier calibration of the track record. This process resolves the desk as TRADER_ROOT, else CLAUDE_PLUGIN_DATA, else this repo's coach desk only when the working directory is this repo, else ~/.the-trader, and asks the shared server to score that folder. deskDir is the folder those calls were read from and deskSource is the env var that selected it (TRADER_ROOT when that and CLAUDE_PLUGIN_DATA are the same folder). Write calls and views there. Do not use this repo's coach desk from any other folder. Each call has a scoringVenue locked on the first score unless already set by the author. scoringFeed identifies the actual venue and any failover. boardVenue is the board reference, and feeds.mismatch flags a venue difference. contradictions lists simple level claims and event dates in the open views and calls that disagree with each other or with the live macro board (claim, file, view, board value, as-of).", { fresh: z.boolean().default(false) }, RO, async ({ fresh }) => {
     const { root, source } = resolveDataRoot();
     const deskDir = coachDeskDir(root);
     return text(envelope('GET /api/desk', await api.get('desk', { fresh: fresh ? 1 : undefined, deskDir, deskSource: source }, 120_000)));

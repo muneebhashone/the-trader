@@ -7,6 +7,7 @@ import {
   conversionSeries,
   gridFromSpecs,
   loadHistory,
+  type HistoryFeed,
   loadCsv,
   loadStrategyAssets,
   findStrategy,
@@ -118,9 +119,9 @@ export interface BacktestRequest {
   embargo?: number;
 }
 
-function prepareTrials(job: BacktestJob, prior: ReturnType<typeof priorTrials> | undefined, sources: unknown) {
+function prepareTrials(job: BacktestJob, prior: ReturnType<typeof priorTrials> | undefined, sources: unknown, feeds: HistoryFeed[]) {
   if (!prior) return undefined;
-  const fingerprint = searchFingerprint(job, sources);
+  const fingerprint = searchFingerprint(job, sources, feeds);
   let existing: ReturnType<typeof repo.trialIdentity>;
   try { existing = repo.trialIdentity(fingerprint); } catch { /* ledger is best effort */ }
   job.priorTrials = existing ? { n: Math.max(0, prior.stats.n - existing.n), sum: prior.stats.sum - existing.sum, sumSq: prior.stats.sumSq - existing.sumSq } : prior.stats;
@@ -183,11 +184,12 @@ export class BacktestService {
     const maxParams = { ...defaults, ...req.params, ...Object.fromEntries(Object.entries(warmSpace).filter(([, v]) => v.length).map(([k, v]) => [k, v.every(x => typeof x === 'number') ? Math.max(...(v as number[])) : v[0]])) };
     const requestedWarmup = Math.max(1, Math.ceil(selectedStrategy.warmup?.(maxParams) ?? 1)) * 3;
     const fetchFrom = req.from === undefined ? undefined : req.from - requestedWarmup * tfSeconds(tf) * 2;
-    const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
+    const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number; prefer?: string }) => this.hub.getCandles(s, t, r);
     const universe: Record<string, Candle[]> = {};
     const skipped: string[] = [];
     const dataWarnings: string[] = [];
     const sources = new Set<string>();
+    const candleFeeds: HistoryFeed[] = [];
     let next = 0;
     let loaded = 0;
     await Promise.all(
@@ -199,6 +201,7 @@ export class BacktestService {
             if (r.candles.length < 30) throw new Error(`${r.candles.length} bars`);
             universe[resolveInstrument(s).symbol] = r.candles;
             r.sources.forEach((x) => sources.add(x));
+            candleFeeds.push(...r.feeds);
             dataWarnings.push(...r.warnings);
           } catch (e) {
             skipped.push(`${s}: ${(e as Error).message.slice(0, 80)}`);
@@ -275,17 +278,18 @@ export class BacktestService {
     if (pit) job.membership = { source: pit.mem.source, intervals: [...pit.mem.intervals] };
     const coverage = pit ? membershipCoverage(pit.mem, pit.symbols, universe, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
     const prior = mode !== 'portfolio' ? priorTrials(syms, tf, ...range, req.strategy) : undefined;
-    const identity = prepareTrials(job, prior, [...sources]);
+    candleFeeds.sort((a, b) => a.symbol.localeCompare(b.symbol) || a.from - b.from);
+    const identity = prepareTrials(job, prior, [...sources], candleFeeds);
     const out = await this.spawn(job, id);
     const trials = finishTrials(job, id, syms, range, prior, identity, out);
-    const manifest = this.record(id, req, job, out, [...sources]);
-    return { id, manifest, sources: [...sources], warnings: dataWarnings.sort(), warmup: { barsBySymbol: warmupBySymbol, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
+    const manifest = this.record(id, req, job, out, [...sources], candleFeeds);
+    return { id, manifest, sources: [...sources], candleFeeds, warnings: dataWarnings.sort(), warmup: { barsBySymbol: warmupBySymbol, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
   }
 
   /** Write the run manifest (never fails the run: a manifest that can't be written is reported, not thrown). */
-  private record(id: string, req: unknown, job: BacktestJob, out: any, sources?: unknown) {
+  private record(id: string, req: unknown, job: BacktestJob, out: any, sources?: unknown, candleFeeds?: HistoryFeed[]) {
     try {
-      return recordRun(id, req, job, out, { sources });
+      return recordRun(id, req, job, out, { sources, candleFeeds });
     } catch (e) {
       return { error: `manifest not written: ${(e as Error).message}` };
     }
@@ -343,7 +347,7 @@ export class BacktestService {
     }
     if (!req.strategy || !req.symbol) throw new Error('strategy and symbol required');
     const inst = resolveInstrument(req.symbol);
-    const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
+    const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number; prefer?: string }) => this.hub.getCandles(s, t, r);
     const own = req.data ? loadCsv(req.data.path, tf) : undefined;
     const fullDailyCrypto = mode === 'cpcv' && tf === '1d' && inst.market === 'crypto' && !!inst.sources.binance && !own;
     const historyStart = Date.UTC(2017, 0, 1) / 1000;
@@ -355,7 +359,7 @@ export class BacktestService {
     const requestedWarmup = Math.max(warmupBars(strategy, { ...defaults, ...req.params }), warmupBars(strategy, maxParams)) * 3;
     // Extra calendar time allows for market closures; only actual bars count as warm-up.
     const fetchFrom = req.from === undefined ? effectiveFrom : req.from - requestedWarmup * tfSeconds(tf) * 2;
-    const { candles, sources, warnings: historyWarnings } = own ? { candles: own.candles.filter(c => (fetchFrom === undefined || c.time >= fetchFrom) && (req.to === undefined || c.time <= req.to)), sources: [own.source], warnings: own.warnings } : await loadHistory(fetch, inst.symbol, tf, { from: fetchFrom, to: req.to, limit: fetchFrom === undefined ? 5000 : undefined });
+    const { candles, sources, feeds: candleFeeds, warnings: historyWarnings } = own ? { candles: own.candles.filter(c => (fetchFrom === undefined || c.time >= fetchFrom) && (req.to === undefined || c.time <= req.to)), sources: [own.source], feeds: [], warnings: own.warnings } : await loadHistory(fetch, inst.symbol, tf, { from: fetchFrom, to: req.to, limit: fetchFrom === undefined ? 5000 : undefined });
     const warmupUsed = req.from === undefined ? 0 : candles.filter(c => c.time < req.from!).length;
     if (candles.length - warmupUsed < (own ? 2 : 50)) throw new Error(`only ${candles.length - warmupUsed} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
     if (req.from !== undefined && warmupUsed < requestedWarmup) historyWarnings.push(`Warm-up history limited: ${warmupUsed} bars available; ${requestedWarmup} requested.`);
@@ -411,14 +415,14 @@ export class BacktestService {
     };
     const range: [number, number] = [candles[warmupUsed].time, candles[candles.length - 1].time];
     const prior = mode !== 'backtest' ? priorTrials([inst.symbol], tf, ...range, req.strategy) : undefined;
-    const identity = prepareTrials(job, prior, sources);
+    const identity = prepareTrials(job, prior, sources, candleFeeds);
     const out = await this.spawn(job, id);
     const trials = finishTrials(job, id, [inst.symbol], range, prior, identity, out);
-    const manifest = this.record(id, req, job, out, sources);
+    const manifest = this.record(id, req, job, out, sources, candleFeeds);
     let fullHistoryComparison: Record<string, unknown> | undefined;
     if (fullDailyCrypto && req.from !== undefined && req.from > historyStart) {
       try {
-        const full = await loadHistory(fetch, inst.symbol, tf, { from: historyStart, to: req.to });
+        const full = await loadHistory(fetch, inst.symbol, tf, { from: historyStart, to: req.to, prefer: candleFeeds[0]?.venue ?? undefined });
         if (JSON.stringify([...full.sources].sort()) !== JSON.stringify([...sources].sort())) throw new Error(`full-history source ${full.sources.join(', ')} differs from requested-window source ${sources.join(', ')}`);
         if (full.candles.length <= candles.length - warmupUsed) fullHistoryComparison = { available: false, reason: 'The same source returned no additional earlier closed bars.', sources: full.sources };
         else {
@@ -430,7 +434,7 @@ export class BacktestService {
           const mainEntry = identity ? repo.trialIdentity(identity.fingerprint) : undefined;
           const comparisonPrior = mainEntry ? { n: Math.max(0, fullPrior.stats.n - mainEntry.n), sum: fullPrior.stats.sum - mainEntry.sum, sumSq: fullPrior.stats.sumSq - mainEntry.sumSq } : fullPrior.stats;
           const fullJob: BacktestJob = { ...job, candles: full.candles, config: { ...job.config, tradeFrom: 0 }, fx: fullFx.fx, financing: fullFinancing, assets: fullAssets, dividends: fullDividends, priorTrials: comparisonPrior, skipEmbeddedWalkForward: true };
-          const fullFingerprint = searchFingerprint(fullJob, full.sources);
+          const fullFingerprint = searchFingerprint(fullJob, full.sources, full.feeds);
           const oldComparison = !mainEntry ? repo.trialIdentity(fullFingerprint) : undefined;
           if (oldComparison) fullJob.priorTrials = { n: Math.max(0, comparisonPrior.n - oldComparison.n), sum: comparisonPrior.sum - oldComparison.sum, sumSq: comparisonPrior.sumSq - oldComparison.sumSq };
           const fullOut = await this.spawn(fullJob, `${id}-full-history`);
@@ -438,7 +442,7 @@ export class BacktestService {
           if (!out?.result?.trialStats?.n && fullOut?.result?.trialStats?.n) {
             recordTrials([inst.symbol], tf, req.strategy, 'cpcv-full-history-comparison', ...fullRange, fullOut.result.trialStats, { fingerprint: fullFingerprint, runId: `${id}-full-history` });
           }
-          fullHistoryComparison = { available: true, source: full.sources, range: fullRange, bars: full.candles.length, paths: fullOut.result.pathSharpes.length, verdict: fullOut.result.headline.verdict, reasons: fullOut.result.headline.reasons, groups: fullOut.result.groups, testGroups: fullOut.result.testGroups, purgeCapped: fullOut.result.purgeCapped, trials: fullOut.result.trialStats.n, note: 'Actual separate CPCV on available full history, with the same settings; extend the requested start date to use it. The same configuration search is counted once per request; this comparison is diagnostic and adds no trials when the main run recorded them. If the main run tested nothing, eligible comparison trials are recorded.' };
+          fullHistoryComparison = { available: true, source: full.sources, candleFeeds: full.feeds, range: fullRange, bars: full.candles.length, paths: fullOut.result.pathSharpes.length, verdict: fullOut.result.headline.verdict, reasons: fullOut.result.headline.reasons, groups: fullOut.result.groups, testGroups: fullOut.result.testGroups, purgeCapped: fullOut.result.purgeCapped, trials: fullOut.result.trialStats.n, note: 'Actual separate CPCV on available full history, with the same settings; extend the requested start date to use it. The same configuration search is counted once per request; this comparison is diagnostic and adds no trials when the main run recorded them. If the main run tested nothing, eligible comparison trials are recorded.' };
         }
       } catch (e) { fullHistoryComparison = { available: false, reason: `Full-history comparison unavailable: ${(e as Error).message}` }; }
     }
@@ -446,7 +450,7 @@ export class BacktestService {
     const warnings = [...historyWarnings];
     if (fullDailyCrypto && !sources.some(s => /binance/i.test(s))) warnings.push(`Binance history unavailable; ${sources.join(', ')} answered instead.`);
     if (fullHistoryComparison?.available === false) warnings.push(String(fullHistoryComparison.reason));
-    return { id, manifest, sources, source: own?.source, warnings, bars: candles.length - warmupUsed, warmup: { bars: warmupUsed, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, fullHistoryComparison, history: fullDailyCrypto ? { requestedFrom: req.from ?? null, loadedFrom: range[0], default: req.from === undefined ? 'Full available daily history requested from 2017-01-01.' : 'Requested start preserved.' } : undefined, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
+    return { id, manifest, sources, candleFeeds, source: own?.source, warnings, bars: candles.length - warmupUsed, warmup: { bars: warmupUsed, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, fullHistoryComparison, history: fullDailyCrypto ? { requestedFrom: req.from ?? null, loadedFrom: range[0], default: req.from === undefined ? 'Full available daily history requested from 2017-01-01.' : 'Requested start preserved.' } : undefined, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
   }
 }
 

@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import type { HistoryFeed } from '@trader/backtest';
 import { CODE_ROOT, DATA_DIR } from './paths.ts';
 
 export const RUNS_DIR = path.join(DATA_DIR, 'runs');
@@ -37,6 +38,7 @@ export interface RunManifest {
   replayInputHash: string;
   resultHash: string;
   sources?: unknown;
+  candleFeeds?: HistoryFeed[];
   /** a few headline numbers, so a listing is useful without loading the result */
   headline: Record<string, number | string | null>;
 }
@@ -114,29 +116,38 @@ function headline(out: any): RunManifest['headline'] {
   };
 }
 
-function priceIdentity(job: any, sources?: unknown) {
+function priceIdentity(job: any, sources?: unknown, feeds?: HistoryFeed[]) {
   const ordered = (candles: any[] | undefined) => candles?.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume })).sort((a, b) => a.time - b.time);
   const prices = job.universe ? Object.fromEntries(Object.entries(job.universe as Record<string, any[]>).map(([s, cs]) => [s, ordered(cs)])) : ordered(job.candles);
   const priceSources = Array.isArray(sources) ? [...sources].sort() : sources;
+  // Keep venue tied to its symbol and range. Transport and failover commentary do not change the prices.
+  const orderedFeeds = feeds?.map(({ symbol, from, to, source, venue }) => ({ symbol, from, to, source, venue }))
+    .sort((a, b) => a.symbol.localeCompare(b.symbol) || a.from - b.from || a.to - b.to || a.source.localeCompare(b.source));
+  const venues: NonNullable<typeof orderedFeeds> = [];
+  for (const feed of orderedFeeds ?? []) {
+    const prior = venues.at(-1);
+    if (prior && prior.symbol === feed.symbol && prior.source === feed.source && prior.venue === feed.venue) prior.to = Math.max(prior.to, feed.to);
+    else venues.push(feed);
+  }
   // Price identity is independent of strategy, financing availability, fetch metadata and source ordering.
-  const data = { symbols: job.universe ? Object.keys(job.universe).sort() : [job.symbol], tf: job.tf, prices, sources: priceSources };
+  const data = { symbols: job.universe ? Object.keys(job.universe).sort() : [job.symbol], tf: job.tf, prices, sources: priceSources, ...(venues?.length ? { venues } : {}) };
   return data;
 }
 
-export function dataFingerprint(job: any, sources?: unknown): string {
-  return sha(canonical(priceIdentity(job, sources)));
+export function dataFingerprint(job: any, sources?: unknown, feeds?: HistoryFeed[]): string {
+  return sha(canonical(priceIdentity(job, sources, feeds)));
 }
 
 /** Identity of the actual search, independent of ledger state and request time. */
-export function searchFingerprint(job: any, sources?: unknown): string {
+export function searchFingerprint(job: any, sources?: unknown, feeds?: HistoryFeed[]): string {
   const { priorTrials, dataWarnings, strategyDir, candles, universe, force, ...settings } = job;
   const strategyHash = job.strategyPath ? sha(fs.readFileSync(job.strategyPath)) : undefined;
-  return sha(canonical({ dataHash: dataFingerprint(job, sources), settings, strategyHash }));
+  return sha(canonical({ dataHash: dataFingerprint(job, sources, feeds), settings, strategyHash }));
 }
 
-export function recordRun(id: string, request: unknown, job: any, out: any, extra: { sources?: unknown } = {}): RunManifest {
+export function recordRun(id: string, request: unknown, job: any, out: any, extra: { sources?: unknown; candleFeeds?: HistoryFeed[] } = {}): RunManifest {
   fs.mkdirSync(RUNS_DIR, { recursive: true });
-  const data = priceIdentity(job, extra.sources);
+  const data = priceIdentity(job, extra.sources, extra.candleFeeds);
   const replayInputs = { data, magnifier: job.magnifier, assets: job.assets, fx: job.fx, financing: job.financing, financingBySymbol: job.financingBySymbol, dividends: job.dividends, dividendsBySymbol: job.dividendsBySymbol, membership: job.membership, inst: job.inst, instruments: job.instruments, config: job.config };
 
   const symbols = job.universe ? Object.keys(job.universe) : [job.symbol];
@@ -156,6 +167,7 @@ export function recordRun(id: string, request: unknown, job: any, out: any, extr
     replayInputHash: sha(canonical(replayInputs)),
     resultHash: resultHash(out),
     sources: extra.sources,
+    candleFeeds: extra.candleFeeds,
     headline: headline(out),
   };
   fs.writeFileSync(path.join(RUNS_DIR, `${id}.job.json.gz`), zlib.gzipSync(JSON.stringify(job)));

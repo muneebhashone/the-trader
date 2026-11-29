@@ -181,9 +181,8 @@ async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Fla
   const limit = num(flags, 'limit') ?? (from === undefined ? 5000 : undefined);
   if (flags.data === true) throw new Error('--data requires a CSV file path');
   const own = typeof flags.data === 'string' ? loadCsv(flags.data, tf) : undefined;
-  const loaded = own ? { candles: own.candles.filter(c => (from === undefined || c.time >= from) && (to === undefined || c.time <= to)), sources: [own.source] } : await loadHistory(fetch, symbol, tf, { from, to, limit });
-  const { candles, sources } = loaded;
-  const warnings = own?.warnings ?? [];
+  const loaded = own ? { candles: own.candles.filter(c => (from === undefined || c.time >= from) && (to === undefined || c.time <= to)), sources: [own.source], feeds: [], warnings: own.warnings } : await loadHistory(fetch, symbol, tf, { from, to, limit });
+  const { candles, sources, feeds: candleFeeds, warnings } = loaded;
   if (candles.length < (own ? 2 : 50)) throw new Error(`only ${candles.length} ${tf} bars of ${symbol} available — try a longer range or a higher timeframe`);
   let magnifier: Candle[] | undefined;
   if (flags.magnify && flags.magnify !== true) {
@@ -206,7 +205,7 @@ async function data(fetch: CandleFetcher, symbol: string, tf: string, flags: Fla
     process.stderr.write(`tick replay: ${r.tape.length.toLocaleString()} print steps over ${r.days.length} day(s)\n`);
     ticks = r.tape;
   }
-  return { candles, sources, magnifier, ticks, warnings };
+  return { candles, sources, candleFeeds, magnifier, ticks, warnings };
 }
 
 function writeCsv(file: string, r: BacktestResult) {
@@ -239,7 +238,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const [name, symbol, tf] = strategyArgs(pos, flags);
       if (!name || !symbol) throw new Error('usage: backtest <STRATEGY> <SYMBOL> <tf>  (see `strategies`)');
       const strategy = await findStrategy(name, STRATEGY_DIR);
-      const { candles, sources, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
+      const { candles, sources, candleFeeds, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
       const inst = resolveInstrument(symbol);
       const params = parseSet(flags.set);
       const unknown = Object.keys(params).filter((k) => !(k in strategy.params));
@@ -253,7 +252,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       if (flags.csv && flags.csv !== true) writeCsv(String(flags.csv), r);
       const showTrades = num(flags, 'trades') ?? 0;
       return (
-        out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, audit, equity: flags.full ? r.equity : undefined, signals: undefined }, () => {
+        out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, candleFeeds, audit, equity: flags.full ? r.equity : undefined, signals: undefined }, () => {
           console.log(formatBacktest(r));
           console.log(`  data: ${sources.join(', ')}${fin.financing ? ` · financing: ${fin.financing.source}` : ''}${Object.keys(fin.fx).length ? ` · fx ${Object.keys(fin.fx).join(', ')}` : ''}`);
           if (audit) {
@@ -284,7 +283,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
         return portfolioCommand('portfolio-cpcv', pos, flags, fetch, out);
       }
       const strategy = await findStrategy(name, STRATEGY_DIR);
-      const { candles, sources, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
+      const { candles, sources, candleFeeds, magnifier, ticks, warnings } = await data(fetch(), symbol, tf, flags);
       for (const warning of warnings) process.stderr.write(`${warning}\n`);
       const inst = resolveInstrument(symbol);
       const fixed = parseSet(flags.set);
@@ -323,14 +322,14 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
         const r = cpcv(candles, strategy, { ...opts, minTrades: num(flags, 'min-trades'), priorTrials: prior.stats, groups: num(flags, 'groups'), testGroups: num(flags, 'test'), purge: num(flags, 'purge'), embargo: num(flags, 'embargo') });
         recordTrials([inst.symbol], tf, strategy.name, 'cpcv', ...range, r.trialStats);
         process.stderr.write('\n');
-        return (out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, warnings: [...r.warnings, ...warnings] }, () => console.log(formatCpcv(r))), true);
+        return (out({ ...r, source: sources.length === 1 ? sources[0] : undefined, sources, candleFeeds, warnings: [...r.warnings, ...warnings] }, () => console.log(formatCpcv(r))), true);
       }
       if (cmd === 'optimize') {
         const o = optimize(candles, strategy, { ...opts, priorTrials: prior.stats });
         recordTrials([inst.symbol], tf, strategy.name, 'optimize', ...range, o.trialStats);
         process.stderr.write('\n');
         return (
-          out({ ...o, source: sources.length === 1 ? sources[0] : undefined, sources, warnings, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, signals: undefined } : null, trials: o.trials.slice(0, num(flags, 'top') ?? 50) }, () => {
+          out({ ...o, source: sources.length === 1 ? sources[0] : undefined, sources, candleFeeds, warnings, bestResult: o.bestResult ? { ...o.bestResult, equity: undefined, signals: undefined } : null, trials: o.trials.slice(0, num(flags, 'top') ?? 50) }, () => {
             console.log(formatOptimize(o, num(flags, 'top') ?? 10));
             if (o.bestResult) console.log('\nBest set, full report:\n' + formatBacktest(o.bestResult));
           }),
@@ -340,7 +339,7 @@ export async function backtestCommand(cmd: string, pos: string[], flags: Flags, 
       const w = walkForward(candles, strategy, { ...opts, folds: num(flags, 'folds') ?? 5, oosFraction: num(flags, 'oos') ?? 0.25, anchored: !!flags.anchored });
       recordTrials([inst.symbol], tf, strategy.name, 'walkforward', ...range, w.trialStats);
       process.stderr.write('\n');
-      return (out({ ...w, source: sources.length === 1 ? sources[0] : undefined, sources, warnings }, () => console.log(formatWalkForward(w))), true);
+      return (out({ ...w, source: sources.length === 1 ? sources[0] : undefined, sources, candleFeeds, warnings }, () => console.log(formatWalkForward(w))), true);
     }
   }
   return false;
