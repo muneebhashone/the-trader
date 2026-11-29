@@ -316,7 +316,7 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   );
   tool(
     'risk_hedge',
-    'When the options book breaches the account rules (max loss at expiry above the per-trade limit, or unlimited loss with stops required): the cheapest one- or two-leg trades on the same expiry that bring it inside, from the live chain at the touch with fees, ranked by cash out, with max loss and % of equity after; closeAll (cost of closing it), closest (partial fixes ranked by max loss removed per dollar) and wings (protective strikes on each short leg), each with its worst crisis replay before and after. Preview the chosen fix as one package with exec_combo_preview.',
+    'When the options book breaches the account rules (max loss at expiry above the per-trade limit, or unlimited loss with stops required): the cheapest one- or two-leg trades on the same expiry that bring it inside, from the live chain at the touch with fees, ranked by cash out, with max loss and % of equity after; closeAll (cost of closing it), closest (partial fixes ranked by the loss they remove at expiry with the underlying 30% lower, per dollar) and wings (protective strikes on each short leg, same ranking), each with its worst crisis replay before and after. Preview the chosen fix as one package with exec_combo_preview.',
     { accountId: acctId, top: z.number().int().min(1).max(10).optional() },
     RO,
     async ({ accountId, top }) => {
@@ -324,7 +324,10 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
       // the tail each suggestion leaves: worst complete crisis replay with its legs added (same engine as risk_stress)
       const worst = (s: any) => (s?.results ?? []).filter((r: any) => r.complete !== false && r.pnl != null).reduce((w: any, r: any) => (!w || r.pnl < w.pnl ? r : w), null);
       try {
-        const before = worst(await api.get('stress', { accountId }, 180_000));
+        // one replay setting for before and after (held to expiry, the same windows), compared crisis by crisis
+        const sBefore = await api.get('stress', { accountId, roll: 'false' }, 180_000);
+        const before = worst(sBefore);
+        const byId = (s: any, id: string) => (s?.results ?? []).find((r: any) => r.crisis?.id === id && r.pnl != null);
         for (const r of h.results ?? []) {
           r.worstCrisisBefore = before && { id: before.crisis?.id, pnl: before.pnl };
           const lists = [r.fixes, r.closest, r.wings].filter(Array.isArray);
@@ -332,9 +335,16 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
           await Promise.all(
             all.map(async (f: any) => {
               const addOptions = f.legs.map((l: any) => `${l.symbol}:${(l.side === 'buy' ? 1 : -1) * l.qty}`).join(',');
-              const w = worst(await api.get('stress', { accountId, addOptions }, 180_000));
+              const sAfter = await api.get('stress', { accountId, addOptions, roll: 'false' }, 180_000);
+              const w = worst(sAfter);
               f.worstCrisisAfter = w && { id: w.crisis?.id, pnl: w.pnl };
-              if (w && before) f.tailCutUsd = w.pnl - before.pnl;
+              const same = before && byId(sAfter, before.crisis?.id);
+              // the same crisis before and after (not two different worst windows), then net of what the fix costs now
+              if (same && before) {
+                f.tailCutUsd = same.pnl - before.pnl;
+                f.tailCutNetUsd = f.tailCutUsd - (f.cashOutUsd ?? 0);
+                f.tailCutBasis = `${before.crisis?.id}: same window before and after, held to expiry; net subtracts the cash the fix costs today`;
+              }
             }),
           );
         }

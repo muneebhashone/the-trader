@@ -9,6 +9,7 @@ You need Node 24+, git and Claude Code.
 ```bash
 git clone https://github.com/muneebhashone/the-trader.git
 cd the-trader
+git checkout pro-desk            # until PR #6 is merged into main
 npm install
 npm run dev                      # server on http://localhost:4317, app on http://localhost:5173
 ```
