@@ -187,6 +187,8 @@ describe('multiple-testing ledger', () => {
     const again = optimize(c, smaCross, { ...opts, priorTrials: prior });
     expect(again.cumulativeTrials).toBe(fresh.tested + 2000);
     expect(again.luckSharpe).toBeGreaterThan(fresh.luckSharpe);
+    expect(again.runOnlyDeflatedSharpe).toEqual(fresh.runOnlyDeflatedSharpe);
+    expect(again.runOnlyDeflatedSharpe?.label).toMatch(/global ledger by design/);
     if (fresh.deflatedSharpe !== null && again.deflatedSharpe !== null) expect(again.deflatedSharpe).toBeLessThanOrEqual(fresh.deflatedSharpe);
     expect(again.verdict).toMatch(/all \d+ trials run on this data so far/);
   });

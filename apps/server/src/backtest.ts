@@ -74,6 +74,7 @@ export interface BacktestJob {
   embargo?: number;
   /** multiple-testing ledger: trials already run on this data */
   priorTrials?: TrialStats;
+  skipEmbeddedWalkForward?: boolean;
   /** point-in-time universe membership (intervals, structured-clone safe) */
   membership?: { source: string; intervals: [string, [number, number][]][] };
 }
@@ -241,11 +242,14 @@ export class BacktestService {
     const range = span;
     if (pit) job.membership = { source: pit.mem.source, intervals: [...pit.mem.intervals] };
     const coverage = pit ? membershipCoverage(pit.mem, pit.symbols, universe, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
-    if (mode !== 'portfolio') job.priorTrials = priorTrials(syms, tf, ...range).stats;
+    const prior = mode !== 'portfolio' ? priorTrials(syms, tf, ...range, req.strategy) : undefined;
+    if (prior) job.priorTrials = prior.stats;
     const out = await this.spawn(job, id);
     const manifest = this.record(id, req, job, out, [...sources]);
     if (mode !== 'portfolio') recordTrials(syms, tf, req.strategy, mode, ...range, out?.result?.trialStats);
-    return { id, manifest, sources: [...sources], warnings: dataWarnings.sort(), coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
+    const nowTrials = out?.result?.trialStats?.n ?? 0;
+    const trials = prior ? { hypothesis: { strategy: req.strategy, symbols: syms, tf, previous: prior.hypothesisStats.n, includingThisRun: prior.hypothesisStats.n + nowTrials }, desk: { previous: prior.stats.n, includingThisRun: prior.stats.n + nowTrials, rawUsedForDeflation: out?.result?.cumulativeTrials ?? null, effectiveUsedForDeflation: out?.result?.ledgerEffectiveTrials ?? null }, thisRun: nowTrials, label: 'My N is this strategy and dataset; desk N pools overlapping searches across strategies. Deflation uses the global desk ledger by design. This run includes the embedded walk-forward when recorded.' } : undefined;
+    return { id, manifest, sources: [...sources], warnings: dataWarnings.sort(), trials, coverage, pointInTime: pit?.mem.source, skipped, symbols: Object.keys(universe), gridSize: space ? spaceSize(space) : undefined, ...out };
   }
 
   /** Write the run manifest (never fails the run: a manifest that can't be written is reported, not thrown). */
@@ -311,7 +315,10 @@ export class BacktestService {
     const inst = resolveInstrument(req.symbol);
     const fetch = (s: string, t: string, r: { from?: number; to?: number; limit?: number }) => this.hub.getCandles(s, t, r);
     const own = req.data ? loadCsv(req.data.path, tf) : undefined;
-    const { candles, sources, warnings: historyWarnings } = own ? { candles: own.candles.filter(c => (req.from === undefined || c.time >= req.from) && (req.to === undefined || c.time <= req.to)), sources: [own.source], warnings: own.warnings } : await loadHistory(fetch, inst.symbol, tf, { from: req.from, to: req.to, limit: req.from === undefined ? 5000 : undefined });
+    const fullDailyCrypto = mode === 'cpcv' && tf === '1d' && inst.market === 'crypto' && !!inst.sources.binance && !own;
+    const historyStart = Date.UTC(2017, 0, 1) / 1000;
+    const effectiveFrom = fullDailyCrypto && req.from === undefined ? historyStart : req.from;
+    const { candles, sources, warnings: historyWarnings } = own ? { candles: own.candles.filter(c => (req.from === undefined || c.time >= req.from) && (req.to === undefined || c.time <= req.to)), sources: [own.source], warnings: own.warnings } : await loadHistory(fetch, inst.symbol, tf, { from: effectiveFrom, to: req.to, limit: effectiveFrom === undefined ? 5000 : undefined });
     if (candles.length < (own ? 2 : 50)) throw new Error(`only ${candles.length} ${tf} bars of ${inst.display} available — choose a longer range or a higher timeframe`);
     const strategy = await findStrategy(req.strategy, STRATEGY_DIRS);
     const assets = await loadStrategyAssets(fetch, strategy, tf, candles);
@@ -364,11 +371,35 @@ export class BacktestService {
       embargo: req.embargo,
     };
     const range: [number, number] = [candles[0].time, candles[candles.length - 1].time];
-    if (mode !== 'backtest') job.priorTrials = priorTrials([inst.symbol], tf, ...range).stats;
+    const prior = mode !== 'backtest' ? priorTrials([inst.symbol], tf, ...range, req.strategy) : undefined;
+    if (prior) job.priorTrials = prior.stats;
     const out = await this.spawn(job, id);
     const manifest = this.record(id, req, job, out, sources);
-    if (mode !== 'backtest') recordTrials([inst.symbol], tf, req.strategy, mode, ...range, out?.result?.trialStats);
-    return { id, manifest, sources, source: own?.source, warnings: historyWarnings, bars: candles.length, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
+    if (prior) recordTrials([inst.symbol], tf, req.strategy, mode, ...range, out?.result?.trialStats);
+    const nowTrials = out?.result?.trialStats?.n ?? 0;
+    const trials = prior ? { hypothesis: { strategy: req.strategy, symbols: [inst.symbol], tf, previous: prior.hypothesisStats.n, includingThisRun: prior.hypothesisStats.n + nowTrials }, desk: { previous: prior.stats.n, includingThisRun: prior.stats.n + nowTrials, rawUsedForDeflation: out?.result?.cumulativeTrials ?? null, effectiveUsedForDeflation: out?.result?.ledgerEffectiveTrials ?? null }, thisRun: nowTrials, label: 'My N is this strategy and dataset; desk N pools overlapping searches across strategies. Deflation uses the global desk ledger by design. This run includes the embedded walk-forward when recorded.' } : undefined;
+    let fullHistoryComparison: Record<string, unknown> | undefined;
+    if (fullDailyCrypto && req.from !== undefined && req.from > historyStart) {
+      try {
+        const full = await loadHistory(fetch, inst.symbol, tf, { from: historyStart, to: req.to });
+        if (JSON.stringify([...full.sources].sort()) !== JSON.stringify([...sources].sort())) throw new Error(`full-history source ${full.sources.join(', ')} differs from requested-window source ${sources.join(', ')}`);
+        if (full.candles.length <= candles.length) fullHistoryComparison = { available: false, reason: 'The same source returned no additional earlier closed bars.', sources: full.sources };
+        else {
+          const fullRange: [number, number] = [full.candles[0].time, full.candles.at(-1)!.time];
+          const [fullFx, fullFinancing, fullAssets, fullDividends] = await Promise.all([conversionSeries(fetch, [inst.symbol], ...fullRange), req.config?.financing === false ? Promise.resolve(undefined) : this.financing(traded, full.candles), loadStrategyAssets(fetch, strategy, tf, full.candles), req.config?.dividends === false ? Promise.resolve([]) : dividendsFor(inst, fullRange[0], fullRange[1] + 86400)]);
+          const fullPrior = priorTrials([inst.symbol], tf, ...fullRange, req.strategy);
+          const fullJob: BacktestJob = { ...job, candles: full.candles, fx: fullFx.fx, financing: fullFinancing, assets: fullAssets, dividends: fullDividends, priorTrials: fullPrior.stats, skipEmbeddedWalkForward: true };
+          const fullOut = await this.spawn(fullJob, `${id}-full-history`);
+          recordTrials([inst.symbol], tf, req.strategy, 'cpcv-full-history-comparison', ...fullRange, fullOut?.result?.trialStats);
+          fullHistoryComparison = { available: true, source: full.sources, range: fullRange, bars: full.candles.length, paths: fullOut.result.pathSharpes.length, verdict: fullOut.result.headline.verdict, reasons: fullOut.result.headline.reasons, groups: fullOut.result.groups, testGroups: fullOut.result.testGroups, purgeCapped: fullOut.result.purgeCapped, trials: fullOut.result.trialStats.n, note: 'Actual separate CPCV on available full history, with the same settings; extend the requested start date to use it. Comparison trials count in subsequent desk deflation.' };
+        }
+      } catch (e) { fullHistoryComparison = { available: false, reason: `Full-history comparison unavailable: ${(e as Error).message}` }; }
+    }
+    if (fullDailyCrypto && req.from !== undefined && req.from <= historyStart) fullHistoryComparison = { available: true, source: sources, range, bars: candles.length, paths: out?.result?.pathSharpes?.length ?? 0, groups: out?.result?.groups, testGroups: out?.result?.testGroups, note: 'The requested start already covers the full available history requested from 2017; this is the current run, not an additional search.' };
+    const warnings = [...historyWarnings];
+    if (fullDailyCrypto && !sources.some(s => /binance/i.test(s))) warnings.push(`Binance history unavailable; ${sources.join(', ')} answered instead.`);
+    if (fullHistoryComparison?.available === false) warnings.push(String(fullHistoryComparison.reason));
+    return { id, manifest, sources, source: own?.source, warnings, bars: candles.length, trials, fullHistoryComparison, history: fullDailyCrypto ? { requestedFrom: req.from ?? null, loadedFrom: range[0], default: req.from === undefined ? 'Full available daily history requested from 2017-01-01.' : 'Requested start preserved.' } : undefined, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
   }
 }
 

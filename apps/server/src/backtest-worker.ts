@@ -73,8 +73,8 @@ async function portfolio() {
     const cheap = bars * Math.min(job.walkForwardMaxTrials ?? job.maxTrials ?? 200, Object.values(job.space ?? {}).reduce((n, x) => n * x.length, 1)) * Object.keys(data).length <= 300000;
     let w: ReturnType<typeof walkForwardPortfolio> | null = null;
     let walkError: string | undefined;
-    if (cheap) try { w = walkForwardPortfolio(data, strategy, { ...opt, maxTrials: job.walkForwardMaxTrials ?? job.maxTrials, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
-    const result = cpcvPortfolio(data, strategy, { ...opt, priorTrials: w?.trialStats ? mergeStats(job.priorTrials ?? { n: 0, sum: 0, sumSq: 0 }, w.trialStats) : job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
+    if (cheap && !job.skipEmbeddedWalkForward) try { w = walkForwardPortfolio(data, strategy, { ...opt, maxTrials: job.walkForwardMaxTrials ?? job.maxTrials, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
+    const result = cpcvPortfolio(data, strategy, { ...opt, currentRunPriorTrials: w?.trialStats, priorTrials: w?.trialStats ? mergeStats(job.priorTrials ?? { n: 0, sum: 0, sumSq: 0 }, w.trialStats) : job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
     result.walkForward = w ? { oosSharpe: w.oosSharpe, efficiency: w.efficiency, oosTrades: w.oosTrades, anyValid: w.anyValid, setup: w.setup, comparisonToDefault: walkForwardComparison(w, 300) } : null;
     if (!result.best) result.cumulativeTrials = job.priorTrials?.n ?? 0;
     if (result.best && w?.trialStats) result.trialStats = mergeStats(result.trialStats, w.trialStats);
@@ -110,8 +110,8 @@ async function main() {
     const cheap = job.candles.length * Math.min(job.walkForwardMaxTrials ?? job.maxTrials ?? 200, Object.values(job.space ?? {}).reduce((n, x) => n * x.length, 1)) <= 300000;
     let w: ReturnType<typeof walkForward> | null = null;
     let walkError: string | undefined;
-    if (cheap) try { w = walkForward(job.candles, strategy, { ...opt, maxTrials: job.walkForwardMaxTrials ?? job.maxTrials, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
-    const r = cpcv(job.candles, strategy, { ...opt, priorTrials: w?.trialStats ? mergeStats(job.priorTrials ?? { n: 0, sum: 0, sumSq: 0 }, w.trialStats) : job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
+    if (cheap && !job.skipEmbeddedWalkForward) try { w = walkForward(job.candles, strategy, { ...opt, maxTrials: job.walkForwardMaxTrials ?? job.maxTrials, folds: job.folds, oosFraction: job.oosFraction, anchored: job.anchored, onProgress: undefined }); } catch (e) { walkError = (e as Error).message; }
+    const r = cpcv(job.candles, strategy, { ...opt, currentRunPriorTrials: w?.trialStats, priorTrials: w?.trialStats ? mergeStats(job.priorTrials ?? { n: 0, sum: 0, sumSq: 0 }, w.trialStats) : job.priorTrials, groups: job.groups, testGroups: job.testGroups, purge: job.purge, embargo: job.embargo });
     r.walkForward = w ? { oosSharpe: w.oosSharpe, efficiency: w.efficiency, oosTrades: w.oosTrades, anyValid: w.anyValid, setup: w.setup, comparisonToDefault: walkForwardComparison(w, 1000) } : null;
     if (!r.best) r.cumulativeTrials = job.priorTrials?.n ?? 0;
     if (r.best && w?.trialStats) r.trialStats = mergeStats(r.trialStats, w.trialStats);

@@ -67,6 +67,7 @@ export function formatOptimize(o: OptimizeResult, top = 10): string {
   L.push('');
   L.push(`Luck benchmark: the best of ${o.tested} worthless variations would show a Sharpe of about ${num(o.luckSharpe)} by chance.`);
   L.push(`Deflated Sharpe: ${pct(o.deflatedSharpe, 0)}   Plateau: ${o.plateau === null ? '—' : num(o.plateau)}`);
+  if (o.runOnlyDeflatedSharpe) L.push(`This-run DSR sensitivity: ${pct(o.runOnlyDeflatedSharpe.value, 0)} over ${o.runOnlyDeflatedSharpe.rawTrials} trials; global ledger remains the headline.`);
   L.push(`Verdict: ${o.verdict}`);
   return L.join('\n');
 }

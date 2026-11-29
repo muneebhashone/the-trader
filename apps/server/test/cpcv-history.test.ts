@@ -1,0 +1,31 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trader-full-history-'));
+process.env.TRADER_DB = path.join(root, 'test.db');
+process.env.TRADER_ROOT = root;
+const { BacktestService } = await import('../src/backtest.ts');
+const start = Date.UTC(2017, 0, 1) / 1000;
+const day = 86400;
+const bars = Array.from({ length: 500 }, (_, i) => { const p = 100 + i * 0.1 + Math.sin(i / 7); return { time: start + i * day, open: p, high: p + 1, low: p - 1, close: p, volume: 1000000 }; });
+const requests: any[] = [];
+const hub = { getCandles: async (_symbol: string, _tf: string, range: any) => { requests.push(range); return { source: 'binance', candles: bars.filter(c => (range.from === undefined || c.time >= range.from) && (range.to === undefined || c.time <= range.to)).slice(0, range.limit ?? 5000) }; } } as any;
+describe('daily CPCV history', () => {
+  it('loads full 2017 history by default and runs a sourced full-history comparison for an explicit start', async () => {
+    const service = new BacktestService(hub);
+    const base = { mode: 'cpcv' as const, strategy: 'buy-and-hold', symbol: 'BTCUSDT', tf: '1d', minTrades: 0, maxTrials: 1, config: { financing: false, dividends: false, fast: true } };
+    const whole: any = await service.run(base, 'full-default-test');
+    expect(whole.history.loadedFrom).toBe(start);
+    expect(requests[0].from).toBe(start);
+    expect(whole.bars).toBe(500);
+    const short: any = await service.run({ ...base, from: start + 200 * day }, 'full-explicit-test');
+    expect(short.history.loadedFrom).toBe(start + 200 * day);
+    expect(short.bars).toBe(300);
+    expect(short.fullHistoryComparison).toMatchObject({ available: true, bars: 500, range: [start, start + 499 * day] });
+    expect(typeof short.fullHistoryComparison.paths).toBe('number');
+    expect(short.fullHistoryComparison.note).toMatch(/extend.*start/i);
+    expect(short.trials.hypothesis.includingThisRun).toBeLessThanOrEqual(short.trials.desk.includingThisRun);
+    expect(short.trials.label).toMatch(/global desk ledger by design/);
+  }, 120000);
+});
