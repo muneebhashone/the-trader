@@ -42138,9 +42138,9 @@ function annotateQuote(q, now) {
     const inst = resolveInstrument(String(q.symbol ?? ""));
     session = inst.session;
     closedMarket = !isMarketOpen(inst.session, now);
-    const equity = inst.market === "stock" && inst.session === "us_equity";
     const major = FX_MAJORS.has(inst.symbol);
-    wideSpread = spreadBp != null && (equity && spreadBp > 100 || major && spreadBp > 30);
+    const limit = inst.market === "stock" ? 100 : inst.market === "forex" ? major ? 30 : 100 : inst.market === "crypto" || inst.market === "commodity" ? 50 : 500;
+    wideSpread = spreadBp != null && spreadBp > Math.min(limit, 500);
   } catch {
   }
   const flags = { mid, spreadBp, closedMarket, wideSpread };
@@ -42811,7 +42811,8 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
       if (o.stopLoss === void 0 && !o.reduceOnly) flags.push("No stop loss: the risk is open-ended.");
       if (p.riskPct !== void 0 && p.riskPct > 0.02) flags.push(`Risks ${(p.riskPct * 100).toFixed(2)}% of equity at the stop (above 2%).`);
       if (p.rr !== void 0 && p.rr < 1) flags.push(`Reward:risk ${p.rr.toFixed(2)} is below 1.`);
-      if (p.leverage > 5) flags.push(`${p.leverage}x leverage.`);
+      const exposure = p.notionalUsd && p.equity > 0 ? p.notionalUsd / p.equity : null;
+      if (exposure !== null && exposure > 2) flags.push(`This order alone is ${exposure.toFixed(2)}x equity in notional (margin at the account's ${p.leverage}x setting).`);
       let risk;
       if (p.ok && p.notionalUsd) {
         const signed = (o.side === "buy" ? 1 : -1) * p.notionalUsd;

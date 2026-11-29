@@ -23,6 +23,8 @@ export interface FundingPrint {
   instrument: string;
   /** per funding interval, fraction (+ = longs pay shorts) */
   rate: number;
+  /** the same rate in basis points per interval (0.0001 = 1bp): small rates stay readable instead of printing 0.0000 */
+  rateBp: number;
   intervalHours: number;
   /** annualised simple: rate × (24 / intervalHours) × 365 */
   annualized: number;
@@ -54,7 +56,7 @@ export async function cryptoDerivsSnapshot(root: string, f: Fetch = fetch, nowSe
         if (j.retCode !== 0 || !t) throw new Error('no ticker');
         const h = Number(t.fundingIntervalHour) || 8;
         const rate = Number(t.fundingRate);
-        out.funding.push({ venue: 'bybit', instrument: `${sym} perp`, rate, intervalHours: h, annualized: rate * (24 / h) * 365, nextFundingTime: Number(t.nextFundingTime) / 1000 || null, time: nowSec });
+        out.funding.push({ venue: 'bybit', instrument: `${sym} perp`, rate, rateBp: rate * 1e4, intervalHours: h, annualized: rate * (24 / h) * 365, nextFundingTime: Number(t.nextFundingTime) / 1000 || null, time: nowSec });
       })
       .catch(fail('funding bybit')),
     // OKX: current funding on the USDT swap
@@ -64,7 +66,7 @@ export async function cryptoDerivsSnapshot(root: string, f: Fetch = fetch, nowSe
         if (j.code !== '0' || !d) throw new Error('no funding');
         const rate = Number(d.fundingRate);
         const h = (Number(d.nextFundingTime) - Number(d.fundingTime)) / 3600_000 || 8;
-        out.funding.push({ venue: 'okx', instrument: `${r}-USDT-SWAP`, rate, intervalHours: h, annualized: rate * (24 / h) * 365, nextFundingTime: Number(d.fundingTime) / 1000 || null, time: nowSec });
+        out.funding.push({ venue: 'okx', instrument: `${r}-USDT-SWAP`, rate, rateBp: rate * 1e4, intervalHours: h, annualized: rate * (24 / h) * 365, nextFundingTime: Number(d.fundingTime) / 1000 || null, time: nowSec });
       })
       .catch(fail('funding okx')),
     // Bybit funding history: 30-day mean and where the latest print sits

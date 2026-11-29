@@ -157,5 +157,5 @@ export async function deskSnapshot(hub: MarketHub, opts: { dir?: string; source?
   let contradictions: DeskContradiction[] = [];
   try { contradictions = deskContradictions({ views, calls: effective, board, events: staticMacroInstants(), zone: 'Asia/Karachi' }); }
   catch { /* a bad sentence must not take down the snapshot */ }
-  return { deskDir: dir, deskSource: source, deskNote: deskSourceNote(source), warnings, views, calls, scorecard: scorecard(effective), contradictions };
+  return { deskDir: dir, deskSource: source, deskNote: deskSourceNote(source), memoryScope: 'Desk memory (views, calls, lessons, reports) belongs to this desk folder, not to an account: every account and reset on this install shares it. Calls are market calls scored on market data; a lesson may come from a trade on another account.', warnings, views, calls, scorecard: scorecard(effective), contradictions };
 }
