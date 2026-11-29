@@ -65,13 +65,14 @@ interface PboAssessment {
 
 const CSCV_BLOCKS = 16;
 const PBO_METHOD = 'CSCV on the full return matrix, independent of CPCV purge and path count.';
-const ALPHA_FALLBACK_LABEL = 'Fallback alpha test on the selected configuration across the full evaluated window. Buy-and-hold uses the CPCV benchmark including costs and available funding. OLS beta estimates average market sensitivity. The paired stationary bootstrap tests positive alpha, with Bonferroni correction using raw desk trials. The CPCV verdict is unchanged.';
+const ALPHA_FALLBACK_LABEL = 'Fallback alpha test on the selected configuration across the full evaluated window. Buy-and-hold uses the CPCV benchmark including costs and available funding. OLS beta estimates average market sensitivity. The paired stationary bootstrap tests positive alpha, with Bonferroni scaled by the same effective desk trial count used for DSR (an approximate correction for correlated searches). The alpha p-values are supplementary. The CPCV headline and verdict use the desk-ledger DSR and existing CPCV checks.';
 const DSR_NOTE = 'Desk-ledger DSR governs the verdict. Run-only DSR is a sensitivity that excludes inherited trials.';
 
 export interface CpcvResult {
   selectionRule: SelectionRule;
   requestedConfig: RequestedConfig;
   groupsTried: { groups: number; testGroups: number; paths: number; minTrainBars: number; cap: number; required: number; capped: boolean; reason: string }[];
+  walkForwardBootstrap?: NonNullable<import('./optimize.ts').WalkForwardResult['oosBootstrap']>;
   walkForward?: { oosSharpe: number; efficiency: number | null; oosTrades: number; anyValid: boolean | undefined; setup: import('./optimize.ts').WalkForwardResult['setup']; comparisonToDefault: { differs: boolean; differences: string[]; basis: string } } | null;
   configs: number;
   gridSize: number;
@@ -90,7 +91,7 @@ export interface CpcvResult {
   unmatchedTrainSplits: number;
   trainingActivity: { testGroups: number[]; sampleYears: number; minTrades: number; requestedActivity: number | null; requestedBorderline: boolean; selected: boolean }[];
   pbo: { pbo: number; degradationSlope: number; probLoss: number; combinations: number } | null;
-  best: { params: Params; sharpe: number; trades: number; borderlineActivity: boolean; positionSizing?: import('./types.ts').PositionSizing } | null;
+  best: { params: Params; sharpe: number; trades: number; borderlineActivity: boolean; positionSizing?: import('./types.ts').PositionSizing; perpExposure?: import('./types.ts').BacktestMetrics['perpExposure'] } | null;
   /** DSR against the effective number of independent trials (drives the verdict) */
   deflatedSharpe: number | null;
   /** DSR against the raw trial count: the conservative bound */
@@ -111,7 +112,7 @@ export interface CpcvResult {
   /** bars purged / embargoed around each test block */
   purge: number;
   purgeCapped: boolean;
-  fallbackAlpha: { label: string; reason?: string; observations: number; blockLengthDays: number; beta?: number; dailyAlpha?: number; annualizedAlpha?: number; pValue?: number; adjustedPValue?: number; selectionTrials: number; samples?: number } | null;
+  fallbackAlpha: { label: string; reason?: string; observations: number; blockLengthDays: number; beta?: number; dailyAlpha?: number; annualizedAlpha?: number; pValue?: number; adjustedPValue?: number; effectiveAdjustedPValue?: number; selectionTrials: number | null; rawLedgerTrials: number; samples?: number } | null;
   fallbackBootstrap: { label: string; blockLengthDays: number; medianHoldingDays: number; observations: number; samples: number; sharpeCI: { low: number; high: number }; probabilitySharpePositive: number } | null;
   warnings: string[];
   purgeSensitivity: { label: string; measuredHoldingBars: number; rows: { multiple: number; requestedPurge: number; effectivePurge: number | null; purgeCapped: boolean | null; groups: number | null; testGroups: number | null; paths: number | null; medianOosSharpe: number | null; oosStatistic: { label: string; value: number } | null; pbo: number | null; unmatchedTrainSplits: number | null; error?: string }[] } | null;
@@ -141,7 +142,7 @@ const q = (xs: number[], p: number) => {
 
 export interface CpcvPortfolioOptions extends PortfolioOptions, Omit<CpcvOptions, 'symbol' | 'tf' | 'config' | 'params' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'> {}
 
-type Column = { positionSizing?: import('./types.ts').PositionSizing; params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number; holds: number[]; holdDays: number[]; activityIntervals: [number, number][]; isRequested: boolean; borderlineActivity: boolean };
+type Column = { perpExposure?: import('./types.ts').BacktestMetrics['perpExposure']; perpWarnings: string[]; positionSizing?: import('./types.ts').PositionSizing; params: Params; rets: Float64Array; trades: number; sharpe: number; srBar: number; holds: number[]; holdDays: number[]; activityIntervals: [number, number][]; isRequested: boolean; borderlineActivity: boolean };
 
 export function cpcv(candles: Candle[], strategy: Strategy<any>, opts: CpcvOptions): CpcvResult {
   let benchmark: { time: number; hold: number }[] = [];
@@ -181,7 +182,7 @@ export function cpcvPortfolio(data: Record<string, Candle[]>, strategy: Portfoli
   }, sourceWarnings, 'orders');
 }
 
-function calculateCpcv(times: number[], strategy: { params: Strategy<any>['params'] }, opts: Omit<CpcvOptions, 'symbol' | 'tf' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'>, run: (p: Params) => { equity: {time: number; equity: number}[]; metrics: import('./types.ts').BacktestMetrics; holds: number[]; holdDays: number[]; activityIntervals: [number, number][]; activity?: number }, block: (p: Params, a: number, b: number) => {time: number; equity: number}[], holdSeries: () => number[], sourceWarnings: string[] = [], activity: 'closed trades' | 'orders' = 'closed trades', sensitivityMode = false): CpcvResult {
+function calculateCpcv(times: number[], strategy: { params: Strategy<any>['params'] }, opts: Omit<CpcvOptions, 'symbol' | 'tf' | 'inst' | 'financing' | 'dividends' | 'fx' | 'assets'>, run: (p: Params) => { equity: {time: number; equity: number}[]; metrics: import('./types.ts').BacktestMetrics; holds: number[]; holdDays: number[]; activityIntervals: [number, number][]; activity?: number; warnings: string[] }, block: (p: Params, a: number, b: number) => {time: number; equity: number}[], holdSeries: () => number[], sourceWarnings: string[] = [], activity: 'closed trades' | 'orders' = 'closed trades', sensitivityMode = false): CpcvResult {
   const start = opts.config?.tradeFrom ?? 0;
   const sampleTimes = activity === 'closed trades' ? times.slice(Math.max(0, start)) : times.filter(t => t >= start);
   const selectionRule = selectionRuleFor(sampleTimes, opts.minTrades, opts.maxDrawdown, activity);
@@ -233,7 +234,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     }
     if (r.metrics.barsPerYear > 0) evaluated.push({ params: { ...strategyDefaults, ...p }, sharpe: r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) });
     const holds = r.holds;
-    if (((r.activity ?? r.metrics.trades) >= selectionRule.minTrades || (sameRequested(p) && requestedConfig.borderlineActivity)) && (opts.maxDrawdown === undefined || r.metrics.maxDrawdown <= opts.maxDrawdown)) cols.push({ positionSizing: r.metrics.positionSizing, params: p, rets, trades: r.metrics.trades, sharpe: r.metrics.sharpe, srBar: r.metrics.barsPerYear > 0 ? r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) : 0, holds, holdDays: r.holdDays, activityIntervals: r.activityIntervals, isRequested: sameRequested(p), borderlineActivity: sameRequested(p) && requestedConfig.borderlineActivity });
+    if (((r.activity ?? r.metrics.trades) >= selectionRule.minTrades || (sameRequested(p) && requestedConfig.borderlineActivity)) && (opts.maxDrawdown === undefined || r.metrics.maxDrawdown <= opts.maxDrawdown)) cols.push({ perpExposure: r.metrics.perpExposure, perpWarnings: r.warnings.filter(w => /Perpetual exposure|Perpetual positions use fixed quantity|Cumulative perpetual funding/i.test(w)), positionSizing: r.metrics.positionSizing, params: p, rets, trades: r.metrics.trades, sharpe: r.metrics.sharpe, srBar: r.metrics.barsPerYear > 0 ? r.metrics.sharpe / Math.sqrt(r.metrics.barsPerYear) : 0, holds, holdDays: r.holdDays, activityIntervals: r.activityIntervals, isRequested: sameRequested(p), borderlineActivity: sameRequested(p) && requestedConfig.borderlineActivity });
     opts.onProgress?.(n + 1, sets.length);
   });
   const ann = Math.sqrt(barsPerYear || 252);
@@ -248,7 +249,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
 
   const empty = (why: string): CpcvResult => ({
     selectionRule, requestedConfig, groupsTried, configs: cols.length, gridSize, bars: T, barsPerYear, groups: N, testGroups: k, splits: 0, pathSharpes: [], oosSharpe: { mean: 0, p5: 0, p50: 0, p95: 0 }, details: { oosSharpeBand: null }, chosen: [], unmatchedTrainSplits: 0, trainingActivity: [], pbo: null, best: null, effectiveConfigs: cols.length, configEffectiveN: 0, ledgerEffectiveTrials: null, oosBandIsDistribution: false, purge: 0,
-    deflatedSharpe: null, deflatedSharpeRawTrials: null, runOnlyDeflatedSharpe: null, inheritedOnlyDeflatedSharpe: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, fallbackAlpha: { label: ALPHA_FALLBACK_LABEL, reason: why, observations: 0, blockLengthDays: 0, selectionTrials: Ntr }, purgeSensitivity: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, trialConfigurations, cumulativeTrials: Ntr, headline: { oosSharpeMedian: null, oosSharpeStatistic: null, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr: null, deflation: { deskLedger: { value: null, rawTrials: Ntr, effectiveTrials: null }, runOnly: { value: null, rawTrials: trialStats.n, effectiveTrials: null }, inheritedTrials: prior?.n ?? 0, ...(loadedSensitivity ? { loadedStrategiesOnly: { ...loadedSensitivity, value: null, effectiveTrials: null } } : {}), note: DSR_NOTE }, pbo: null, pboAssessment: { status: 'unavailable', reasons: [why], method: PBO_METHOD }, verdict: 'inconclusive', reasons: [why] },
+    deflatedSharpe: null, deflatedSharpeRawTrials: null, runOnlyDeflatedSharpe: null, inheritedOnlyDeflatedSharpe: null, luckSharpe: 0, minBtl: null, spa: null, vsHold: null, purgeCapped: false, fallbackBootstrap: null, fallbackAlpha: { label: ALPHA_FALLBACK_LABEL, reason: why, observations: 0, blockLengthDays: 0, selectionTrials: null, rawLedgerTrials: Ntr }, purgeSensitivity: null, warnings: [...sourceWarnings, 'OOS band is not a distribution: too few effective configurations or paths.'], trialStats, trialConfigurations, cumulativeTrials: Ntr, headline: { oosSharpeMedian: null, oosSharpeStatistic: null, walkForwardOosSharpe: null, walkForwardEfficiency: null, dsr: null, deflation: { deskLedger: { value: null, rawTrials: Ntr, effectiveTrials: null }, runOnly: { value: null, rawTrials: trialStats.n, effectiveTrials: null }, inheritedTrials: prior?.n ?? 0, ...(loadedSensitivity ? { loadedStrategiesOnly: { ...loadedSensitivity, value: null, effectiveTrials: null } } : {}), note: DSR_NOTE }, pbo: null, pboAssessment: { status: 'unavailable', reasons: [why], method: PBO_METHOD }, verdict: 'inconclusive', reasons: [why] },
   });
   if (!cols.length) return empty(`no configuration met the ${selectionRule.minTrades}-${activity} minimum${opts.maxDrawdown === undefined ? '' : ` and ${(opts.maxDrawdown * 100).toFixed(1)}% maximum drawdown`}; no trials added to the ledger. Lower minTrades or loosen maxDrawdown, or use a longer sample.`);
 
@@ -525,12 +526,13 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     }
     const pairs = [...daily.values()];
     const blockLengthDays = Math.max(1, Math.ceil(q(bestCol.holdDays, 0.5)));
-    const selectionTrials = Math.max(1, Ntr);
+    const selectionTrials = nEff;
     const test = betaMatchedAlphaBootstrap(pairs.map(p => p.strategy - 1), pairs.map(p => p.hold - 1), blockLengthDays, opts.seed);
-    const basis = { label: ALPHA_FALLBACK_LABEL, observations: pairs.length, blockLengthDays, selectionTrials };
+    const basis = { label: ALPHA_FALLBACK_LABEL, observations: pairs.length, blockLengthDays, selectionTrials, rawLedgerTrials: Ntr };
+    const effectiveAdjustedPValue = test ? Math.min(1, test.pValue * selectionTrials) : undefined;
     fallbackAlpha = test ? { ...basis, ...test,
       annualizedAlpha: test.dailyAlpha * (pairs.length - 1) / haveYears,
-      adjustedPValue: Math.min(1, test.pValue * selectionTrials),
+      effectiveAdjustedPValue, adjustedPValue: effectiveAdjustedPValue,
     } : { ...basis, reason: 'Requires a varying benchmark and at least 30 paired daily returns spanning at least two mean bootstrap blocks.' };
   }
 
@@ -549,7 +551,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     unmatchedTrainSplits,
     trainingActivity,
     pbo: pboOut,
-    best: { positionSizing: bestCol.positionSizing, params: bestCol.params, sharpe: bestCol.sharpe, trades: bestCol.trades, borderlineActivity: bestCol.borderlineActivity },
+    best: { ...(bestCol.perpExposure ? { perpExposure: bestCol.perpExposure } : {}), positionSizing: bestCol.positionSizing, params: bestCol.params, sharpe: bestCol.sharpe, trades: bestCol.trades, borderlineActivity: bestCol.borderlineActivity },
     deflatedSharpe: dsr,
     deflatedSharpeRawTrials: dsrRaw,
     runOnlyDeflatedSharpe,
@@ -570,7 +572,7 @@ function calculateCpcv(times: number[], strategy: { params: Strategy<any>['param
     fallbackBootstrap,
     fallbackAlpha,
     purgeSensitivity,
-    warnings: [...sourceWarnings],
+    warnings: [...sourceWarnings, ...bestCol.perpWarnings],
     trialStats,
     trialConfigurations,
     cumulativeTrials: Ntr,

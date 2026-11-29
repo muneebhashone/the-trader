@@ -19,13 +19,14 @@ import {
   type SearchSpace,
   type TrialStats,
   mergeStats,
+  type ParamSpec,
   spaceSize,
   tradedInstrument,
   warmupBars,
   UNIVERSES,
 } from '@trader/backtest';
 import { dividendsFor, type FinancingData, historicalFinancing, type MarketHub } from '@trader/data';
-import { type Candle, type Instrument, isValidTf, resolveInstrument, tfSeconds } from '@trader/shared';
+import { type Candle, type Instrument, holmAdjustedPValues, isValidTf, resolveInstrument, tfSeconds } from '@trader/shared';
 import { STRATEGY_DIRS } from './paths.ts';
 import * as repo from './repo.ts';
 import { loadedStrategyNames, priorTrials, recordTrials } from './trials-ledger.ts';
@@ -38,7 +39,12 @@ export interface FinancingPayload {
   note?: string;
 }
 
+interface Registration { hypothesis: string; config: Params; declaredAt: string }
+interface RegistrationTrial { runId: string | null; tf: string; trials: number; ranAt: string; inDeskDsr: boolean }
+
 export interface BacktestJob {
+  preRegistered?: Registration;
+  registrationPrior?: RegistrationTrial[];
   mode: 'backtest' | 'optimize' | 'walkforward' | 'cpcv' | 'portfolio' | 'portfolio-optimize' | 'portfolio-walkforward';
   /** portfolio modes: candles per symbol */
   universe?: Record<string, Candle[]>;
@@ -91,6 +97,8 @@ export interface BacktestRequest {
   force?: boolean;
   calibrated?: boolean;
   costMultiplier?: number;
+  rebalance?: BacktestConfig['rebalance'];
+  preRegistered?: Registration;
   excludeNotLoadedTrials?: boolean;
   mode?: BacktestJob['mode'];
   strategy: string;
@@ -124,6 +132,17 @@ export interface BacktestRequest {
   embargo?: number;
 }
 
+function declaredConfig(registration: Registration, specs: Record<string, ParamSpec>): Params {
+  const config = registration.config;
+  for (const [key, value] of Object.entries(config)) {
+    const spec = Object.hasOwn(specs, key) ? specs[key] : undefined;
+    const valid = spec && (spec.type === 'enum' ? spec.options?.includes(value as string | number) :
+      typeof value === typeof spec.default && (typeof value !== 'number' || Number.isFinite(value)));
+    if (!valid) throw new Error(`Invalid preRegistered.config parameter: ${key}`);
+  }
+  return { ...Object.fromEntries(Object.entries(specs).map(([key, spec]) => [key, spec.default])), ...config };
+}
+
 async function prepareTrials(job: BacktestJob, prior: ReturnType<typeof priorTrials> | undefined, sources: unknown, feeds: HistoryFeed[], excludeNotLoaded?: boolean, comparisonMainId?: number) {
   if (!prior) return undefined;
   const fingerprint = searchFingerprint(job, sources, feeds);
@@ -132,6 +151,13 @@ async function prepareTrials(job: BacktestJob, prior: ReturnType<typeof priorTri
   const contributors = prior.rows.filter(r => r.id !== existing?.id && r.id !== comparisonMainId);
   job.ledgerContributorIds = contributors.map(r => r.id);
   job.priorTrials = mergeStats(...contributors);
+  if (job.preRegistered) {
+    const symbolsKey = prior.key.slice(0, prior.key.lastIndexOf('@'));
+    const inherited = new Set(job.ledgerContributorIds);
+    job.registrationPrior = repo.trialsFor().filter(r => r.strategy === job.strategy && r.key.slice(0, r.key.lastIndexOf('@')) === symbolsKey)
+      .sort((a, b) => a.time - b.time)
+      .map(r => ({ runId: r.runId, tf: r.key.slice(r.key.lastIndexOf('@') + 1), trials: r.n, ranAt: new Date(r.time * 1000).toISOString(), inDeskDsr: inherited.has(r.id) }));
+  }
   if (excludeNotLoaded) {
     const loaded = await loadedStrategyNames();
     job.priorLoadedTrials = mergeStats(...contributors.filter(r => loaded.has(r.strategy)));
@@ -184,6 +210,10 @@ export class BacktestService {
 
   private async runPortfolio(req: BacktestRequest, id: string, mode: BacktestJob['mode'], tf: string) {
     const selectedStrategy = await findPortfolioStrategy(req.strategy, STRATEGY_DIRS);
+    if (req.preRegistered) {
+      const config = declaredConfig(req.preRegistered, selectedStrategy.params);
+      req = { ...req, params: config, preRegistered: { ...req.preRegistered, config } };
+    }
     const pitSpec = isPitSpec(req.universe ?? '');
     if (pitSpec && req.from === undefined) req.from = Date.UTC(2008, 0, 1) / 1000;
     const pit = pitSpec ? await resolvePitUniverse(req.universe!, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
@@ -191,7 +221,7 @@ export class BacktestService {
     if (symbols.length < 2) throw new Error('a portfolio needs at least two symbols');
     if (symbols.length > 120)
       throw new Error(pit ? `${symbols.length} tickers were S&P 500 members in this window; use a sample here (e.g. @sp500-pit:100) — the CLI can load the full list` : 'at most 120 symbols per portfolio');
-    const warmSpace = mode === 'portfolio' ? {} : gridFromSpecs(selectedStrategy, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
+    const warmSpace = mode === 'portfolio' || req.preRegistered ? {} : gridFromSpecs(selectedStrategy, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
     const defaults = Object.fromEntries(Object.entries(selectedStrategy.params).map(([k, v]) => [k, v.default]));
     const maxParams = { ...defaults, ...req.params, ...Object.fromEntries(Object.entries(warmSpace).filter(([, v]) => v.length).map(([k, v]) => [k, v.every(x => typeof x === 'number') ? Math.max(...(v as number[])) : v[0]])) };
     const requestedWarmup = Math.max(1, Math.ceil(selectedStrategy.warmup?.(maxParams) ?? 1)) * 3;
@@ -255,11 +285,12 @@ export class BacktestService {
       const { strategies } = await allPortfolioStrategies(STRATEGY_DIRS);
       const st = strategies.find((x) => x.name === req.strategy);
       if (!st) throw new Error(`unknown portfolio strategy ${req.strategy}`);
-      space = gridFromSpecs(st, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
+      space = req.preRegistered ? Object.fromEntries(Object.entries(req.preRegistered.config).map(([k, v]) => [k, [v]])) : gridFromSpecs(st, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
     }
     const job: BacktestJob = {
       mode,
       strategy: req.strategy,
+      preRegistered: req.preRegistered,
       force: req.force,
       strategyDir: STRATEGY_DIRS,
       strategyPath: selectedStrategy.source,
@@ -289,7 +320,7 @@ export class BacktestService {
     const range: [number, number] = [req.from === undefined ? span[0] : Math.max(span[0], req.from), span[1]];
     if (pit) job.membership = { source: pit.mem.source, intervals: [...pit.mem.intervals] };
     const coverage = pit ? membershipCoverage(pit.mem, pit.symbols, universe, req.from!, req.to ?? Math.floor(Date.now() / 1000)) : undefined;
-    const prior = mode !== 'portfolio' ? priorTrials(syms, tf, ...range, req.strategy) : undefined;
+    const prior = mode !== 'portfolio' || req.preRegistered ? priorTrials(syms, tf, ...range, req.strategy) : undefined;
     candleFeeds.sort((a, b) => a.symbol.localeCompare(b.symbol) || a.from - b.from);
     const identity = await prepareTrials(job, prior, [...sources], candleFeeds, req.excludeNotLoadedTrials);
     const out = await this.spawn(job, id);
@@ -347,13 +378,30 @@ export class BacktestService {
   }
 
   async run(req: BacktestRequest, id = String(Date.now())) {
-    const mode = req.mode ?? 'backtest';
+    const mode = req.mode ?? (req.preRegistered && req.universe ? 'portfolio' : 'backtest');
+    if (req.preRegistered !== undefined) {
+      const r = req.preRegistered;
+      if (req.optimize !== undefined || (mode !== 'backtest' && mode !== 'portfolio' && mode !== 'cpcv')) throw new Error('preRegistered runs one declared configuration and cannot be combined with optimize or a search mode.');
+      if (req.params !== undefined) throw new Error('Put strategy parameters in preRegistered.config.');
+      if (!r || typeof r.hypothesis !== 'string' || !r.hypothesis.trim() || !r.config || typeof r.config !== 'object' || Array.isArray(r.config) || typeof r.declaredAt !== 'string') {
+        throw new Error('preRegistered requires a hypothesis, a strategy config object and a declaredAt ISO date or timestamp.');
+      }
+      const date = Date.parse(r.declaredAt);
+      if (!/^\d{4}-\d{2}-\d{2}(?:T.*(?:Z|[+-]\d{2}:\d{2}))?$/.test(r.declaredAt) || !Number.isFinite(date) || date > Date.now() ||
+          new Date(Date.parse(r.declaredAt.slice(0, 10))).toISOString().slice(0, 10) !== r.declaredAt.slice(0, 10)) {
+        throw new Error('preRegistered.declaredAt must be a valid ISO date or timestamp at or before this request.');
+      }
+      req = { ...req, preRegistered: { hypothesis: r.hypothesis.trim(), config: r.config, declaredAt: new Date(date).toISOString() } };
+    }
+    const rebalance = req.rebalance ?? req.config?.rebalance;
+    if (rebalance !== undefined && rebalance !== 'none' && rebalance !== 'daily' && rebalance !== 'weekly') throw new Error('rebalance must be none, daily or weekly');
     const tf = req.tf ?? '1d';
     const costMultiplier = req.costMultiplier ?? req.config?.costMultiplier;
     if (costMultiplier !== undefined && (!Number.isFinite(costMultiplier) || costMultiplier < 0)) throw new Error('costMultiplier must be a finite non-negative number');
     if (!isValidTf(tf)) throw new Error(`invalid timeframe ${tf}`);
     if (this.running >= 2) throw new Error('two backtests are already running — wait for one to finish');
     if (mode.startsWith('portfolio') || (mode === 'cpcv' && req.universe)) {
+      if (rebalance && rebalance !== 'none') throw new Error('Portfolio exposure follows the strategy’s rebalance schedule. The perp rebalance option applies to single-symbol runs.');
       if (!req.strategy || !req.universe) throw new Error('strategy and universe required');
       return this.runPortfolio(req, id, mode, tf);
     }
@@ -365,7 +413,11 @@ export class BacktestService {
     const historyStart = Date.UTC(2017, 0, 1) / 1000;
     const effectiveFrom = fullDailyCrypto && req.from === undefined ? historyStart : req.from;
     const strategy = await findStrategy(req.strategy, STRATEGY_DIRS);
-    const preliminarySpace = mode === 'backtest' ? {} : gridFromSpecs(strategy, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
+    if (req.preRegistered) {
+      const config = declaredConfig(req.preRegistered, strategy.params);
+      req = { ...req, params: config, preRegistered: { ...req.preRegistered, config } };
+    }
+    const preliminarySpace = mode === 'backtest' || req.preRegistered ? {} : gridFromSpecs(strategy, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
     const defaults = Object.fromEntries(Object.entries(strategy.params).map(([k, v]) => [k, v.default]));
     const maxParams = { ...defaults, ...req.params, ...Object.fromEntries(Object.entries(preliminarySpace).filter(([, v]) => v.length).map(([k, v]) => [k, v.every(x => typeof x === 'number') ? Math.max(...(v as number[])) : v[0]])) };
     const requestedWarmup = Math.max(warmupBars(strategy, { ...defaults, ...req.params }), warmupBars(strategy, maxParams)) * 3;
@@ -386,9 +438,10 @@ export class BacktestService {
       const { strategies } = await allStrategies(STRATEGY_DIRS);
       const s = strategies.find((x) => x.name === req.strategy);
       if (!s) throw new Error(`unknown strategy ${req.strategy}`);
-      space = gridFromSpecs(s, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
+      space = req.preRegistered ? Object.fromEntries(Object.entries(req.preRegistered.config).map(([k, v]) => [k, [v]])) : gridFromSpecs(s, req.optimize?.length ? req.optimize : undefined, Object.fromEntries(Object.entries(req.params ?? {}).filter(([k]) => !req.optimize?.includes(k))));
     }
     const traded = tradedInstrument(inst.symbol, { perp: req.perp });
+    if (rebalance && rebalance !== 'none' && !traded.perp) throw new Error('daily and weekly exposure rebalancing require a perpetual instrument');
     const { fx } = await conversionSeries(fetch, [inst.symbol], candles[0].time, candles[candles.length - 1].time);
     const financing = req.config?.financing === false ? undefined : await this.financing(traded, candles);
     const dividends = req.config?.dividends === false ? [] : await dividendsFor(inst, candles[0].time, candles[candles.length - 1].time + 86400);
@@ -399,13 +452,14 @@ export class BacktestService {
       financing,
       dividends,
       strategy: req.strategy,
+      preRegistered: req.preRegistered,
       force: req.force,
       strategyDir: STRATEGY_DIRS,
       strategyPath: (strategy as { source?: string }).source,
       symbol: inst.symbol,
       tf,
       params: req.params ?? {},
-      config: { ...(req.config ?? {}), tradeFrom: warmupUsed, costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
+      config: { ...(req.config ?? {}), tradeFrom: warmupUsed, ...(rebalance !== undefined ? { rebalance: rebalance === 'none' ? undefined : rebalance } : {}), costMultiplier: req.costMultiplier ?? req.config?.costMultiplier, calibration: req.calibrated ? repo.kvGet<Record<string, number>>('calibration', {}) : undefined, calibrationEvidence: req.calibrated ? repo.kvGet('calibration:evidence', {}) : undefined },
       candles,
       dataWarnings: historyWarnings,
       assets,
@@ -426,7 +480,7 @@ export class BacktestService {
       embargo: req.embargo,
     };
     const range: [number, number] = [candles[warmupUsed].time, candles[candles.length - 1].time];
-    const prior = mode !== 'backtest' ? priorTrials([inst.symbol], tf, ...range, req.strategy) : undefined;
+    const prior = mode !== 'backtest' || req.preRegistered ? priorTrials([inst.symbol], tf, ...range, req.strategy) : undefined;
     const identity = await prepareTrials(job, prior, sources, candleFeeds, req.excludeNotLoadedTrials);
     const out = await this.spawn(job, id);
     const trials = finishTrials(job, id, [inst.symbol], range, prior, identity, out);
@@ -451,15 +505,25 @@ export class BacktestService {
           if (!out?.result?.trialStats?.n && fullOut?.result?.trialStats?.n) {
             recordTrials([inst.symbol], tf, req.strategy, 'cpcv-full-history-comparison', ...fullRange, fullOut.result.trialStats, { fingerprint: fullIdentity!.fingerprint, runId: `${id}-full-history` }, fullOut.result.trialConfigurations);
           }
-          fullHistoryComparison = { available: true, source: full.sources, candleFeeds: full.feeds, range: fullRange, bars: full.candles.length, paths: fullOut.result.pathSharpes.length, verdict: fullOut.result.headline.verdict, reasons: fullOut.result.headline.reasons, groups: fullOut.result.groups, testGroups: fullOut.result.testGroups, purgeCapped: fullOut.result.purgeCapped, trials: fullOut.result.trialStats.n, note: 'Actual separate CPCV on available full history, with the same settings; extend the requested start date to use it. The same configuration search is counted once per request; this comparison is diagnostic and adds no trials when the main run recorded them. If the main run tested nothing, eligible comparison trials are recorded.' };
+          fullHistoryComparison = { available: true, source: full.sources, candleFeeds: full.feeds, range: fullRange, bars: full.candles.length, paths: fullOut.result.pathSharpes.length, verdict: fullOut.result.headline.verdict, reasons: fullOut.result.headline.reasons, groups: fullOut.result.groups, testGroups: fullOut.result.testGroups, purgeCapped: fullOut.result.purgeCapped, trials: fullOut.result.trialStats.n, fallbackAlpha: fullOut.result.fallbackAlpha, note: 'Actual separate CPCV on available full history, with the same settings; extend the requested start date to use it. The same configuration search is counted once per request; this comparison is diagnostic and adds no trials when the main run recorded them. If the main run tested nothing, eligible comparison trials are recorded.' };
         }
       } catch (e) { fullHistoryComparison = { available: false, reason: `Full-history comparison unavailable: ${(e as Error).message}` }; }
     }
     if (fullDailyCrypto && req.from !== undefined && req.from <= historyStart) fullHistoryComparison = { available: true, source: sources, range, bars: candles.length, paths: out?.result?.pathSharpes?.length ?? 0, groups: out?.result?.groups, testGroups: out?.result?.testGroups, note: 'The requested start already covers the full available history requested from 2017; this is the current run, not an additional search.' };
+    const alphaTests = [
+      { test: 'requested-window', alpha: out?.result?.fallbackAlpha },
+      { test: 'full-history-comparison', alpha: fullHistoryComparison?.fallbackAlpha },
+    ].flatMap(({ test, alpha }) => typeof alpha?.pValue === 'number' && typeof alpha.effectiveAdjustedPValue === 'number'
+      ? [{ test, rawPValue: alpha.pValue as number, effectiveAdjustedPValue: alpha.effectiveAdjustedPValue as number }] : []);
+    const holm = alphaTests.length > 1 ? holmAdjustedPValues(alphaTests.map(a => a.effectiveAdjustedPValue)) : null;
+    const fallbackAlphaFamily = holm ? {
+      label: 'Supplementary Holm step-down correction across the alpha tests reported together, applied after each test’s effective-N correction. The CPCV verdict still uses desk-ledger DSR and the existing CPCV checks.',
+      tests: alphaTests.map((a, i) => ({ ...a, holmAdjustedPValue: holm[i] })),
+    } : undefined;
     const warnings = [...historyWarnings];
     if (fullDailyCrypto && !sources.some(s => /binance/i.test(s))) warnings.push(`Binance history unavailable; ${sources.join(', ')} answered instead.`);
     if (fullHistoryComparison?.available === false) warnings.push(String(fullHistoryComparison.reason));
-    return { id, manifest, sources, candleFeeds, source: own?.source, warnings, bars: candles.length - warmupUsed, warmup: { bars: warmupUsed, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, fullHistoryComparison, history: fullDailyCrypto ? { requestedFrom: req.from ?? null, loadedFrom: range[0], default: req.from === undefined ? 'Full available daily history requested from 2017-01-01.' : 'Requested start preserved.' } : undefined, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
+    return { id, manifest, sources, candleFeeds, source: own?.source, warnings, bars: candles.length - warmupUsed, warmup: { bars: warmupUsed, requestedBars: req.from === undefined ? 0 : requestedWarmup, tradingFrom: range[0] }, trials, fullHistoryComparison, fallbackAlphaFamily, history: fullDailyCrypto ? { requestedFrom: req.from ?? null, loadedFrom: range[0], default: req.from === undefined ? 'Full available daily history requested from 2017-01-01.' : 'Requested start preserved.' } : undefined, gridSize: space ? spaceSize(space) : undefined, candles: mode === 'backtest' ? candles : undefined, financingSource: financing?.source, ...out };
   }
 }
 

@@ -42477,7 +42477,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     [
       "Run the Strategy Lab. Every fill goes through the same broker as the paper account (spread, fees, slippage, impact, financing at the historical rate), orders fill at the next bar open, and optimise/walk-forward deflate the winner against every trial ever run on that data.",
       'mode: backtest | optimize | walkforward | cpcv | portfolio | portfolio-optimize | portfolio-walkforward. `cpcv` accepts `symbol` or a portfolio `universe`; other single-symbol modes need `symbol` and portfolio modes need `universe` ("@crypto", "@sp500-pit:60", or "BTCUSDT,ETHUSDT").',
-      "`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5\u201395% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report fallbackAlpha when present (beta-matched hold, raw and selection-adjusted p-values) and loadedStrategiesOnly DSR when requested. Report `positionSizing`, warmup bars, fundingCoverage when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.",
+      "`cpcv` is the headline edge test: combinatorial purged CV paths (labelled OOS path Sharpe and walk-forward; fewer than six paths remain inconclusive and thin 5\u201395% bands in details only), PBO, Deflated Sharpe against the trials ledger, MinBTL and Hansen SPA, with result.headline.verdict likely-real | inconclusive | likely-overfit. Lead with `headline.deflation` for desk-ledger and run-only DSR, and label PBO using `headline.pboAssessment`. Report fallbackAlpha when present (beta-matched hold, raw and effective-N adjusted p-values), fallbackAlphaFamily for Holm across reported tests, walkForwardBootstrap for thin CPCV, preRegistered.declaredOnly alongside the desk-ledger DSR for declared configs, and loadedStrategiesOnly DSR when requested. Report `positionSizing`, warmup bars, fundingCoverage and perpExposure when present, and my N vs desk N (`trials`, distinct configurations rather than folds), `fullHistoryComparison` when present, and the verdict, walkForward.setup and comparisonToDefault, requestedConfig, groupsTried, fallbackBootstrap and purgeSensitivity when present, and reasons.",
       "Defaults to a decision summary. Set full: true for all server detail including equity curves."
     ].join(" "),
     {
@@ -42499,6 +42499,12 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
       calibrated: external_exports.boolean().optional().describe("use slippage fitted from real broker fills"),
       costMultiplier: external_exports.number().min(0).optional().describe("scale fees and slippage, for example 1.5"),
       perp: external_exports.boolean().optional().describe("crypto as the perpetual swap with real funding history"),
+      rebalance: external_exports.enum(["none", "daily", "weekly"]).optional().describe("Single-symbol perps: reset exposure to its entry ratio on UTC day or week boundaries. Default none."),
+      preRegistered: external_exports.object({
+        hypothesis: external_exports.string().min(1),
+        config: external_exports.record(external_exports.string(), external_exports.union([external_exports.number(), external_exports.string(), external_exports.boolean()])),
+        declaredAt: external_exports.string().describe("ISO date or timestamp supplied by the user.")
+      }).optional().describe("Evaluate one fixed strategy configuration with backtest, portfolio or cpcv. Incompatible with optimize and params."),
       magnify: external_exports.string().optional().describe("lower timeframe for the bar magnifier, e.g. 5m"),
       maxTrials: external_exports.number().int().optional(),
       minTrades: external_exports.number().int().min(0).optional(),
@@ -42539,6 +42545,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
     maxDrawdown: external_exports.number().min(0).optional(),
     maxTrials: external_exports.number().int().optional(),
     perp: external_exports.boolean().optional(),
+    rebalance: external_exports.enum(["none", "daily", "weekly"]).optional(),
     calibrated: external_exports.boolean().optional(),
     costMultiplier: external_exports.number().min(0).optional()
   }, { readOnlyHint: false, openWorldHint: true, idempotentHint: true }, async ({ from, to, full, ...args }) => text(researchEnvelope("POST /api/backtest (walkforward)", await api.post("backtest", { ...args, mode: args.universe ? "portfolio-walkforward" : "walkforward", from: toUnix(from), to: toUnix(to) }, 6e5), full)));

@@ -193,6 +193,17 @@ describe('multiple-testing ledger', () => {
     expect(again.verdict).toMatch(/all \d+ trials run on this data so far/);
   });
 
+  it('bootstraps OOS Sharpe with whole fold blocks and labels insufficient folds', async () => {
+    const { foldSharpeBootstrap } = await import('../src/index.ts');
+    const blocks = [[0.01, 0.03], [-0.04, -0.02]];
+    const result = foldSharpeBootstrap(blocks, 252);
+    expect(result).toEqual(foldSharpeBootstrap(blocks, 252));
+    expect(result.sharpeCI?.low).toBeLessThan(0);
+    expect(result.sharpeCI?.high).toBeGreaterThan(0);
+    expect(result).toMatchObject({ folds: 2, warning: expect.stringContaining('fragile') });
+    expect(foldSharpeBootstrap([blocks[0]], 252).sharpeCI).toBeNull();
+  });
+
   it('reports rolling and anchored fold setup including effective windows and search filters', () => {
     const c = series(900, 0.0003, 12);
     const opts = { symbol: 'SPY', tf: '1d', space: { fast: [5, 10], slow: [50, 100] }, minTrades: 1, folds: 3, maxTrials: 3, config: { slippage: 'off' as const } };

@@ -220,6 +220,19 @@ describe('trader-mcp tools', () => {
     expect(bodies[2].minTrades).toBeUndefined();
     await client.close();
   });
+  it('forwards registered hypotheses and perpetual exposure resets', async () => {
+    const preRegistered = { hypothesis: 'Trend persists', config: { fast: 8, slow: 21, allowShort: true }, declaredAt: '2024-01-01' };
+    const { f } = fakeServer({ 'POST /api/backtest': body => {
+      expect(body).toMatchObject({ mode: 'cpcv', preRegistered, perp: true, rebalance: 'daily' });
+      return { result: { preRegistered: { declaredOnly: { rawTrials: 1 } }, walkForwardBootstrap: { folds: 4 }, fallbackAlpha: { effectiveAdjustedPValue: 0.4 } } };
+    } });
+    const { client, call } = await connect(new TraderApi('http://t', f));
+    const res = await call('research_run', { mode: 'cpcv', strategy: 'ema-trend', symbol: 'BTCUSDT', perp: true, rebalance: 'daily', preRegistered });
+    expect(res.error).toBe(false);
+    expect(res.json.data.result).toMatchObject({ preRegistered: { declaredOnly: { rawTrials: 1 } }, walkForwardBootstrap: { folds: 4 }, fallbackAlpha: { effectiveAdjustedPValue: 0.4 } });
+    await client.close();
+  });
+
   it('passes through a research ledger audit and the optional loaded-strategy sensitivity', async () => {
     const audit = { runId: 'abc', priorRuns: [{ strategySource: 'not loaded', trials: 4 }] };
     const { f } = fakeServer({
