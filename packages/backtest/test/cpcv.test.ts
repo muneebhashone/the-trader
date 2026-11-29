@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { financingFrom } from '@trader/data';
 import { BUILTIN_STRATEGIES, cpcv, cpcvPortfolio, runBacktest, runPortfolioBacktest, tradedInstrument, equalWeight, optimize, lookaheadAudit } from '../src/index.ts';
 
 function walk(n: number, seed: number, drift = 0) {
@@ -154,6 +155,25 @@ describe('cpcv', () => {
       expect(r.cumulativeTrials).toBeGreaterThanOrEqual(2);
     }
   });
+  it('uses the adverse of zero and the first observed funding rate before history begins', () => {
+    const data = walk(90, 12);
+    const inst = tradedInstrument('BTCUSDT', { perp: true });
+    const first = data[40].time;
+    const funding = financingFrom({ kind: 'funding', points: [{ time: first, rate: 0.01 }] }, 'test');
+    expect(funding.at(first - 1)).toMatchObject({ fundingRate: 0.01, fundingBeforeFirst: true });
+    expect(funding.at(first)).toMatchObject({ fundingRate: 0.01, fundingBeforeFirst: false });
+    const make = (side: 'long' | 'short') => ({ name: side, description: '', params: {}, warmup: () => 1, onBar(ctx: any) { if (!ctx.position) side === 'long' ? ctx.buy({ notional: 0.3 }) : ctx.sell({ notional: 0.3 }); } });
+    const sample = data.slice(0, 35);
+    const opts = { symbol: 'BTCUSDT', tf: '1d', inst, financing: funding, config: { fast: true } };
+    const long = runBacktest(sample, make('long'), opts);
+    const short = runBacktest(sample, make('short'), opts);
+    expect(long.trades[0].swap).toBeLessThan(0);
+    expect(short.trades[0].swap).toBeCloseTo(0);
+    const negative = financingFrom({ kind: 'funding', points: [{ time: first, rate: -0.01 }] }, 'test');
+    expect(runBacktest(sample, make('short'), { ...opts, financing: negative }).trades[0].swap).toBeLessThan(0);
+    expect(runBacktest(sample, make('long'), { ...opts, financing: negative }).trades[0].swap).toBeCloseTo(0);
+  });
+
   it('reports the observed leverage drift of a fixed-quantity funded perpetual', () => {
     const data = walk(160, 22, 0.0005);
     const inst = tradedInstrument('BTCUSDT', { perp: true });

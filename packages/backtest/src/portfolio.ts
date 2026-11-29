@@ -88,7 +88,7 @@ export interface PortfolioOptions {
     minTrade?: number;
   };
   instruments?: Record<string, Instrument>;
-  financing?: Record<string, { at: (t: number) => { fundingRate?: number; swapLong?: number; swapShort?: number } | undefined; source: string; note?: string }>;
+  financing?: Record<string, { at: (t: number) => { fundingRate?: number; fundingBeforeFirst?: boolean; swapLong?: number; swapShort?: number } | undefined; source: string; note?: string }>;
   /** conversion series (e.g. USDPKR daily) ticked into the broker so non-USD P&L converts at the rate of the day */
   fx?: Record<string, Candle[]>;
   /** USD per unit of a currency the universe itself does not quote (e.g. PKR from the live USDPKR rate) */
@@ -449,9 +449,10 @@ export function runPortfolioBacktest(data: Record<string, Candle[]>, strategy: P
     const units = holdUnits.get(s);
     let next = holdNextFunding.get(s);
     if (units && next !== undefined) while (next <= time) {
-      const rate = opts.financing?.[s]?.at(next)?.fundingRate;
+      const observed = opts.financing?.[s]?.at(next);
+      const rate = observed?.fundingRate;
       if (rate === undefined) missingHoldFunding.add(s);
-      const factor = Math.max(0, 1 - (rate ?? inst.fundingRate ?? 0));
+      const factor = Math.max(0, 1 - (observed?.fundingBeforeFirst ? Math.max(0, rate ?? 0) : rate ?? inst.fundingRate ?? 0));
       if (factor === 0) wipedHold.add(s);
       if (pit) pitFundingFactor.set(s, (pitFundingFactor.get(s) ?? 1) * factor);
       else holdUnits.set(s, (holdUnits.get(s) ?? 0) * factor);

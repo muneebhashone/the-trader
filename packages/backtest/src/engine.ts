@@ -74,7 +74,7 @@ export interface RunOptions {
   /** conversion series (e.g. USDJPY daily) so non-USD quotes convert at the rate of the day, not 1:1 */
   fx?: Record<string, Candle[]>;
   /** historical financing at settlement time t (from @trader/data historicalFinancing); default: catalog rate */
-  financing?: { at: (t: number) => { fundingRate?: number; swapLong?: number; swapShort?: number } | undefined; source: string; note?: string };
+  financing?: { at: (t: number) => { fundingRate?: number; fundingBeforeFirst?: boolean; swapLong?: number; swapShort?: number } | undefined; source: string; note?: string };
   /** called once per custom indicator the strategy uses (the lookahead audit checks them for repainting) */
   onCustom?: (name: string, compute: (candles: readonly Candle[]) => (number | null)[]) => void;
   /** cash dividends (per share, quote currency) with ex-dates: credited on the ex-date for total return */
@@ -527,9 +527,10 @@ function runBacktestInner(candles: Candle[], strategy: Strategy<any>, opts: RunO
     const path = pathOf(c);
     if (inst.perp && inst.financing === 'funding' && cfg.financing && bar > startBar && holdNextFunding !== undefined) {
       for (const step of path) while (holdNextFunding <= step.time) {
-        const rate = opts.financing?.at(holdNextFunding)?.fundingRate;
+        const observed = opts.financing?.at(holdNextFunding);
+        const rate = observed?.fundingRate;
         if (rate === undefined) missingHoldFunding++;
-        const applied = rate ?? inst.fundingRate ?? 0;
+        const applied = observed?.fundingBeforeFirst ? Math.max(0, rate ?? 0) : rate ?? inst.fundingRate ?? 0;
         holdFundingFactor *= Math.max(0, 1 - applied);
         if (holdFundingFactor === 0) holdWipedOut = true;
         holdNextFunding = fundingAfter(holdNextFunding);

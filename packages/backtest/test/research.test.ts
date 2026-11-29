@@ -197,6 +197,7 @@ describe('multiple-testing ledger', () => {
     const c = series(900, 0.0003, 12);
     const opts = { symbol: 'SPY', tf: '1d', space: { fast: [5, 10], slow: [50, 100] }, minTrades: 1, folds: 3, maxTrials: 3, config: { slippage: 'off' as const } };
     const rolling = walkForward(c, smaCross, opts);
+    expect(rolling.trialStats!.n).toBeLessThanOrEqual(4);
     const anchored = walkForward(c, smaCross, { ...opts, folds: 4, anchored: true });
     expect(rolling.setup).toMatchObject({ folds: 3, window: 'rolling', anchored: false, oosFraction: 0.25, gridSize: 4, maxTrials: 3 });
     expect(anchored.setup).toMatchObject({ folds: 4, window: 'anchored', anchored: true, gridSize: 4, maxTrials: 3 });

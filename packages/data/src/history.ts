@@ -125,7 +125,7 @@ export type FinancingData =
 
 export interface HistoricalFinancing {
   /** rate applying at settlement time t; see BrokerOptions.financing */
-  at: (t: number) => { fundingRate?: number; swapLong?: number; swapShort?: number } | undefined;
+  at: (t: number) => { fundingRate?: number; fundingBeforeFirst?: boolean; swapLong?: number; swapShort?: number } | undefined;
   source: string;
   note?: string;
   data: FinancingData;
@@ -134,7 +134,7 @@ export interface HistoricalFinancing {
 /** Rebuild the lookup from its serialisable data. */
 export function financingFrom(data: FinancingData, source: string, note?: string): HistoricalFinancing {
   let at: HistoricalFinancing['at'];
-  if (data.kind === 'funding') at = (t) => ({ fundingRate: stepAt(data.points, t) });
+  if (data.kind === 'funding') at = (t) => ({ fundingRate: stepAt(data.points, t), fundingBeforeFirst: data.points.length > 0 && t < data.points[0].time });
   else if (data.kind === 'carry') {
     const m: CarryModel = { base: data.base, quote: data.quote, markup: data.markup, staleAfter: { base: 0, quote: 0 } };
     at = (t) => {
