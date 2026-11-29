@@ -267,7 +267,8 @@ export function registerDerivatives(app: FastifyInstance, d: DerivativesDeps) {
       const c = await chain(root, true);
       const expiries = new Set(legs.map((p) => p.contract.expiry));
       const contracts = c.quotes.map((q) => q.contract).filter((k) => expiries.has(k.expiry));
-      out.push({ underlying: u, ...book.hedgeToRule(u, contracts, Number(req.query.top) || 3) });
+      const num = (x: unknown) => (x === undefined || x === '' ? undefined : Number(x));
+      out.push({ underlying: u, ...book.hedgeToRule(u, contracts, Number(req.query.top) || 3, { minDelta: num(req.query.minDelta), maxDelta: num(req.query.maxDelta) }) });
     }
     return { accountId: id, results: out };
   });

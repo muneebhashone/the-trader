@@ -338,11 +338,11 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   );
   tool(
     'risk_hedge',
-    'When the options book breaches the account rules (max loss at expiry above the per-trade limit, or unlimited loss with stops required): the cheapest trades on the same expiry that bring it inside (single legs, pairs, three-leg combinations and rolls of a short leg: buy it back and sell another strike), each with delta before/after and viewChange when it flips the direction of the book (those rank last), from the live chain at the touch with fees, ranked by cash out, with max loss and % of equity after; closeAll (cost of closing it), closest (partial fixes ranked by the loss they remove at expiry with the underlying 30% lower, per dollar) and wings (protective strikes on each short leg, same ranking), each with its worst crisis replay before and after. Preview the chosen fix as one package with exec_combo_preview.',
-    { accountId: acctId, top: z.number().int().min(1).max(10).optional() },
+    'When the options book breaches the account rules (max loss at expiry above the per-trade limit, or unlimited loss with stops required): the cheapest trades on the same expiry that bring it inside (single legs, pairs, three-leg combinations and rolls of a short leg: buy it back and sell another strike), each with delta before/after and viewChange when it flips the book’s direction or keeps under a quarter of it (those rank last); minDelta / maxDelta keep only fixes inside the trader’s view, from the live chain at the touch with fees, ranked by cash out, with max loss and % of equity after; closeAll (cost of closing it), closest (partial fixes ranked by the loss they remove at expiry with the underlying 30% lower, per dollar) and wings (protective strikes on each short leg, same ranking), each with its worst crisis replay before and after. Preview the chosen fix as one package with exec_combo_preview.',
+    { accountId: acctId, top: z.number().int().min(1).max(10).optional(), minDelta: z.number().optional().describe('keep the view: leave out fixes whose delta after (in coins/shares) is below this, e.g. 0.3'), maxDelta: z.number().optional() },
     RO,
-    async ({ accountId, top }) => {
-      const h = await api.get('options/hedge', { accountId, top }, 120_000);
+    async ({ accountId, top, minDelta, maxDelta }) => {
+      const h = await api.get('options/hedge', { accountId, top, minDelta, maxDelta }, 120_000);
       // the tail each suggestion leaves: worst complete crisis replay with its legs added (same engine as risk_stress)
       const worst = (s: any) => (s?.results ?? []).filter((r: any) => r.complete !== false && r.pnl != null).reduce((w: any, r: any) => (!w || r.pnl < w.pnl ? r : w), null);
       try {
