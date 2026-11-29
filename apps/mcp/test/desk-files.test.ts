@@ -63,5 +63,23 @@ describe('coach desk files', () => {
     withDeskEnv({ TRADER_ROOT: pluginData, CLAUDE_PLUGIN_DATA: elsewhere }, () => {
       expect(resolveDataRoot(repo)).toEqual({ root: pluginData, source: 'TRADER_ROOT' });
     });
+    withDeskEnv({ TRADER_ROOT: pluginData + path.sep, CLAUDE_PLUGIN_DATA: pluginData + path.sep + '.' }, () => {
+      const first = resolveDataRoot(repo);
+      const second = resolveDataRoot(repo);
+      expect(second).toEqual(first);
+      expect(first).toEqual({ root: pluginData, source: 'TRADER_ROOT' });
+    });
+    withDeskEnv({ TRADER_ROOT: '  ', CLAUDE_PLUGIN_DATA: pluginData }, () => {
+      expect(resolveDataRoot(elsewhere)).toEqual({ root: pluginData, source: 'CLAUDE_PLUGIN_DATA' });
+    });
+    withDeskEnv({ TRADER_ROOT: '', CLAUDE_PLUGIN_DATA: '' }, () => {
+      expect(resolveDataRoot(nested)).toEqual({ root: repo, source: 'repo' });
+      expect(resolveDataRoot(elsewhere)).toEqual({ root: path.join(os.homedir(), '.the-trader'), source: 'home' });
+    });
+    if (process.platform === 'win32') {
+      withDeskEnv({ TRADER_ROOT: pluginData.toUpperCase(), CLAUDE_PLUGIN_DATA: pluginData.toLowerCase() }, () => {
+        expect(resolveDataRoot(repo)).toEqual({ root: path.resolve(pluginData.toUpperCase()), source: 'TRADER_ROOT' });
+      });
+    }
   });
 });
