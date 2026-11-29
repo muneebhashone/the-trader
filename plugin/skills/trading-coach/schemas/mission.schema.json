@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Coach mission (bridge/coach-inbox/missions/*.json) — same shape as content/lessons/*.json",
+  "type": "object",
+  "required": ["id", "title", "card", "task", "check"],
+  "properties": {
+    "id": { "type": "string" },
+    "title": { "type": "string" },
+    "track": { "type": "string", "default": "Coach" },
+    "order": { "type": "number" },
+    "card": { "type": "string", "description": "2-4 sentence glimpse (markdown)" },
+    "visual": { "type": "string", "description": "optional inline SVG" },
+    "setup": { "type": "object", "properties": { "symbol": { "type": "string" }, "tf": { "type": "string" }, "chart": { "enum": ["candles", "heikin", "bars", "line", "area"] }, "replay_from": { "type": "string", "format": "date" }, "indicators": { "type": "array" } } },
+    "task": { "type": "string" },
+    "check": { "type": "object", "required": ["type"], "description": "see Check union in packages/shared/src/content.ts" },
+    "hint": { "type": "string" },
+    "reveal": { "type": "string" },
+    "deeper": { "type": "string" },
+    "minutes": { "type": "number" }
+  }
+}

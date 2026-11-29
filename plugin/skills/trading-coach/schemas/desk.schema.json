@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Desk calls.json and views.json",
+  "description": "calls.json is an array of calls. views.json is an array of views. The server scores calls.json against candles and writes status, resolvedAt and resolution back into that file. A stored status other than open is not scored again. Brier is the mean of (prob - outcome)^2 over hit and miss only (hit = 1, miss = 0). Open and void are left out. A coin flip is 0.25.",
+  "$defs": {
+    "call": {
+      "type": "object",
+      "required": ["id", "made", "symbol", "ref", "kind", "claim", "prob", "deadline"],
+      "properties": {
+        "id": { "type": "number" },
+        "made": { "type": "string", "description": "ISO-8601 time the call was made" },
+        "symbol": { "type": "string" },
+        "ref": { "type": "number", "description": "Price when the call was made" },
+        "kind": { "enum": ["touch", "hold", "close_at"] },
+        "claim": { "type": "string" },
+        "prob": { "type": "number", "minimum": 0, "maximum": 1, "description": "Probability the claim comes true" },
+        "target": { "type": "number", "description": "touch: the price that proves the call" },
+        "invalidation": { "type": "number", "description": "touch: the price that kills the call" },
+        "level": { "type": "number", "description": "hold and close_at: the level" },
+        "side": { "enum": ["above", "below"], "description": "hold and close_at. below means the call wants price to stay at or under level (hold) or to finish under it (close_at)." },
+        "deadline": { "type": "string", "description": "YYYY-MM-DD, inclusive. The deadline ends at 23:59:59 UTC." },
+        "reasoning": { "type": "string" },
+        "status": { "enum": ["open", "hit", "miss", "void"], "description": "Absent is open. open is still in play. hit came true. miss failed or expired. void cannot be scored (a touch call without target and invalidation, or a hold/close_at call without level and side)." },
+        "resolvedAt": { "type": "string", "description": "ISO-8601 time the call resolved" },
+        "resolution": { "type": "string" },
+        "lesson": { "type": "string" }
+      },
+      "description": "touch: 1h bars from the call time through the deadline. A bar that reaches both target and invalidation is a miss. Target first is a hit. Invalidation first is a miss. Past the deadline with neither is a miss. hold: a daily close beyond level is a miss (side below means close > level; side above means close < level; a close equal to level still holds). Every daily close held through the deadline is a hit. close_at: before the deadline the call stays open. After it, the last daily close on or before the deadline is a hit only when it is strictly above level (side above) or strictly below level (side below). No daily candle in range stays open with resolution 'waiting for deadline candle'."
+    },
+    "view": {
+      "type": "object",
+      "required": ["symbol", "bias", "summary", "updated"],
+      "properties": {
+        "symbol": { "type": "string" },
+        "bias": { "enum": ["bullish", "bearish", "neutral"] },
+        "summary": { "type": "string", "description": "One or two sentences" },
+        "flip": { "type": "string", "description": "What flips the view" },
+        "levels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["price", "label"],
+            "properties": { "price": { "type": "number" }, "label": { "type": "string" } }
+          }
+        },
+        "calls": { "type": "array", "items": { "type": "number" }, "description": "Call ids that back this view" },
+        "updated": { "type": "string", "description": "ISO-8601 time or YYYY-MM-DD" }
+      }
+    }
+  },
+  "properties": {
+    "calls.json": { "type": "array", "items": { "$ref": "#/$defs/call" } },
+    "views.json": { "type": "array", "items": { "$ref": "#/$defs/view" } }
+  }
+}
