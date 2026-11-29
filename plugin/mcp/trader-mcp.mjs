@@ -42511,7 +42511,7 @@ function registerTools(server2, api = new TraderApi(), store2 = new ConfirmStore
   }, RO, async (args) => text(envelope("POST /api/risk/scenarios", await api.post("risk/scenarios", args, 12e4))));
   tool(
     "journal_trades",
-    "Closed and open trades with R-multiple, MAE/MFE, mistake flags, notes, coach feedback and snapshot paths.",
+    "Closed and open linear trades and options-package rows with entry premium, entry max-loss R, realised and marked P&L, and fees. Use allRuns for earlier reset runs. Linear rows also include mistake flags, notes, coach feedback and snapshots.",
     { accountId: acctId, limit: external_exports.number().int().max(500).default(30), symbol: external_exports.string().optional(), status: external_exports.enum(["open", "closed"]).optional(), allRuns: external_exports.boolean().default(false) },
     RO,
     async ({ allRuns, ...q }) => text(envelope("GET /api/trades", await api.get("trades", { ...q, run: allRuns ? "all" : void 0 }), { max: 500 }))

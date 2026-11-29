@@ -27,7 +27,7 @@ export function JournalTab() {
   const [selected, setSelected] = useState<string | null>(null);
 
   const list = useAsync(
-    () => get<TradeRow[]>(`/trades?accountId=${encodeURIComponent(accountId)}&limit=500`),
+    () => get<TradeRow[]>(`/trades?accountId=${encodeURIComponent(accountId)}&limit=500&kind=linear`),
     [accountId, run, tradesVersion],
     !!accountId,
   );

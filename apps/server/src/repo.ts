@@ -1,3 +1,4 @@
+import type { OptionFill } from '@trader/engine';
 import type { Account, Candle, Drawing, Fill, Order, Position, Trade, CoachFeedback } from '@trader/shared';
 import { openDb, tx } from './db.ts';
 
@@ -288,4 +289,18 @@ export function addUniqueTrials(r: TrialsRow, fingerprint: string, runId: string
     db().prepare('INSERT INTO trials_run_identity(fingerprint, run_id, ledger_id) VALUES(?,?,?)').run(fingerprint, runId, result.lastInsertRowid);
     return undefined;
   });
+}
+
+
+export function insertOptionJournalFill(accountId: string, run: number, fill: OptionFill) {
+  db().prepare('INSERT OR IGNORE INTO option_journal_fills(account_id, fill_id, run, json) VALUES(?,?,?,?)').run(accountId, fill.id, run, JSON.stringify(fill));
+}
+
+export function optionJournalFills(accountId: string) {
+  const rows = db().prepare('SELECT run, json FROM option_journal_fills WHERE account_id = ? ORDER BY rowid').all(accountId);
+  return rows.map(r => ({ run: Number(r.run), fill: j<OptionFill>(r.json) }));
+}
+
+export function resetLedgerTimes(accountId: string) {
+  return db().prepare("SELECT time FROM ledger WHERE account_id = ? AND reason = 'reset' ORDER BY id").all(accountId).map(r => Number(r.time));
 }

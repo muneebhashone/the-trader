@@ -69,6 +69,8 @@ export interface OptionFill {
   iv?: number;
   /** true when the account's rules were checked before this fill (fills before 2026-11-29 predate rules on options) */
   ruleChecked?: boolean;
+  /** Shared by all legs executed on the same package ticket. */
+  packageId?: string;
 }
 
 export interface OptionsState {
@@ -846,12 +848,13 @@ export class OptionsBook {
     const ordered = [...p.legs].sort((a, b) => (a.side === b.side ? 0 : a.side === 'buy' ? -1 : 1));
     const orders: OptionOrder[] = [];
     const now = this.broker.now();
+    const packageId = this.o.idGen('op_');
     this.packageChecked = true;
     try {
       for (const l of ordered) {
         const c = parseOption(l.symbol)!;
         const o: OptionOrder = { id: this.o.idGen('oo_'), symbol: c.symbol, side: l.side, qty: l.qty, type: 'market', status: 'open', createdAt: now, updatedAt: now };
-        this.execute(o, c, l.price, 'trade', true);
+        this.execute(o, c, l.price, 'trade', true, packageId);
         orders.push(o);
       }
     } finally {
@@ -882,7 +885,7 @@ export class OptionsBook {
   /** set while a package already checked as a whole is filling: its legs skip the per-leg margin check */
   private packageChecked = false;
 
-  private execute(o: OptionOrder, c: OptionContract, price: number, kind: OptionFill['kind'], sync = false) {
+  private execute(o: OptionOrder, c: OptionContract, price: number, kind: OptionFill['kind'], sync = false, packageId?: string) {
     const now = this.broker.now();
     try {
       if (kind === 'trade' && !this.packageChecked) this.checkMargin(c, o.side, o.qty, price);
@@ -905,7 +908,7 @@ export class OptionsBook {
     const q = this.market.quote(c.symbol);
     const mid = q?.bid != null && q?.ask != null && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : q?.mark ?? undefined;
     const spot = this.spotFor(c, q) ?? undefined;
-    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side: o.side, qty: o.qty, price, fee, realized, time: now, kind, ...(kind === 'trade' ? { mid: mid ?? undefined, spot, iv: q?.markIv ?? undefined, ruleChecked: true } : {}) });
+    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side: o.side, qty: o.qty, price, fee, realized, time: now, kind, packageId, ...(kind === 'trade' ? { mid: mid ?? undefined, spot, iv: q?.markIv ?? undefined, ruleChecked: true } : {}) });
     this.emit({ type: 'option_order', order: o });
   }
 

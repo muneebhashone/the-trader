@@ -71,7 +71,7 @@ These are labelled in the tool, not hidden:
 - **Venue per instrument:** the venue a desk call is scored on can fall over between Binance and Bybit, and a silent Binance stream shows as "silent" while its REST bars are still used. The venue is labelled in every result, but it is not yet locked per call.
 - **Options journal:** option packages appear in `journal_stats` (as packages with planned max loss as 1R) but not yet as rows in `journal_trades`, so the post-mortem has less to work with on an options-only day.
 - **`risk_hedge` searches one- and two-leg trades on the held expiry.** Three-leg restructures (for example rolling a short call down while buying a put) you build yourself and check with `exec_combo_preview`. Its quoted prices are the touch at that moment; the package preview re-prices at its own time.
-- **The trade-resampling Monte Carlo compounds resampled trades:** read its percentiles as noise on short samples. CPCV and the Deflated Sharpe are the headline for a reason.
+- **Trade-resampling Monte Carlo is a diagnostic.** It shows CAGR and closed-trade drawdown from blocks of trades sized at or below observed fractions. It suppresses percentiles below 30 usable trades or three months of history. CPCV and Deflated Sharpe remain the research headline.
 - **One-day VaR on a short-option book:** VaR is 1-day; for a book whose risk is at expiry, read it beside the max loss, the crisis replays (held and rolled) and the scenarios, as the risk-officer skill does.
 - **Large outputs:** some tools return long arrays (payoff curves, positioning tables).
 

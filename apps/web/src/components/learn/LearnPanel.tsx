@@ -98,7 +98,7 @@ async function fetchAllTrades(): Promise<Trade[]> {
   const ids = Object.keys(S().accounts);
   const lists = await Promise.all(
     (ids.length ? ids : ['']).map((id) =>
-      get<TradeRow[]>(`/trades?${id ? `accountId=${encodeURIComponent(id)}&` : ''}limit=200`).catch(() => [] as TradeRow[]),
+      get<TradeRow[]>(`/trades?${id ? `accountId=${encodeURIComponent(id)}&` : ''}limit=200&kind=linear`).catch(() => [] as TradeRow[]),
     ),
   );
   const seen = new Map<string, Trade>();

@@ -16,7 +16,7 @@ export function HistoryTab() {
   const tz = useStore((s) => s.tz);
 
   const trades = useAsync(
-    () => get<TradeRow[]>(`/trades?accountId=${encodeURIComponent(accountId)}&status=closed&limit=500`),
+    () => get<TradeRow[]>(`/trades?accountId=${encodeURIComponent(accountId)}&status=closed&limit=500&kind=linear`),
     [accountId, run, tradesVersion],
     view === 'trades' && !!accountId,
   );
