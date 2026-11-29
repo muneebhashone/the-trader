@@ -316,10 +316,33 @@ export function registerTools(server: McpServer, api = new TraderApi(), store = 
   );
   tool(
     'risk_hedge',
-    'When the options book breaches the account rules (max loss at expiry above the per-trade limit, or unlimited loss with stops required): the cheapest one- or two-leg trades on the same expiry that bring it inside, from the live chain at the touch with fees, ranked by cash out, with max loss and % of equity after. Preview a fix with exec_preview, one leg per token.',
+    'When the options book breaches the account rules (max loss at expiry above the per-trade limit, or unlimited loss with stops required): the cheapest one- or two-leg trades on the same expiry that bring it inside, from the live chain at the touch with fees, ranked by cash out, with max loss and % of equity after; closeAll (cost of closing it), closest (partial fixes ranked by max loss removed per dollar) and wings (protective strikes on each short leg), each with its worst crisis replay before and after. Preview the chosen fix as one package with exec_combo_preview.',
     { accountId: acctId, top: z.number().int().min(1).max(10).optional() },
     RO,
-    async ({ accountId, top }) => text(envelope('GET /api/options/hedge', await api.get('options/hedge', { accountId, top }, 120_000))),
+    async ({ accountId, top }) => {
+      const h = await api.get('options/hedge', { accountId, top }, 120_000);
+      // the tail each suggestion leaves: worst complete crisis replay with its legs added (same engine as risk_stress)
+      const worst = (s: any) => (s?.results ?? []).filter((r: any) => r.complete !== false && r.pnl != null).reduce((w: any, r: any) => (!w || r.pnl < w.pnl ? r : w), null);
+      try {
+        const before = worst(await api.get('stress', { accountId }, 180_000));
+        for (const r of h.results ?? []) {
+          r.worstCrisisBefore = before && { id: before.crisis?.id, pnl: before.pnl };
+          const lists = [r.fixes, r.closest, r.wings].filter(Array.isArray);
+          const all = lists.flat().slice(0, 9);
+          await Promise.all(
+            all.map(async (f: any) => {
+              const addOptions = f.legs.map((l: any) => `${l.symbol}:${(l.side === 'buy' ? 1 : -1) * l.qty}`).join(',');
+              const w = worst(await api.get('stress', { accountId, addOptions }, 180_000));
+              f.worstCrisisAfter = w && { id: w.crisis?.id, pnl: w.pnl };
+              if (w && before) f.tailCutUsd = w.pnl - before.pnl;
+            }),
+          );
+        }
+      } catch (e) {
+        h.tailNote = `crisis replay unavailable: ${(e as Error).message}`;
+      }
+      return text(envelope('GET /api/options/hedge', { ...h, next: 'Preview the chosen fix as one package with exec_combo_preview.' }));
+    },
   );
   tool('deriv_book', 'The paper options book: positions, marks, greeks by underlying, margin and working option orders.', { accountId: acctId }, RO, async ({ accountId }) => text(envelope('GET /api/options/book', await api.get('options/book', { accountId }))));
 

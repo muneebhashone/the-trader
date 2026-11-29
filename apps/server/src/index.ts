@@ -231,6 +231,15 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     return {
       options: derivatives.optionsSummary(id, since),
       lastReset: last ? { time: new Date(last.time * 1000).toISOString(), finalBalance: last.finalBalance, finalEquity: last.finalEquity, runPnl: last.finalEquity - brokers.get(id).account.startingBalance, note: 'equity and P&L restart here; what happened before is in the reset row (GET /api/accounts/:id/resets)' } : null,
+      acrossResets: (() => {
+        const resets = repo.listResets(id);
+        if (!resets.length) return null;
+        const b = brokers.get(id);
+        const start = b.account.startingBalance;
+        const before = resets.reduce((a, r) => a + (r.finalEquity - start), 0);
+        const now = b.summary().equity - start;
+        return { resets: resets.length, pnlBeforeResets: before, pnlThisRun: now, total: before + now, note: 'every run on this account added up (each run measured from the starting balance); a reset never makes a loss disappear' };
+      })(),
     };
   };
   app.get('/api/accounts', async () => ({
@@ -446,7 +455,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TraderServ
     const notes = repo.allNotes();
     const extras = accountExtras(accountId);
     const options = extras.options ? { realized: extras.options.realizedSinceReset, fees: extras.options.feesSinceReset, fills: extras.options.fillsSinceReset, openLegs: extras.options.positions.length, unrealized: extras.options.unrealized, attribution: extras.options.attribution, note: 'options are not trades in this journal (no R or stops); their realised P&L and fees since the last reset are here and are in the balance' } : null;
-    return { accountId, run, options, lastReset: extras.lastReset, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
+    return { accountId, asOf: new Date().toISOString(), run, options, lastReset: extras.lastReset, acrossResets: extras.acrossResets, ...computeStats(trades, b.account.startingBalance, (id) => notes.get(id)?.setup), readiness: computeReadiness(trades, b.account.startingBalance), psxTax: psxCapitalGainsTax(trades, (sym) => resolveInstrument(sym).session === 'psx') };
   });
 
   // TCA, benchmark, factor attribution, tax lots, crisis stress (analytics-routes.ts)

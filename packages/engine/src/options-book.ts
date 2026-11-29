@@ -67,6 +67,8 @@ export interface OptionFill {
   mid?: number;
   spot?: number;
   iv?: number;
+  /** true when the account's rules were checked before this fill (fills before 2026-11-29 predate rules on options) */
+  ruleChecked?: boolean;
 }
 
 export interface OptionsState {
@@ -121,6 +123,7 @@ export interface ComboPreview {
   /** what the package costs (positive) or brings in (negative), before fees */
   netPerPackageUsd?: number;
   marginNeededUsd?: number;
+  marginNote?: string;
   freeMarginUsd?: number;
   structures?: { underlying: string; legs: { symbol: string; qty: number }[]; maxLossUsd: number | null; maxGainUsd: number | null; definedRisk: boolean; note?: string; rule: ReturnType<OptionsBook['ruleStatus']> }[];
   order?: string;
@@ -142,6 +145,7 @@ export interface OptionPreview {
   premiumUsd?: number;
   feeUsd?: number;
   marginNeededUsd?: number;
+  marginNote?: string;
   freeMarginUsd?: number;
   quote?: { bid: number | null; ask: number | null; mark: number | null; markIv: number | null; time: number; source: string } | null;
   /** the position on this underlying after the trade, valued at expiry (premium paid/received included) */
@@ -381,6 +385,7 @@ export class OptionsBook {
       feesOnlyUsd: fees,
       costPctOfPremium: premium > 0 && priced.length ? (spread + fees) / premium : null,
       withoutMid: rows.length - priced.length,
+      ...(rows.length - priced.length ? { withoutMidNote: `${rows.length - priced.length} fill(s) were recorded before mids were kept (every fill since 2026-11-29 records its mid, spot and IV); Deribit has no public tape of the mid at those times, so their spread cost is unknown, not zero` } : {}),
       ...(rows.length > priced.length ? { note: `${rows.length - priced.length} fill(s) predate recorded mids: their spread cost is unknown (counted in fees only)` } : {}),
       rows: rows.slice(-50),
     };
@@ -547,6 +552,7 @@ export class OptionsBook {
       premiumUsd: (req.side === 'buy' ? -1 : 1) * qty * c.multiplier * price,
       feeUsd: fee,
       marginNeededUsd: need,
+      ...(need < -EPS ? { marginNote: `negative: this trade releases ${(-need).toFixed(2)} USD of margin` } : {}),
       freeMarginUsd: free,
       quote: q ? { bid: q.bid, ask: q.ask, mark: q.mark, markIv: q.markIv, time: q.time, source: q.source } : null,
       after: { legs: group.map((p) => ({ symbol: p.symbol, qty: p.qty })), ...pay },
@@ -616,9 +622,11 @@ export class OptionsBook {
       const c = group[0].contract;
       const pay = expiryPayoff(group, this.spotOf(c) ?? c.strike);
       if (pay.multiExpiry) continue;
-      if (!pay.definedRisk && r.requireStop) out.push({ underlying: u, maxLossUsd: null, pctEquity: null, rule: 'unlimited loss (net short calls) while stops are required' });
+      const opening = this.fills.filter((f) => f.kind === 'trade' && group.some((g) => g.symbol === f.symbol));
+      const how = opening.length && opening.every((f) => !f.ruleChecked) ? `; opened ${new Date(Math.min(...opening.map((f) => f.time)) * 1000).toISOString().slice(0, 10)} before the rules were checked on options, so it was never refused` : opening.some((f) => !f.ruleChecked) ? '; some legs were opened before the rules were checked on options' : '; the rules (or equity) changed after it was opened';
+      if (!pay.definedRisk && r.requireStop) out.push({ underlying: u, maxLossUsd: null, pctEquity: null, rule: 'unlimited loss (net short calls) while stops are required' + how });
       else if (pay.definedRisk && r.maxRiskPct > 0 && eq > 0 && -(pay.maxLossUsd ?? 0) / eq > r.maxRiskPct + 1e-9)
-        out.push({ underlying: u, maxLossUsd: pay.maxLossUsd, pctEquity: -(pay.maxLossUsd ?? 0) / eq, rule: `max loss at expiry above the ${(r.maxRiskPct * 100).toFixed(2)}% per-trade limit` });
+        out.push({ underlying: u, maxLossUsd: pay.maxLossUsd, pctEquity: -(pay.maxLossUsd ?? 0) / eq, rule: `max loss at expiry above the ${(r.maxRiskPct * 100).toFixed(2)}% per-trade limit${how}` });
     }
     return out;
   }
@@ -710,8 +718,14 @@ export class OptionsBook {
         const ms = [best[i].ms[0], best[j].ms[0]];
         pairs.push({ ms, st: score(ms) });
       }
+    // one entry per distinct set of legs (closing a leg and buying the same size on it are the same trade)
+    const keyOf = (ms: Move[]) => ms.map((m) => `${m.side}:${m.qty}:${m.symbol}`).sort().join('|');
+    const uniq = <T extends { ms: Move[] }>(xs: T[]) => {
+      const seen = new Set<string>();
+      return xs.filter((x) => (seen.has(keyOf(x.ms)) ? false : (seen.add(keyOf(x.ms)), true)));
+    };
     const ok = [...singles, ...pairs].filter((x) => x.st?.within);
-    const fixes = ok
+    const fixes = uniq(ok)
       .map((x) => ({ legs: x.ms.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(x.ms), maxLossAfterUsd: x.st!.maxLossUsd, pctEquityAfter: x.st!.pctEquity }))
       .sort((a, b) => a.cashOutUsd - b.cashOutUsd || (b.maxLossAfterUsd ?? 0) - (a.maxLossAfterUsd ?? 0))
       .slice(0, top);
@@ -719,21 +733,40 @@ export class OptionsBook {
     // closing every leg at the touch: always a fix, and the yardstick for the others
     const closeMoves = held.map((p) => moves.find((m) => m.symbol === p.symbol && m.qty === Number(Math.abs(p.qty).toFixed(8)) && m.side === (p.qty > 0 ? 'sell' : 'buy'))).filter((m): m is Move => !!m);
     const closeAll = closeMoves.length === held.length ? { legs: closeMoves.map((m) => ({ symbol: m.symbol, side: m.side, qty: m.qty, price: m.price, feeUsd: m.fee })), cashOutUsd: cash(closeMoves) } : null;
-    // when nothing fits, the defined-risk moves that come closest (lowest max loss after)
-    const closest = fixes.length
-      ? []
-      : [...singles, ...pairs]
-          .filter((x) => x.st?.maxLossUsd != null)
-          .sort((a, b) => b.st!.maxLossUsd! - a.st!.maxLossUsd! || cash(a.ms) - cash(b.ms))
-          .slice(0, top)
-          .map(view);
+    // partial fixes when nothing fits: defined-risk moves ranked by max loss removed per dollar spent (a deep ITM
+    // option that just buys the loss back scores ~1; a wing that caps the tail cheaply scores far higher)
+    const base = status.maxLossUsd ?? -Infinity;
+    const cut = (x: { st: ReturnType<OptionsBook['ruleStatus']> }) => (x.st!.maxLossUsd! - (Number.isFinite(base) ? base : x.st!.maxLossUsd!));
+    // ranked on a plausible shock, not the zero-price max loss (a far wing 'cuts' max loss for a few dollars and
+    // does nothing until BTC is near zero): P&L at expiry with the underlying 30% lower, from today's marks
+    const S0 = held[0] ? this.spotOf(held[0].contract) ?? held[0].contract.strike : 0;
+    const shockS = S0 * 0.7;
+    const atShock = (ps: OptionPosition[]) => ps.filter((p) => p.contract.underlying === underlying).reduce((a, p) => a + p.qty * p.contract.multiplier * ((p.contract.type === 'call' ? Math.max(0, shockS - p.contract.strike) : Math.max(0, p.contract.strike - shockS)) - (this.mark(p.contract) ?? p.avgPrice)), 0);
+    const shockBefore = atShock([...this.positions.values()]);
+    const shockCut = (x: { ms: Move[] }) => atShock(apply(x.ms)) - shockBefore;
+    const efficiency = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => shockCut(x) / Math.max(1, cash(x.ms));
+    const partial = uniq([...singles, ...pairs].filter((x) => x.st?.maxLossUsd != null && cut(x) > 0 && shockCut(x) > 0 && cash(x.ms) > 0));
+    const tag = (x: { ms: Move[]; st: ReturnType<OptionsBook['ruleStatus']> }) => ({ ...view(x), lossCutUsd: cut(x), shockCutUsd: shockCut(x), shockCutPerUsd: efficiency(x) });
+    const closest = fixes.length ? [] : [...partial].sort((a, b) => efficiency(b) - efficiency(a)).slice(0, top).map(tag);
+    // the wings a PM reaches for first: buy a put below each short put (or a call above each short call), same size
+    const shortLegs = held.filter((p) => p.qty < 0);
+    const wings = uniq(
+      singles.filter((x) => {
+        const m = x.ms[0];
+        return m.side === 'buy' && x.st?.maxLossUsd != null && shortLegs.some((sh) => sh.contract.type === m.contract.type && Math.abs(m.qty - Math.abs(sh.qty)) < EPS && (m.contract.type === 'put' ? m.contract.strike < sh.contract.strike : m.contract.strike > sh.contract.strike));
+      }),
+    )
+      .sort((a, b) => efficiency(b) - efficiency(a))
+      .slice(0, top)
+      .map(tag);
     return {
       status,
       fixes,
       closeAll,
       ...(closest.length ? { closest } : {}),
+      ...(wings.length ? { wings } : {}),
       method: 'single legs and pairs on the given expiry at the touch, with fees; max loss after is from today’s marks (what the book can still lose from here); ranked by cash out',
-      ...(fixes.length ? {} : { note: `no one- or two-leg trade on this expiry brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity: closeAll is the fix that fits${closest.length ? '; closest lists the partial fixes with the lowest max loss after' : ''}` }),
+      ...(fixes.length ? {} : { note: `no one- or two-leg trade on this expiry brings max loss under ${(status.limitPct * 100).toFixed(2)}% of equity: closeAll is the fix that fits${closest.length ? '; closest and wings are ranked by the loss they remove with the underlying 30% lower at expiry, per dollar spent (shockCutPerUsd), with max loss after shown too' : ''}` }),
     };
   }
 
@@ -782,7 +815,7 @@ export class OptionsBook {
       const c = group[0]?.contract;
       return { underlying: u, legs: group.map((p) => ({ symbol: p.symbol, qty: p.qty })), ...(group.length ? expiryPayoff(group, this.spotOf(c!) ?? c!.strike) : { maxLossUsd: 0, maxGainUsd: 0, definedRisk: true }), rule: this.ruleStatus(u, ps) };
     });
-    const out: ComboPreview = { ok: true, legs: priced, premiumUsd, feesUsd, spreadVsMidUsd: spreadUsd, netPerPackageUsd: -premiumUsd, marginNeededUsd: need, freeMarginUsd: free, structures, order: 'protective (buy) legs fill first, then the sells, all at the touch in one step' };
+    const out: ComboPreview = { ok: true, legs: priced, premiumUsd, feesUsd, spreadVsMidUsd: spreadUsd, netPerPackageUsd: -premiumUsd, marginNeededUsd: need, ...(need < -EPS ? { marginNote: `negative: the package releases ${(-need).toFixed(2)} USD of margin` } : {}), freeMarginUsd: free, structures, order: 'protective (buy) legs fill first, then the sells, all at the touch in one step' };
     if (netLimit !== undefined && Number.isFinite(netLimit) && -premiumUsd > netLimit + 1e-6)
       return { ...out, ok: false, error: `Net ${(-premiumUsd).toFixed(2)} USD is worse than your limit ${netLimit.toFixed(2)} USD at the touch; packages do not rest here, so nothing is placed` };
     // rules on the final structure, compared with the book before (a package that reduces risk always passes)
@@ -864,7 +897,7 @@ export class OptionsBook {
     const q = this.market.quote(c.symbol);
     const mid = q?.bid != null && q?.ask != null && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : q?.mark ?? undefined;
     const spot = this.spotFor(c, q) ?? undefined;
-    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side: o.side, qty: o.qty, price, fee, realized, time: now, kind, ...(kind === 'trade' ? { mid: mid ?? undefined, spot, iv: q?.markIv ?? undefined } : {}) });
+    this.record({ id: this.o.idGen('of_'), symbol: c.symbol, side: o.side, qty: o.qty, price, fee, realized, time: now, kind, ...(kind === 'trade' ? { mid: mid ?? undefined, spot, iv: q?.markIv ?? undefined, ruleChecked: true } : {}) });
     this.emit({ type: 'option_order', order: o });
   }
 
