@@ -341,6 +341,10 @@ export interface Smile {
   expectedMove: number | null;
   /** Suspect points left out of ATM, 25Δ RR, 25Δ BF and the expected move. Zero on a clean smile. */
   excluded: number;
+  /** Set when the quoted ATM point was suspect and `atmIv` is the total-variance fit at k = 0. */
+  atmSource?: 'atmFromFit';
+  /** Set on an expiry under one day: the quotes are thin. */
+  note?: string;
   points: SmilePoint[];
 }
 
@@ -363,34 +367,147 @@ function interp(xs: number[], ys: number[], x: number): number | null {
   return ys[ys.length - 1];
 }
 
+/** Least squares line w = a + b x. A vertical cloud returns the mean. */
+function fitLine(xs: number[], ys: number[]): ((x: number) => number) | null {
+  const n = xs.length;
+  if (!n) return null;
+  if (n === 1) return () => ys[0];
+  let sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (let i = 0; i < n; i++) {
+    sx += xs[i];
+    sy += ys[i];
+    sxx += xs[i] * xs[i];
+    sxy += xs[i] * ys[i];
+  }
+  const den = n * sxx - sx * sx;
+  if (Math.abs(den) < 1e-18) return () => sy / n;
+  const b = (n * sxy - sx * sy) / den;
+  const a = (sy - b * sx) / n;
+  return (x) => a + b * x;
+}
+
+/** 3×3 Gaussian elimination. Null when a pivot vanishes. */
+function solve3(a: number[][], b: number[]): number[] | null {
+  const m = a.map((row, i) => [...row, b[i]]);
+  for (let col = 0; col < 3; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < 3; r++) if (Math.abs(m[r][col]) > Math.abs(m[pivot][col])) pivot = r;
+    if (Math.abs(m[pivot][col]) < 1e-18) return null;
+    [m[col], m[pivot]] = [m[pivot], m[col]];
+    const div = m[col][col];
+    for (let c = col; c <= 3; c++) m[col][c] /= div;
+    for (let r = 0; r < 3; r++) {
+      if (r === col) continue;
+      const f = m[r][col];
+      for (let c = col; c <= 3; c++) m[r][c] -= f * m[col][c];
+    }
+  }
+  return [m[0][3], m[1][3], m[2][3]];
+}
+
+/** Least squares w = a + b x + c x². Falls back to a line when the quadratic is singular. */
+function fitQuad(xs: number[], ys: number[]): ((x: number) => number) | null {
+  if (xs.length < 3) return fitLine(xs, ys);
+  let s0 = xs.length, s1 = 0, s2 = 0, s3 = 0, s4 = 0, t0 = 0, t1 = 0, t2 = 0;
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i];
+    const x2 = x * x;
+    s1 += x;
+    s2 += x2;
+    s3 += x2 * x;
+    s4 += x2 * x2;
+    t0 += ys[i];
+    t1 += x * ys[i];
+    t2 += x2 * ys[i];
+  }
+  const coef = solve3([[s0, s1, s2], [s1, s2, s3], [s2, s3, s4]], [t0, t1, t2]);
+  if (!coef) return fitLine(xs, ys);
+  const [a, b, c] = coef;
+  return (x) => a + b * x + c * x * x;
+}
+
+function ivFromW(totalVar: number, T: number): number | null {
+  if (!(totalVar > 0) || !(T > 0)) return null;
+  return Math.sqrt(totalVar / T);
+}
+
 /**
- * Flag an interior quote that cannot sit on a local smile.
- * Endpoints are left alone: a convex wing is not a bad print, and extrapolating through a bad middle would flag the good wing.
- * Pass 1 uses the immediate neighbours. Pass 2 repeats against the nearest still-clean neighbours, so two adjacent bad prints both go.
- * A point is a spike only when it sits outside the neighbour IV band and is more than max(0.15, 25% of the fit) away from the
- * straight line in log-moneyness. A 1-vol-point bump stays. Call prices (Black-76, b = 0) must stay convex in strike.
+ * Total variance at `xq` from a robust fit of (x, w).
+ * Four or more points get a quadratic; fewer get a line. One bad print can sit on a 4-point quadratic,
+ * so the point furthest from the fit in IV is dropped and the curve refit, until every remaining point
+ * is within max(0.15, 25% of its fit) or only a line is left.
  */
-function markSuspectPoints(pts: SmilePoint[], forward: number, T: number, r: number): number {
+function robustPredict(xs: number[], ws: number[], xq: number, T: number): number | null {
+  if (!xs.length) return null;
+  const idx = xs.map((_, i) => i);
+  const fitOf = (ids: number[]) => {
+    const x = ids.map((i) => xs[i]);
+    const y = ids.map((i) => ws[i]);
+    if (ids.length >= 4) return fitQuad(x, y) ?? fitLine(x, y);
+    if (ids.length >= 2) return fitLine(x, y);
+    return () => y[0];
+  };
+  while (idx.length >= 3) {
+    const fit = fitOf(idx);
+    if (!fit) break;
+    let worst = 0;
+    let worstGap = -1;
+    let worstIv = 0;
+    for (let k = 0; k < idx.length; k++) {
+      const ivHat = ivFromW(fit(xs[idx[k]]), T);
+      const iv = ivFromW(ws[idx[k]], T);
+      if (ivHat == null || iv == null) continue;
+      const gap = Math.abs(iv - ivHat);
+      if (gap > worstGap) { worstGap = gap; worst = k; worstIv = ivHat; }
+    }
+    if (!(worstGap > Math.max(0.15, 0.25 * worstIv))) break;
+    idx.splice(worst, 1);
+  }
+  const fit = fitOf(idx);
+  return fit ? fit(xq) : null;
+}
+
+/**
+ * Flag a quote that cannot sit on a smooth smile in total variance, w = iv² × T, against log-moneyness.
+ * A normal short-dated wing is steep in IV and smooth in w, so it stays. A point more than max(0.15, 25% of the fit)
+ * away from a robust local fit (quadratic with MAD, or a line / median when the window is short) is suspect.
+ * Wing endpoints are left alone. The point nearest k = 0 is always checked, even when it is an endpoint:
+ * a V whose bottom is the outlier is the case the neighbour-band test misses.
+ * Call prices (Black-76, b = 0) must still be convex in strike. A 1-vol-point bump stays.
+ * Returns the fitted ATM IV when the ATM point itself was suspect.
+ */
+function markSuspectPoints(pts: SmilePoint[], forward: number, T: number, r: number): { excluded: number; atmIvFromFit: number | null } {
   const n = pts.length;
-  if (n < 3 || !(T > 0) || !(forward > 0)) return 0;
+  if (n < 2 || !(T > 0) || !(forward > 0)) return { excluded: 0, atmIvFromFit: null };
+  const x = pts.map((p) => p.logMoneyness);
+  const w = pts.map((p) => p.iv * p.iv * T);
+  let atm = 0;
+  for (let i = 1; i < n; i++) if (Math.abs(x[i]) < Math.abs(x[atm])) atm = i;
   const reasons: (string | undefined)[] = new Array(n);
   const bad = new Array<boolean>(n).fill(false);
-  const spike = (i: number, left: number, right: number): string | null => {
-    const x0 = pts[left].logMoneyness;
-    const x1 = pts[right].logMoneyness;
-    const y0 = pts[left].iv;
-    const y1 = pts[right].iv;
-    const w = x1 === x0 ? 0 : (pts[i].logMoneyness - x0) / (x1 - x0);
-    const fit = y0 + w * (y1 - y0);
-    const iv = pts[i].iv;
-    const outside = iv < Math.min(y0, y1) - 1e-9 || iv > Math.max(y0, y1) + 1e-9;
-    const abs = Math.abs(iv - fit);
-    if (!outside || !(abs > Math.max(0.15, 0.25 * Math.abs(fit)))) return null;
-    return `IV ${(iv * 100).toFixed(1)}% is ${abs.toFixed(3)} from the local fit ${(fit * 100).toFixed(1)}% (neighbours ${(y0 * 100).toFixed(1)}% and ${(y1 * 100).toFixed(1)}%)`;
+  const varianceReason = (i: number): string | null => {
+    if (i !== atm && (i === 0 || i === n - 1)) return null;
+    const ids: number[] = [];
+    for (let j = 0; j < n; j++) if (j !== i && !bad[j]) ids.push(j);
+    if (!ids.length) return null;
+    const hat = robustPredict(ids.map((j) => x[j]), ids.map((j) => w[j]), x[i], T);
+    if (hat == null || !(hat > 0)) return null;
+    const ivHat = Math.sqrt(hat / T);
+    const gap = Math.abs(pts[i].iv - ivHat);
+    if (!(gap > Math.max(0.15, 0.25 * ivHat))) return null;
+    return `IV ${(pts[i].iv * 100).toFixed(1)}% is ${gap.toFixed(3)} from the local fit ${(ivHat * 100).toFixed(1)}% (total variance)`;
   };
-  for (let i = 1; i < n - 1; i++) {
-    const msg = spike(i, i - 1, i + 1);
-    if (msg) { bad[i] = true; reasons[i] = msg; }
+  // The ATM point first. A hole there would otherwise bend the fit and flag a good neighbour.
+  const order = [atm];
+  for (let i = 0; i < n; i++) if (i !== atm) order.push(i);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const i of order) {
+      if (bad[i]) continue;
+      const msg = varianceReason(i);
+      if (msg) { bad[i] = true; reasons[i] = msg; changed = true; }
+    }
   }
   const floor = -Math.max(1e-6, 1e-4 * forward);
   for (let i = 1; i < n - 1; i++) {
@@ -410,18 +527,12 @@ function markSuspectPoints(pts: SmilePoint[], forward: number, T: number, r: num
       reasons[i] = reasons[i] ? `${reasons[i]}; ${msg}` : msg;
     }
   }
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (let i = 1; i < n - 1; i++) {
-      if (bad[i]) continue;
-      let left = -1, right = -1;
-      for (let j = i - 1; j >= 0; j--) if (!bad[j]) { left = j; break; }
-      for (let j = i + 1; j < n; j++) if (!bad[j]) { right = j; break; }
-      if (left < 0 || right < 0 || (left === i - 1 && right === i + 1)) continue;
-      const msg = spike(i, left, right);
-      if (msg) { bad[i] = true; reasons[i] = msg; changed = true; }
-    }
+  let atmIvFromFit: number | null = null;
+  if (bad[atm]) {
+    const ids: number[] = [];
+    for (let j = 0; j < n; j++) if (!bad[j]) ids.push(j);
+    const hat = ids.length ? robustPredict(ids.map((j) => x[j]), ids.map((j) => w[j]), 0, T) : null;
+    if (hat != null && hat > 0) atmIvFromFit = Math.sqrt(hat / T);
   }
   let excluded = 0;
   for (let i = 0; i < n; i++) {
@@ -430,7 +541,7 @@ function markSuspectPoints(pts: SmilePoint[], forward: number, T: number, r: num
     pts[i].reason = reasons[i];
     excluded++;
   }
-  return excluded;
+  return { excluded, atmIvFromFit };
 }
 
 /** Smile for one expiry from a chain (OTM options only, as dealers quote it). Suspect points stay listed and are left out of the summary. */
@@ -448,9 +559,10 @@ export function buildSmile(quotes: OptionQuote[], expiry: number, now: number, r
     pts.push({ strike: q.contract.strike, logMoneyness: Math.log(q.contract.strike / forward), iv: q.markIv!, bidIv: q.bidIv, askIv: q.askIv, type: q.contract.type, delta: g?.delta ?? 0 });
   }
   pts.sort((a, c) => a.strike - c.strike);
-  const excluded = markSuspectPoints(pts, forward, T, r);
+  const { excluded, atmIvFromFit } = markSuspectPoints(pts, forward, T, r);
   const clean = pts.filter((p) => !p.suspect);
-  const atmIv = interp(clean.map((p) => p.logMoneyness), clean.map((p) => p.iv), 0);
+  const atmIv = atmIvFromFit ?? interp(clean.map((p) => p.logMoneyness), clean.map((p) => p.iv), 0);
+  const days = T * 365;
   // 25Δ wings: interpolate IV against |delta| on each side, suspect points omitted
   const wing = (type: OptionType) => {
     const side = clean.filter((p) => p.type === type).map((p) => ({ d: Math.abs(p.delta), iv: p.iv })).sort((a, c) => a.d - c.d);
@@ -458,7 +570,6 @@ export function buildSmile(quotes: OptionQuote[], expiry: number, now: number, r
   };
   const c25 = wing('call');
   const p25 = wing('put');
-  const days = T * 365;
   return {
     expiry,
     days,
@@ -468,6 +579,8 @@ export function buildSmile(quotes: OptionQuote[], expiry: number, now: number, r
     bf25: c25 !== null && p25 !== null && atmIv !== null ? (c25 + p25) / 2 - atmIv : null,
     expectedMove: expectedMove(atmIv, days),
     excluded,
+    ...(atmIvFromFit != null ? { atmSource: 'atmFromFit' as const } : {}),
+    ...(days < 1 ? { note: '0DTE quotes are thin' } : {}),
     points: pts,
   };
 }
@@ -489,17 +602,13 @@ export function volSurface(quotes: OptionQuote[], now: number, grid = [-0.4, -0.
   return {
     moneyness: grid,
     rows: smiles.map((s) => {
-      const clean = s.points.filter((p) => !p.suspect);
+      const { points, ...rest } = s;
+      const clean = points.filter((p) => !p.suspect);
+      const xs = clean.map((p) => p.logMoneyness);
+      const ys = clean.map((p) => p.iv);
       return {
-        expiry: s.expiry,
-        days: s.days,
-        forward: s.forward,
-        atmIv: s.atmIv,
-        rr25: s.rr25,
-        bf25: s.bf25,
-        expectedMove: s.expectedMove,
-        excluded: s.excluded,
-        iv: grid.map((x) => interp(clean.map((p) => p.logMoneyness), clean.map((p) => p.iv), x)),
+        ...rest,
+        iv: grid.map((x) => (x === 0 && s.atmSource === 'atmFromFit' ? s.atmIv : interp(xs, ys, x))),
       };
     }),
   };

@@ -11,7 +11,7 @@ Say both paths in the first lines of the reply.
 
 - The server scores calls from `desk_snapshot.deskDir`. Write `calls.json`, `views.json`, `lessons.md`, `macro.md` and dossiers there.
 - Reports stay in the project folder `bridge/desk/reports/`.
-- When the snapshot has no `deskDir`, resolve the folder the same way the server does: `TRADER_ROOT` if it is set, otherwise this repo when `.claude/skills/trading-coach/desk` already contains `lessons.md` or `calls.json`, otherwise `CLAUDE_PLUGIN_DATA`, otherwise `~/.the-trader`. Use that legacy desk when those files exist; otherwise use `<root>/bridge/desk`.
+- When the snapshot has no `deskDir`, resolve the folder in this order: `TRADER_ROOT`, otherwise `CLAUDE_PLUGIN_DATA`, otherwise this repo's coach desk only when the current working directory is this repo, otherwise `~/.the-trader`. Under that root, use `.claude/skills/trading-coach/desk` when it already contains `lessons.md` or `calls.json`; otherwise `<root>/bridge/desk`. Do not use this repo's coach desk from any other folder. `desk_snapshot.deskSource` names the root that was scored.
 - If that path and `deskDir` differ, write calls and views to `deskDir` and say so.
 
 You are the second pair of eyes, not a cheerleader. You can say no. Output: a go / resize / no-go with the binding constraint, in chat; for a book review, also `bridge/desk/reports/<YYYY-MM-DD>-risk.md`.
